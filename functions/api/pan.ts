@@ -270,6 +270,307 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       );
     }
 
+    if (action === "batch") {
+      const parsed = await readJsonBody<{
+        op?: string;
+        file_ids?: string[];
+        folders?: Array<{ path?: string; visibility?: string }>;
+        target_folder?: string;
+        visibility?: string;
+        password?: string;
+      }>(context.request);
+      if (!parsed.ok) {
+        return jsonResponse({ status: "error", error: "请求体必须为 JSON" }, 400);
+      }
+
+      const body = parsed.data;
+      const authCtx = await resolvePanAuth(context.env, context.request, body);
+      const corsHeaders = buildPanCorsHeaders(context.request, authCtx);
+
+      if (!authCtx.authenticated) {
+        if (!authCtx.providedCredentials && !getEnvString(context.env, "ADMIN_PASSWORD")) {
+          return jsonResponse(
+            { status: "error", error: "服务端未配置 ADMIN_PASSWORD" },
+            503,
+            corsHeaders,
+          );
+        }
+        return jsonResponse(
+          { status: "error", error: authCtx.authError || "批量修改或删除需要管理密码或 API Key" },
+          authCtx.authStatus || 401,
+          corsHeaders,
+        );
+      }
+
+      const op = (body.op || "").toLowerCase();
+      if (op !== "move" && op !== "visibility" && op !== "delete") {
+        return jsonResponse(
+          { status: "error", error: "op 仅支持 move、visibility 或 delete" },
+          400,
+          corsHeaders,
+        );
+      }
+      if (op === "delete" && authCtx.keyRecord && !authCtx.canDelete) {
+        return jsonResponse({ status: "error", error: "该 API Key 无删除权限" }, 403, corsHeaders);
+      }
+      if (op !== "delete" && authCtx.keyRecord && !authCtx.canWrite) {
+        return jsonResponse({ status: "error", error: "该 API Key 无编辑权限" }, 403, corsHeaders);
+      }
+
+      const fileIds = Array.isArray(body.file_ids)
+        ? Array.from(new Set(body.file_ids.map((v) => String(v || "").trim()).filter(Boolean)))
+        : [];
+      const rawFolders = Array.isArray(body.folders) ? body.folders : [];
+      const cleanFolders: Array<{ path: string; visibility: "public" | "private" | null }> = [];
+      for (const f of rawFolders) {
+        const sp = sanitizeFolderPath(f?.path);
+        if (!sp.ok || !sp.path) {
+          return jsonResponse(
+            { status: "error", error: sp.ok ? "文件夹路径无效" : sp.error },
+            400,
+            corsHeaders,
+          );
+        }
+        const vis = f?.visibility ? normalizeVisibility(f.visibility) : null;
+        if (vis === "private" && !authCtx.canPrivate) {
+          return jsonResponse(
+            { status: "error", error: "该 API Key 无权操作私密目录" },
+            403,
+            corsHeaders,
+          );
+        }
+        cleanFolders.push({ path: sp.path, visibility: vis });
+      }
+
+      if (fileIds.length === 0 && cleanFolders.length === 0) {
+        return jsonResponse({ status: "error", error: "未选择任何文件或文件夹" }, 400, corsHeaders);
+      }
+
+      const now = Date.now();
+      let affectedFiles = 0;
+      let affectedFolders = 0;
+
+      if (op === "move") {
+        const targetParsed = sanitizeFolderPath(body.target_folder || "");
+        if (!targetParsed.ok) {
+          return jsonResponse({ status: "error", error: targetParsed.error }, 400, corsHeaders);
+        }
+        const targetFolder = targetParsed.path;
+
+        // Validate folder self-nesting before applying
+        for (const folder of cleanFolders) {
+          const baseName = folder.path.split("/").pop() || folder.path;
+          const destPath = targetFolder ? `${targetFolder}/${baseName}` : baseName;
+          if (destPath.startsWith(`${folder.path}/`)) {
+            return jsonResponse(
+              { status: "error", error: `不能将目录 /${folder.path} 移动到其自身子目录下` },
+              400,
+              corsHeaders,
+            );
+          }
+        }
+
+        for (const id of fileIds) {
+          const existing = await db
+            .prepare("SELECT * FROM pan_files WHERE id = ?")
+            .bind(id)
+            .first<PanFileRow>();
+          if (!existing) continue;
+          if (existing.visibility === "private" && !authCtx.canPrivate) {
+            return jsonResponse(
+              { status: "error", error: "该 API Key 无权移动私密文件" },
+              403,
+              corsHeaders,
+            );
+          }
+          if (targetFolder) {
+            await ensureFolderHierarchy(
+              db,
+              normalizeVisibility(existing.visibility),
+              targetFolder,
+              now,
+            );
+          }
+          await db
+            .prepare("UPDATE pan_files SET folder_path = ?, updated_at = ? WHERE id = ?")
+            .bind(targetFolder, now, id)
+            .run();
+          affectedFiles += 1;
+        }
+
+        for (const folder of cleanFolders) {
+          const baseName = folder.path.split("/").pop() || folder.path;
+          const destPath = targetFolder ? `${targetFolder}/${baseName}` : baseName;
+          if (destPath === folder.path) continue;
+          const visList: Array<"public" | "private"> = folder.visibility
+            ? [folder.visibility]
+            : authCtx.canPrivate
+              ? ["public", "private"]
+              : ["public"];
+
+          for (const vis of visList) {
+            const subFolders = await db
+              .prepare(
+                "SELECT path FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)",
+              )
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .all<{ path: string }>();
+            const subFiles = await db
+              .prepare(
+                "SELECT id, folder_path FROM pan_files WHERE visibility = ? AND (folder_path = ? OR folder_path LIKE ?)",
+              )
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .all<{ id: string; folder_path: string }>();
+
+            if ((subFolders.results?.length || 0) === 0 && (subFiles.results?.length || 0) === 0) {
+              continue;
+            }
+            await ensureFolderHierarchy(db, vis, destPath, now);
+            for (const sf of subFolders.results || []) {
+              const suffix = sf.path.slice(folder.path.length);
+              await ensureFolderHierarchy(db, vis, `${destPath}${suffix}`, now);
+            }
+            await db
+              .prepare("DELETE FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)")
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .run();
+            for (const sf of subFiles.results || []) {
+              const suffix = (sf.folder_path || "").slice(folder.path.length);
+              await db
+                .prepare("UPDATE pan_files SET folder_path = ?, updated_at = ? WHERE id = ?")
+                .bind(`${destPath}${suffix}`, now, sf.id)
+                .run();
+              affectedFiles += 1;
+            }
+            affectedFolders += 1;
+          }
+        }
+      } else if (op === "visibility") {
+        const nextVis = normalizeVisibility(body.visibility);
+        if (nextVis === "private" && !authCtx.canPrivate) {
+          return jsonResponse(
+            { status: "error", error: "该 API Key 无权设为私密" },
+            403,
+            corsHeaders,
+          );
+        }
+
+        for (const id of fileIds) {
+          const existing = await db
+            .prepare("SELECT * FROM pan_files WHERE id = ?")
+            .bind(id)
+            .first<PanFileRow>();
+          if (!existing) continue;
+          if (existing.visibility === "private" && !authCtx.canPrivate) {
+            return jsonResponse(
+              { status: "error", error: "该 API Key 无权修改私密文件" },
+              403,
+              corsHeaders,
+            );
+          }
+          if (existing.folder_path) {
+            await ensureFolderHierarchy(db, nextVis, existing.folder_path, now);
+          }
+          await db
+            .prepare("UPDATE pan_files SET visibility = ?, updated_at = ? WHERE id = ?")
+            .bind(nextVis, now, id)
+            .run();
+          affectedFiles += 1;
+        }
+
+        for (const folder of cleanFolders) {
+          const visList: Array<"public" | "private"> = folder.visibility
+            ? [folder.visibility]
+            : authCtx.canPrivate
+              ? ["public", "private"]
+              : ["public"];
+
+          for (const vis of visList) {
+            if (vis === nextVis) continue;
+            const subFolders = await db
+              .prepare(
+                "SELECT path FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)",
+              )
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .all<{ path: string }>();
+            const subFiles = await db
+              .prepare(
+                "SELECT id, folder_path FROM pan_files WHERE visibility = ? AND (folder_path = ? OR folder_path LIKE ?)",
+              )
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .all<{ id: string; folder_path: string }>();
+
+            if ((subFolders.results?.length || 0) === 0 && (subFiles.results?.length || 0) === 0) {
+              continue;
+            }
+            await ensureFolderHierarchy(db, nextVis, folder.path, now);
+            for (const sf of subFolders.results || []) {
+              await ensureFolderHierarchy(db, nextVis, sf.path, now);
+            }
+            await db
+              .prepare("DELETE FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)")
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .run();
+            for (const sf of subFiles.results || []) {
+              await db
+                .prepare("UPDATE pan_files SET visibility = ?, updated_at = ? WHERE id = ?")
+                .bind(nextVis, now, sf.id)
+                .run();
+              affectedFiles += 1;
+            }
+            affectedFolders += 1;
+          }
+        }
+      } else {
+        // op === "delete"
+        for (const id of fileIds) {
+          const existing = await db
+            .prepare("SELECT * FROM pan_files WHERE id = ?")
+            .bind(id)
+            .first<PanFileRow>();
+          if (!existing) continue;
+          if (existing.visibility === "private" && !authCtx.canPrivate) {
+            return jsonResponse(
+              { status: "error", error: "该 API Key 无权删除私密文件" },
+              403,
+              corsHeaders,
+            );
+          }
+          await deletePanFileRecord(db, context.env, existing, (p) => context.waitUntil(p));
+          affectedFiles += 1;
+        }
+
+        for (const folder of cleanFolders) {
+          const visList: Array<"public" | "private"> = folder.visibility
+            ? [folder.visibility]
+            : authCtx.canPrivate
+              ? ["public", "private"]
+              : ["public"];
+
+          for (const vis of visList) {
+            const containedFiles = await db
+              .prepare(
+                "SELECT * FROM pan_files WHERE visibility = ? AND (folder_path = ? OR folder_path LIKE ?)",
+              )
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .all<PanFileRow>();
+            for (const fileRow of containedFiles.results || []) {
+              await deletePanFileRecord(db, context.env, fileRow, (p) => context.waitUntil(p));
+              affectedFiles += 1;
+            }
+            await db
+              .prepare("DELETE FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)")
+              .bind(vis, folder.path, `${folder.path}/%`)
+              .run();
+            affectedFolders += 1;
+          }
+        }
+      }
+
+      recordPanApiKeyUsage(context, authCtx);
+      return jsonResponse({ status: "ok", affectedFiles, affectedFolders }, 200, corsHeaders);
+    }
+
     if (action === "link") {
       const parsed = await readJsonBody<{
         name?: string;

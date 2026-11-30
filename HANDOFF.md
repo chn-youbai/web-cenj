@@ -71,7 +71,7 @@ web-cenj/
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
 │   │   ├── upload/               # main.ts（重定向 ./gallery.html?upload=1）
-│   │   ├── pan/                  # main.ts, utils.ts（云端文件库分级上传/预览/公开私密控制）
+│   │   ├── pan/                  # main.ts, utils.ts, zip.ts（云端文件库分级上传/预览/公开私密控制/批量管理与ZIP打包）
 │   │   ├── takeout/              # main.ts, settlement.ts, cloud-sync.ts, menu-data.ts, modals.ts, store.ts, render.ts
 │   │   ├── board/                # main.ts, identity.ts, messages.ts
 │   │   └── clash/                # main.ts, api.ts, auth.ts, renderers.ts
@@ -201,6 +201,7 @@ python scripts/verify_vocab.py
   - **网盘管理员上传储存方式自选（`auto` / `cf_d1` / `gh_single`）**：[`pan.html`](./pan.html) 在管理员解锁后于 `#uploadAdminOptions` 中展示储存方式下拉框（`#uploadStorageSelect`，移除易断流且无法单链镜像的 `gh_chunked` 分片上传模式，引导 `>90MB` 大文件改用「添加外链」自动走 GitHub 国内「镜像加速」）；[`src/pages/pan/main.ts`](./src/pages/pan/main.ts) 与 [`src/pages/pan/utils.ts`](./src/pages/pan/utils.ts) 支持按选定储存方式校验大小上限（`cf_d1 ≤ 20MB`、`gh_single ≤ 90MB`）并透传 `X-Pan-Storage-Tier` 请求头；[`functions/api/pan.ts`](./functions/api/pan.ts) 在服务端严格校验仅管理员（`isAdmin`）可覆盖默认分级策略（历史已有 `gh_chunked` 记录仍保持下载/删除兼容）。
   - **网盘临时共享剪切板（[`functions/api/pan-clips.ts`](./functions/api/pan-clips.ts) / [`pan.html`](./pan.html) `#clipModal`）**：页头新增「临时剪切板」按钮（带实时有效条目角标，支持 `?clip=1` 直达），支持纯文本/代码/链接及 `Ctrl+V` 直接粘贴或选图上传截图（≤5 MB 存 D1 `pan_clips` 表）、可选有效期（`10 分钟 / 1 小时 / 24 小时 / 7 天`）与**阅后即焚**（列表中隐藏正文与图片，提取一次即原子销毁），并沿用网盘公开可看可发、管理员（`ADMIN_PASSWORD`）可发私密条目与删除任意条目的权限边界。
   - **网盘可视化文件夹与目录树管理（与 WebDAV `/dav/` 实时同步）**：[`functions/api/pan.ts`](./functions/api/pan.ts) 在 `GET /api/pan` 返回 `folders` 清单，并新增 `POST ?action=mkdir`（创建多级公开/私密目录）、`PATCH ?action=rename_folder`（递归重命名/移动目录与子文件）及 `DELETE ?folder=...`（递归删除目录与子文件）；[`pan.html`](./pan.html) 与 [`src/pages/pan/main.ts`](./src/pages/pan/main.ts) 新增面包屑导航栏（`#panBreadcrumbBar`，支持 `?folder=` URL 同步）、文件夹置顶卡片、新建/重命名弹窗（`#folderModal`）、进入目录后自动上传/添加外链至当前目录，以及编辑弹窗目录路径 `<datalist>` 自动补全。
+  - **网盘批量管理与 ZIP 打包下载（[`src/pages/pan/zip.ts`](./src/pages/pan/zip.ts) / [`functions/api/pan.ts`](./functions/api/pan.ts) `?action=batch`）**：面包屑栏新增「批量管理」开关与「全选当前页」，支持同时勾选文件与文件夹并在底部浮出 `#panBatchBar` 操作栏；访客可使用零依赖纯 TS ZIP 打包下载（`≤ 50 MB`，自动保留子目录结构）与批量复制直链，管理员解锁后额外支持批量移动到指定目录（`#batchMoveModal`）、批量切换公开/私密与批量递归删除。
 - **待收尾 / 可选清理事项**：
   1. **仓库内历史遗留冗余资产（非功能阻塞，但可择机清理）**：
      - [`src/styles/index.css`](./src/styles/index.css#L974-L1229) 末尾仍残留约 250 行旧版游乐场（`.g2048-*`、`.puzzle-*`、`.memory-*`）CSS 样式；游乐场已独立使用 [`src/styles/games.css`](./src/styles/games.css)。

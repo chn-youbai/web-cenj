@@ -370,6 +370,14 @@ function createFullMockPanDb() {
             row.folder_path = String(args[0]);
             row.updated_at = Number(args[1]);
           }
+        } else if (
+          s.startsWith("UPDATE pan_files SET visibility = ?, updated_at = ? WHERE id = ?")
+        ) {
+          const row = files.get(String(args[2]));
+          if (row) {
+            row.visibility = String(args[0]);
+            row.updated_at = Number(args[1]);
+          }
         } else if (s.startsWith("DELETE FROM pan_blobs")) {
           const prefix = `${String(args[0])}:`;
           for (const key of Array.from(blobs.keys())) {
@@ -1060,5 +1068,131 @@ describe("Pan API Keys, Cross-Origin Hosting & WebDAV", () => {
     ).json()) as PanListResponse;
     expect(list2.folders?.some((f) => f.path.startsWith("software"))).toBe(false);
     expect(list2.files.some((f) => f.name === "readme.txt")).toBe(false);
+  });
+
+  it("supports batch move, visibility toggle, and delete on files and folders with admin auth", async () => {
+    const db = createFullMockPanDb();
+    const env: Env = { DB: db, ADMIN_PASSWORD: "admin-secret" };
+
+    // Anonymous caller rejected with 401
+    const unauth = await postPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "delete", file_ids: ["f1"] }),
+        }),
+        env,
+      ).ctx,
+    );
+    expect(unauth.status).toBe(401);
+
+    // Upload two files: one in root, one in folder "box"
+    const up1 = (await (
+      await postPan(
+        makeCtx(
+          new Request("https://example.com/api/pan?action=upload", {
+            method: "POST",
+            headers: { "X-File-Name": "a.txt", "X-Pan-Size": "1" },
+            body: "a",
+          }),
+          env,
+        ).ctx,
+      )
+    ).json()) as PanUploadResponse;
+    const up2 = (await (
+      await postPan(
+        makeCtx(
+          new Request("https://example.com/api/pan?action=upload", {
+            method: "POST",
+            headers: { "X-File-Name": "b.txt", "X-Pan-Folder": "box", "X-Pan-Size": "1" },
+            body: "b",
+          }),
+          env,
+        ).ctx,
+      )
+    ).json()) as PanUploadResponse;
+    const id1 = up1.file?.id ?? "";
+    const id2 = up2.file?.id ?? "";
+
+    // Batch move file a.txt and folder "box" into "archive"
+    const moveResp = await postPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=batch", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Password": "admin-secret",
+          },
+          body: JSON.stringify({
+            op: "move",
+            file_ids: [id1],
+            folders: [{ path: "box", visibility: "public" }],
+            target_folder: "archive",
+          }),
+        }),
+        env,
+      ).ctx,
+    );
+    expect(moveResp.status).toBe(200);
+
+    // Batch set visibility -> private
+    const visResp = await postPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=batch", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Password": "admin-secret",
+          },
+          body: JSON.stringify({
+            op: "visibility",
+            file_ids: [id1],
+            folders: [{ path: "archive/box", visibility: "public" }],
+            visibility: "private",
+          }),
+        }),
+        env,
+      ).ctx,
+    );
+    expect(visResp.status).toBe(200);
+
+    // Anonymous list should see neither file now
+    const pubList = (await (
+      await getPanList(makeCtx(new Request("https://example.com/api/pan"), env).ctx)
+    ).json()) as PanListResponse;
+    expect(pubList.files.some((f) => f.id === id1 || f.id === id2)).toBe(false);
+
+    // Batch delete both
+    const delResp = await postPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=batch", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Password": "admin-secret",
+          },
+          body: JSON.stringify({
+            op: "delete",
+            file_ids: [id1],
+            folders: [{ path: "archive/box", visibility: "private" }],
+          }),
+        }),
+        env,
+      ).ctx,
+    );
+    expect(delResp.status).toBe(200);
+
+    const adminList = (await (
+      await getPanList(
+        makeCtx(
+          new Request("https://example.com/api/pan", {
+            headers: { "X-Admin-Password": "admin-secret" },
+          }),
+          env,
+        ).ctx,
+      )
+    ).json()) as PanListResponse;
+    expect(adminList.files.some((f) => f.id === id1 || f.id === id2)).toBe(false);
   });
 });

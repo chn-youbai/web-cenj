@@ -6,6 +6,7 @@ import type {
   PanApiKeyCreateResponse,
   PanApiKeyItem,
   PanApiKeysListResponse,
+  PanBatchResponse,
   PanCategory,
   PanClipConsumeResponse,
   PanClipCreateResponse,
@@ -39,6 +40,7 @@ import {
   selectUploadTier,
   validateUploadTierSize,
 } from "./utils";
+import { PAN_BATCH_ZIP_MAX_BYTES, buildZipBlob } from "./zip";
 
 initAppShell({ activePage: "pan" });
 
@@ -79,6 +81,9 @@ const state = {
   clips: [] as PanClipItem[],
   clipPastedFile: null as File | null,
   clipPastedUrl: "",
+  batchMode: false,
+  selectedFileIds: new Set<string>(),
+  selectedFolders: new Map<string, PanVisibility>(),
   pendingAdminAction: null as (() => void) | null,
 };
 
@@ -141,6 +146,7 @@ function syncAdminUI(): void {
   const apiLocked = optById("apiKeysLockedState");
   const apiUnlocked = optById("apiKeysUnlockedWrap");
   const clipPrivateWrap = optById("clipPrivateWrap");
+  const batchAdminActions = optById("panBatchAdminActions");
 
   if (toggleBtn) toggleBtn.classList.toggle("is-unlocked", state.isAdmin);
   if (toggleText) toggleText.textContent = state.isAdmin ? "已解锁 · 锁定" : "私密解锁";
@@ -149,6 +155,7 @@ function syncAdminUI(): void {
   if (uploadVisWrap) uploadVisWrap.hidden = !state.isAdmin;
   if (linkVisField) linkVisField.hidden = !state.isAdmin;
   if (clipPrivateWrap) clipPrivateWrap.hidden = !state.isAdmin;
+  if (batchAdminActions) batchAdminActions.hidden = !state.isAdmin;
   if (apiLocked) apiLocked.hidden = state.isAdmin;
   if (apiUnlocked) apiUnlocked.hidden = !state.isAdmin;
 
@@ -257,8 +264,226 @@ function renderBreadcrumbs(): void {
   }
 }
 
+function getSelectedCount(): number {
+  return state.selectedFileIds.size + state.selectedFolders.size;
+}
+
+function getCurrentViewBatchTargets(): {
+  subfolders: ReturnType<typeof getDirectSubfolders>;
+  visible: PanFileItem[];
+} {
+  const isGlobalSearch = state.query.trim().length > 0;
+  const subfolders =
+    isGlobalSearch || state.category !== "all"
+      ? []
+      : getDirectSubfolders(state.folders, state.files, state.currentFolder, state.visibility);
+  const visible = filterAndSortPanFiles(state.files, {
+    query: state.query,
+    category: state.category,
+    visibility: state.visibility,
+    sortBy: state.sortBy,
+    folderPath: isGlobalSearch ? undefined : state.currentFolder,
+  });
+  return { subfolders, visible };
+}
+
+function syncBatchUI(): void {
+  const modeBtn = optById("btnBatchMode");
+  const selectAllBtn = optById("btnBatchSelectAll");
+  const bar = optById("panBatchBar");
+  const countText = optById("panBatchCountText");
+  const adminGroup = optById("panBatchAdminActions");
+
+  const selectedCount = getSelectedCount();
+  if (modeBtn) {
+    modeBtn.classList.toggle("is-active", state.batchMode);
+    modeBtn.textContent = state.batchMode ? "退出批量" : "批量管理";
+  }
+  if (selectAllBtn) {
+    selectAllBtn.hidden = !state.batchMode;
+    const { subfolders, visible } = getCurrentViewBatchTargets();
+    const totalVisible = subfolders.length + visible.length;
+    const allSelected =
+      totalVisible > 0 &&
+      subfolders.every((f) => state.selectedFolders.has(f.path)) &&
+      visible.every((f) => state.selectedFileIds.has(f.id));
+    selectAllBtn.textContent = allSelected ? "取消全选" : "全选当前页";
+  }
+  if (bar) {
+    bar.hidden = !state.batchMode || selectedCount === 0;
+  }
+  if (countText) {
+    const parts: string[] = [];
+    if (state.selectedFolders.size > 0) parts.push(`${state.selectedFolders.size} 个文件夹`);
+    if (state.selectedFileIds.size > 0) parts.push(`${state.selectedFileIds.size} 个文件`);
+    countText.textContent = parts.length > 0 ? `已选 ${parts.join(" · ")}` : "已选 0 项";
+  }
+  if (adminGroup) {
+    adminGroup.hidden = !state.isAdmin;
+  }
+}
+
+function clearBatchSelection(): void {
+  state.selectedFileIds.clear();
+  state.selectedFolders.clear();
+  syncBatchUI();
+}
+
+function collectSelectedFilesForRead(): Array<{ file: PanFileItem; zipPath: string }> {
+  const result = new Map<string, { file: PanFileItem; zipPath: string }>();
+  const basePrefix = state.currentFolder ? `${state.currentFolder}/` : "";
+
+  for (const id of state.selectedFileIds) {
+    const file = state.files.find((f) => f.id === id);
+    if (!file) continue;
+    result.set(file.id, { file, zipPath: file.name });
+  }
+
+  for (const [folderPath] of state.selectedFolders.entries()) {
+    const folderPrefix = `${folderPath}/`;
+    const relFolderRoot =
+      basePrefix && folderPath.startsWith(basePrefix)
+        ? folderPath.slice(basePrefix.length)
+        : folderPath.split("/").pop() || folderPath;
+
+    for (const file of state.files) {
+      if (state.visibility !== "all" && file.visibility !== state.visibility) continue;
+      const fp = normalizeFolderPathClient(file.folder_path || "");
+      if (fp === folderPath || fp.startsWith(folderPrefix)) {
+        const subRel = fp === folderPath ? "" : fp.slice(folderPrefix.length);
+        const zipPath = subRel
+          ? `${relFolderRoot}/${subRel}/${file.name}`
+          : `${relFolderRoot}/${file.name}`;
+        result.set(file.id, { file, zipPath });
+      }
+    }
+  }
+
+  return Array.from(result.values());
+}
+
+async function runBatchZipDownload(): Promise<void> {
+  const targets = collectSelectedFilesForRead();
+  if (targets.length === 0) {
+    showToast("所选项目中没有可下载的文件");
+    return;
+  }
+
+  let totalBytes = 0;
+  for (const item of targets) {
+    totalBytes += Math.max(0, Number(item.file.size) || 0);
+  }
+  if (totalBytes > PAN_BATCH_ZIP_MAX_BYTES) {
+    showToast(
+      `所选文件总计 ${formatFileSize(totalBytes)}，超过 50 MB 打包上限，请分批勾选或单文件下载`,
+    );
+    return;
+  }
+
+  const zipBtn = optById<HTMLButtonElement>("btnBatchZip");
+  if (zipBtn) {
+    zipBtn.disabled = true;
+    zipBtn.textContent = `打包中 0/${targets.length}...`;
+  }
+
+  try {
+    const entries: Array<{ path: string; data: Uint8Array }> = [];
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i]!;
+      if (zipBtn) {
+        zipBtn.textContent = `拉取 ${i + 1}/${targets.length}...`;
+      }
+      const resp = await fetch(buildFileUrl(target.file, false), {
+        headers: getAuthHeaders(),
+      });
+      if (!resp.ok) {
+        throw new Error(`「${target.file.name}」拉取失败 (${resp.status})`);
+      }
+      const buf = await resp.arrayBuffer();
+      entries.push({ path: target.zipPath, data: new Uint8Array(buf) });
+    }
+
+    if (zipBtn) zipBtn.textContent = "生成 ZIP...";
+    const blob = buildZipBlob(entries);
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10);
+    const folderLabel = state.currentFolder ? state.currentFolder.split("/").pop() : "pan";
+    a.href = objUrl;
+    a.download = `${folderLabel || "pan"}-batch-${stamp}.zip`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 10_000);
+    showToast(`已打包下载 ${entries.length} 个文件`);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "打包下载失败");
+  } finally {
+    if (zipBtn) {
+      zipBtn.disabled = false;
+      zipBtn.textContent = "打包下载 ZIP";
+    }
+  }
+}
+
+async function runBatchCopyLinks(): Promise<void> {
+  const targets = collectSelectedFilesForRead();
+  if (targets.length === 0) {
+    showToast("所选项目中没有可复制链接的文件");
+    return;
+  }
+  const lines = targets.map(
+    ({ file }) => `${window.location.origin}${buildFriendlyDirectUrl(file, false)}`,
+  );
+  const ok = await copyToClipboard(lines.join("\n"));
+  showToast(ok ? `已复制 ${lines.length} 条文件直链` : "复制失败");
+}
+
+async function runBatchMutation(payload: {
+  op: "move" | "visibility" | "delete";
+  target_folder?: string;
+  visibility?: PanVisibility;
+}): Promise<boolean> {
+  const fileIds = Array.from(state.selectedFileIds);
+  const folders = Array.from(state.selectedFolders.entries()).map(([path, visibility]) => ({
+    path,
+    visibility,
+  }));
+  if (fileIds.length === 0 && folders.length === 0) {
+    showToast("请先勾选文件或文件夹");
+    return false;
+  }
+
+  try {
+    const resp = await fetch("/api/pan?action=batch", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({
+        ...payload,
+        file_ids: fileIds,
+        folders,
+      }),
+    });
+    const data = (await resp.json()) as PanBatchResponse;
+    if (!resp.ok || data.status !== "ok") {
+      showToast(data.error || "批量操作失败");
+      return false;
+    }
+    clearBatchSelection();
+    await fetchPanList(true);
+    return true;
+  } catch {
+    showToast("网络错误，批量操作失败");
+    return false;
+  }
+}
+
 function setCurrentFolder(nextFolder: string): void {
   state.currentFolder = normalizeFolderPathClient(nextFolder);
+  if (state.batchMode) {
+    clearBatchSelection();
+  }
   const url = new URL(window.location.href);
   if (state.currentFolder) {
     url.searchParams.set("folder", state.currentFolder);
@@ -280,18 +505,8 @@ function renderFileList(): void {
   renderBreadcrumbs();
 
   const isGlobalSearch = state.query.trim().length > 0;
-  const subfolders =
-    isGlobalSearch || state.category !== "all"
-      ? []
-      : getDirectSubfolders(state.folders, state.files, state.currentFolder, state.visibility);
-
-  const visible = filterAndSortPanFiles(state.files, {
-    query: state.query,
-    category: state.category,
-    visibility: state.visibility,
-    sortBy: state.sortBy,
-    folderPath: isGlobalSearch ? undefined : state.currentFolder,
-  });
+  const { subfolders, visible } = getCurrentViewBatchTargets();
+  syncBatchUI();
 
   if (subfolders.length === 0 && visible.length === 0) {
     listEl.innerHTML = "";
@@ -320,12 +535,18 @@ function renderFileList(): void {
   const folderHtml = subfolders
     .map((folder) => {
       const isPrivate = folder.visibility === "private";
+      const isSelected = state.batchMode && state.selectedFolders.has(folder.path);
       const countParts: string[] = [];
       if (folder.subfolderCount > 0) countParts.push(`${folder.subfolderCount} 个子目录`);
       countParts.push(`${folder.fileCount} 个文件`);
       return `
-        <article class="pan-row is-folder-row" data-folder-path="${escapeHtml(folder.path)}" data-folder-vis="${escapeHtml(folder.visibility)}">
-          <div class="pan-row-main" data-act="open-folder" data-folder="${escapeHtml(folder.path)}">
+        <article class="pan-row is-folder-row ${isSelected ? "is-selected" : ""}" data-folder-path="${escapeHtml(folder.path)}" data-folder-vis="${escapeHtml(folder.visibility)}">
+          <div class="pan-row-main" data-act="${state.batchMode ? "toggle-select-folder" : "open-folder"}" data-folder="${escapeHtml(folder.path)}" data-vis="${escapeHtml(folder.visibility)}">
+            ${
+              state.batchMode
+                ? `<label class="pan-batch-check-wrap"><input type="checkbox" class="pan-batch-check" data-select-kind="folder" data-folder="${escapeHtml(folder.path)}" data-vis="${escapeHtml(folder.visibility)}" ${isSelected ? "checked" : ""} aria-label="选择文件夹 ${escapeHtml(folder.name)}"></label>`
+                : ""
+            }
             <div class="pan-file-badge cat-folder" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
@@ -367,6 +588,7 @@ function renderFileList(): void {
       const extBadge = getFileExtBadge(file.name);
       const tierTag = PAN_TIER_LABELS[file.storage_tier] || "云端";
       const isPrivate = file.visibility === "private";
+      const isSelected = state.batchMode && state.selectedFileIds.has(file.id);
       const sizeText = formatFileSize(file.size);
       const timeText = formatRelativeTime(file.created_at);
       const folderBadge =
@@ -379,8 +601,13 @@ function renderFileList(): void {
       const mirrorUrl = canDirect ? buildGitHubMirrorUrl(file.asset_url) : "";
 
       return `
-        <article class="pan-row" data-file-id="${escapeHtml(file.id)}">
-          <div class="pan-row-main">
+        <article class="pan-row ${isSelected ? "is-selected" : ""}" data-file-id="${escapeHtml(file.id)}">
+          <div class="pan-row-main" ${state.batchMode ? `data-act="toggle-select-file" data-id="${escapeHtml(file.id)}"` : ""}>
+            ${
+              state.batchMode
+                ? `<label class="pan-batch-check-wrap"><input type="checkbox" class="pan-batch-check" data-select-kind="file" data-id="${escapeHtml(file.id)}" ${isSelected ? "checked" : ""} aria-label="选择文件 ${escapeHtml(file.name)}"></label>`
+                : ""
+            }
             <div class="pan-file-badge cat-${escapeHtml(file.category)}">${escapeHtml(extBadge)}</div>
             <div class="pan-row-info">
               <div class="pan-row-title-line">
@@ -1560,11 +1787,155 @@ function bindEvents(): void {
     }
   });
 
+  // Batch management controls
+  optById("btnBatchMode")?.addEventListener("click", () => {
+    state.batchMode = !state.batchMode;
+    if (!state.batchMode) {
+      clearBatchSelection();
+    }
+    renderFileList();
+  });
+
+  optById("btnBatchSelectAll")?.addEventListener("click", () => {
+    const { subfolders, visible } = getCurrentViewBatchTargets();
+    const totalVisible = subfolders.length + visible.length;
+    const allSelected =
+      totalVisible > 0 &&
+      subfolders.every((f) => state.selectedFolders.has(f.path)) &&
+      visible.every((f) => state.selectedFileIds.has(f.id));
+    if (allSelected) {
+      clearBatchSelection();
+    } else {
+      for (const f of subfolders) {
+        state.selectedFolders.set(f.path, f.visibility);
+      }
+      for (const file of visible) {
+        state.selectedFileIds.add(file.id);
+      }
+    }
+    renderFileList();
+  });
+
+  optById("btnBatchClear")?.addEventListener("click", () => {
+    clearBatchSelection();
+    renderFileList();
+  });
+
+  optById("btnBatchZip")?.addEventListener("click", () => {
+    void runBatchZipDownload();
+  });
+
+  optById("btnBatchCopyLinks")?.addEventListener("click", () => {
+    void runBatchCopyLinks();
+  });
+
+  optById("btnBatchMove")?.addEventListener("click", () => {
+    if (getSelectedCount() === 0) return;
+    requireAdmin(() => {
+      const input = optById<HTMLInputElement>("batchMoveTargetInput");
+      if (input) input.value = state.currentFolder;
+      openModal("batchMoveModal");
+      window.setTimeout(() => input?.focus(), 40);
+    });
+  });
+
+  optById<HTMLFormElement>("batchMoveForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rawTarget = (optById<HTMLInputElement>("batchMoveTargetInput")?.value || "").trim();
+    const targetFolder = normalizeFolderPathClient(rawTarget);
+    const submitBtn = optById<HTMLButtonElement>("batchMoveSubmitBtn");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "移动中...";
+    }
+    const ok = await runBatchMutation({ op: "move", target_folder: targetFolder });
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "确认移动";
+    }
+    if (ok) {
+      closeModal("batchMoveModal");
+      showToast(targetFolder ? `已移动至 /${targetFolder}` : "已移动至根目录");
+    }
+  });
+
+  optById("btnBatchSetPublic")?.addEventListener("click", () => {
+    if (getSelectedCount() === 0) return;
+    requireAdmin(async () => {
+      const ok = await runBatchMutation({ op: "visibility", visibility: "public" });
+      if (ok) showToast("已批量设为公开");
+    });
+  });
+
+  optById("btnBatchSetPrivate")?.addEventListener("click", () => {
+    if (getSelectedCount() === 0) return;
+    requireAdmin(async () => {
+      const ok = await runBatchMutation({ op: "visibility", visibility: "private" });
+      if (ok) showToast("已批量设为私密");
+    });
+  });
+
+  optById("btnBatchDelete")?.addEventListener("click", () => {
+    const count = getSelectedCount();
+    if (count === 0) return;
+    requireAdmin(async () => {
+      if (
+        !window.confirm(
+          `确定永久删除选中的 ${count} 个项目（含选中文件夹内的全部子文件）吗？此操作无法撤销。`,
+        )
+      ) {
+        return;
+      }
+      const ok = await runBatchMutation({ op: "delete" });
+      if (ok) showToast("已批量删除所选项目");
+    });
+  });
+
+  // Batch checkbox change delegation
+  optById("panFileList")?.addEventListener("change", (e) => {
+    const input = e.target as HTMLInputElement;
+    if (!input.classList.contains("pan-batch-check")) return;
+    const kind = input.dataset.selectKind;
+    if (kind === "file") {
+      const id = input.dataset.id || "";
+      if (!id) return;
+      if (input.checked) state.selectedFileIds.add(id);
+      else state.selectedFileIds.delete(id);
+    } else if (kind === "folder") {
+      const folder = input.dataset.folder || "";
+      const vis = (input.dataset.vis === "private" ? "private" : "public") as PanVisibility;
+      if (!folder) return;
+      if (input.checked) state.selectedFolders.set(folder, vis);
+      else state.selectedFolders.delete(folder);
+    }
+    renderFileList();
+  });
+
   // File & folder row delegated actions
   optById("panFileList")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest(".pan-batch-check-wrap")) return;
     const target = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
     if (!target) return;
     const act = target.dataset.act;
+
+    if (act === "toggle-select-file") {
+      const id = target.dataset.id || "";
+      if (!id) return;
+      if (state.selectedFileIds.has(id)) state.selectedFileIds.delete(id);
+      else state.selectedFileIds.add(id);
+      renderFileList();
+      return;
+    }
+
+    if (act === "toggle-select-folder") {
+      const folder = target.dataset.folder || "";
+      const vis = (target.dataset.vis === "private" ? "private" : "public") as PanVisibility;
+      if (!folder) return;
+      if (state.selectedFolders.has(folder)) state.selectedFolders.delete(folder);
+      else state.selectedFolders.set(folder, vis);
+      renderFileList();
+      return;
+    }
 
     if (act === "open-folder") {
       const folder = target.dataset.folder || "";
@@ -1852,6 +2223,7 @@ function bindEvents(): void {
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       for (const id of [
+        "batchMoveModal",
         "folderModal",
         "clipModal",
         "apiModal",

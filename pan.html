@@ -138,6 +138,8 @@
       <div class="pan-breadcrumbs" id="panBreadcrumbs"></div>
       <div class="pan-breadcrumb-actions">
         <button type="button" class="pan-act-btn" id="btnFolderUp" hidden>返回上级</button>
+        <button type="button" class="pan-act-btn" id="btnBatchSelectAll" hidden>全选当前页</button>
+        <button type="button" class="pan-act-btn" id="btnBatchMode">批量管理</button>
         <button type="button" class="pan-act-btn" id="btnNewFolder">新建文件夹</button>
       </div>
     </nav>
@@ -497,6 +499,45 @@
           <button type="submit" class="pan-btn pan-btn-primary" id="folderSubmitBtn">创建</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 模态窗 8：批量移动到文件夹 -->
+  <div class="pan-modal-backdrop" id="batchMoveModal" hidden role="dialog" aria-modal="true" aria-labelledby="batchMoveModalTitle">
+    <div class="pan-modal pan-modal-sm">
+      <div class="pan-modal-head">
+        <h3 id="batchMoveModalTitle">批量移动到文件夹</h3>
+        <button type="button" class="pan-icon-close" data-close-modal="batchMoveModal" aria-label="关闭">✕</button>
+      </div>
+      <p class="pan-modal-desc" id="batchMoveDesc">将选中的文件与文件夹移动到目标目录（留空则移回根目录）。</p>
+      <form id="batchMoveForm" class="pan-form">
+        <label class="pan-field">
+          <span>目标目录路径</span>
+          <input type="text" id="batchMoveTargetInput" class="pan-input" list="panFolderDatalist" placeholder="留空移至根目录，例如：docs/2026" autocomplete="off">
+        </label>
+        <div class="pan-modal-actions">
+          <button type="button" class="pan-btn pan-btn-ghost" data-close-modal="batchMoveModal">取消</button>
+          <button type="submit" class="pan-btn pan-btn-primary" id="batchMoveSubmitBtn">确认移动</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 底部浮动批量操作栏 -->
+  <div class="pan-batch-bar" id="panBatchBar" hidden role="region" aria-label="批量操作栏">
+    <div class="pan-batch-summary">
+      <span id="panBatchCountText">已选 0 项</span>
+      <button type="button" class="pan-text-btn" id="btnBatchClear">清空选择</button>
+    </div>
+    <div class="pan-batch-actions">
+      <button type="button" class="pan-act-btn primary" id="btnBatchZip">打包下载 ZIP</button>
+      <button type="button" class="pan-act-btn" id="btnBatchCopyLinks">复制链接</button>
+      <div class="pan-batch-admin-group" id="panBatchAdminActions" hidden>
+        <button type="button" class="pan-act-btn" id="btnBatchMove">移动到...</button>
+        <button type="button" class="pan-act-btn" id="btnBatchSetPublic">设为公开</button>
+        <button type="button" class="pan-act-btn" id="btnBatchSetPrivate">设为私密</button>
+        <button type="button" class="pan-act-btn danger" id="btnBatchDelete">批量删除</button>
+      </div>
     </div>
   </div>
 

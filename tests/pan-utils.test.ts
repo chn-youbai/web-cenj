@@ -190,4 +190,26 @@ describe("pan utils", () => {
     );
     expect(publicOnly.map((s) => s.name)).toEqual(["docs"]);
   });
+
+  it("builds valid uncompressed ZIP archives with UTF-8 filenames and CRC-32", async () => {
+    const { buildZipBytes, crc32 } = await import("@/pages/pan/zip");
+    const hello = new TextEncoder().encode("hello");
+    expect(crc32(hello)).toBe(0x3610a686);
+
+    const zipBytes = buildZipBytes([
+      { path: "docs/说明.txt", data: hello },
+      { path: "docs/说明.txt", data: new TextEncoder().encode("world") },
+    ]);
+    const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+    // Local file header signature PK\x03\x04
+    expect(view.getUint32(0, true)).toBe(0x04034b50);
+    // End of central directory signature PK\x05\x06 at tail - 22
+    expect(view.getUint32(zipBytes.byteLength - 22, true)).toBe(0x06054b50);
+    // Total entries = 2
+    expect(view.getUint16(zipBytes.byteLength - 12, true)).toBe(2);
+    // Deduplicated second filename present
+    const decoded = new TextDecoder().decode(zipBytes);
+    expect(decoded).toContain("docs/说明.txt");
+    expect(decoded).toContain("docs/说明 (2).txt");
+  });
 });

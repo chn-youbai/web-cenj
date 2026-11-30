@@ -1414,3 +1414,81 @@ body {
   border-color: var(--c-accent);
   color: var(--c-accent);
 }
+
+/* ---------- 批量管理勾选与底部操作栏 ---------- */
+.pan-batch-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pan-batch-check {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+
+.pan-row.is-selected {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 7%, var(--c-surface));
+}
+
+.pan-act-btn.is-active {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 10%, var(--c-surface));
+}
+
+.pan-batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 1100;
+  width: min(860px, calc(100vw - 24px));
+  padding: 10px 14px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--c-border-strong);
+  background: color-mix(in srgb, var(--c-surface) 94%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--sh-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pan-batch-bar[hidden] {
+  display: none;
+}
+
+.pan-batch-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-label);
+}
+
+.pan-batch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pan-batch-admin-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pan-batch-admin-group[hidden] {
+  display: none;
+}

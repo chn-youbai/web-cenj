@@ -340,6 +340,14 @@ export interface PanFolderResponse {
   error?: string;
 }
 
+export interface PanBatchResponse {
+  status: "ok" | "error";
+  affectedFiles?: number;
+  affectedFolders?: number;
+  message?: string;
+  error?: string;
+}
+
 export interface PanUploadResponse {
   status: "ok" | "error";
   file?: PanFileItem;
