@@ -136,8 +136,9 @@ export async function ensurePanTables(db: D1Database): Promise<void> {
 
 async function initPanTablesOnce(db: D1Database): Promise<void> {
   try {
-    await db
-      .prepare(`
+    await Promise.all([
+      db
+        .prepare(`
       CREATE TABLE IF NOT EXISTS pan_files (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -156,29 +157,9 @@ async function initPanTablesOnce(db: D1Database): Promise<void> {
         updated_at INTEGER NOT NULL
       )
     `)
-      .run();
-
-    try {
-      await db
-        .prepare("ALTER TABLE pan_files ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''")
-        .run();
-    } catch {
-      // column already exists
-    }
-
-    await db
-      .prepare(
-        "CREATE INDEX IF NOT EXISTS idx_pan_files_vis_created ON pan_files(visibility, created_at DESC)",
-      )
-      .run();
-    await db
-      .prepare(
-        "CREATE INDEX IF NOT EXISTS idx_pan_files_vis_folder ON pan_files(visibility, folder_path, name)",
-      )
-      .run();
-
-    await db
-      .prepare(`
+        .run(),
+      db
+        .prepare(`
       CREATE TABLE IF NOT EXISTS pan_blobs (
         file_id TEXT NOT NULL,
         chunk_index INTEGER NOT NULL,
@@ -186,10 +167,9 @@ async function initPanTablesOnce(db: D1Database): Promise<void> {
         PRIMARY KEY (file_id, chunk_index)
       )
     `)
-      .run();
-
-    await db
-      .prepare(`
+        .run(),
+      db
+        .prepare(`
       CREATE TABLE IF NOT EXISTS pan_folders (
         visibility TEXT NOT NULL,
         path TEXT NOT NULL,
@@ -197,10 +177,9 @@ async function initPanTablesOnce(db: D1Database): Promise<void> {
         PRIMARY KEY (visibility, path)
       )
     `)
-      .run();
-
-    await db
-      .prepare(`
+        .run(),
+      db
+        .prepare(`
       CREATE TABLE IF NOT EXISTS pan_api_keys (
         id TEXT PRIMARY KEY,
         label TEXT NOT NULL DEFAULT '',
@@ -218,25 +197,44 @@ async function initPanTablesOnce(db: D1Database): Promise<void> {
         created_at INTEGER NOT NULL
       )
     `)
-      .run();
-
-    await db
-      .prepare("CREATE INDEX IF NOT EXISTS idx_pan_api_keys_hash ON pan_api_keys(key_hash)")
-      .run();
-
-    await db
-      .prepare(`
+        .run(),
+      db
+        .prepare(`
       CREATE TABLE IF NOT EXISTS pan_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       )
     `)
-      .run();
+        .run(),
+    ]);
 
-    const seeded = await db
-      .prepare("SELECT value FROM pan_meta WHERE key = ?")
-      .bind(PAN_PRESET_SEED_KEY)
-      .first<{ value?: string }>();
+    try {
+      await db
+        .prepare("ALTER TABLE pan_files ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''")
+        .run();
+    } catch {
+      // column already exists
+    }
+
+    const [, , , seeded] = await Promise.all([
+      db
+        .prepare(
+          "CREATE INDEX IF NOT EXISTS idx_pan_files_vis_created ON pan_files(visibility, created_at DESC)",
+        )
+        .run(),
+      db
+        .prepare(
+          "CREATE INDEX IF NOT EXISTS idx_pan_files_vis_folder ON pan_files(visibility, folder_path, name)",
+        )
+        .run(),
+      db
+        .prepare("CREATE INDEX IF NOT EXISTS idx_pan_api_keys_hash ON pan_api_keys(key_hash)")
+        .run(),
+      db
+        .prepare("SELECT value FROM pan_meta WHERE key = ?")
+        .bind(PAN_PRESET_SEED_KEY)
+        .first<{ value?: string }>(),
+    ]);
 
     if (!seeded?.value) {
       const now = Date.now();

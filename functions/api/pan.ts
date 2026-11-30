@@ -79,7 +79,6 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     );
   }
 
-  await ensurePanTables(db);
   const authCtx = await resolvePanAuth(context.env, context.request);
   const corsHeaders = buildPanCorsHeaders(context.request, authCtx);
 
@@ -124,17 +123,42 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const query = canViewPrivate
     ? "SELECT * FROM pan_files ORDER BY created_at DESC"
     : "SELECT * FROM pan_files WHERE visibility = 'public' ORDER BY created_at DESC";
-
-  const { results } = await db.prepare(query).all<PanFileRow>();
-  let files = (results || []).map(rowToPanItem);
-
   const folderQuery = canViewPrivate
     ? "SELECT visibility, path, created_at FROM pan_folders ORDER BY path ASC"
     : "SELECT visibility, path, created_at FROM pan_folders WHERE visibility = 'public' ORDER BY path ASC";
-  const folderRows = await db
-    .prepare(folderQuery)
-    .all<{ visibility: string; path: string; created_at: number }>();
-  let folders = (folderRows.results || []).map((row) => ({
+
+  const fetchListAndFolders = () =>
+    Promise.all([
+      db.prepare(query).all<PanFileRow>(),
+      db.prepare(folderQuery).all<{ visibility: string; path: string; created_at: number }>(),
+    ]);
+
+  let fileRowsResult: PanFileRow[] = [];
+  let folderRowsResult: { visibility: string; path: string; created_at: number }[] = [];
+  try {
+    const [filesResp, foldersResp] = await fetchListAndFolders();
+    fileRowsResult = filesResp.results || [];
+    folderRowsResult = foldersResp.results || [];
+    if (fileRowsResult.length === 0 && folderRowsResult.length === 0) {
+      await ensurePanTables(db);
+      const [retryFiles, retryFolders] = await fetchListAndFolders();
+      fileRowsResult = retryFiles.results || [];
+      folderRowsResult = retryFolders.results || [];
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such (table|column)/i.test(msg)) {
+      await ensurePanTables(db);
+      const [retryFiles, retryFolders] = await fetchListAndFolders();
+      fileRowsResult = retryFiles.results || [];
+      folderRowsResult = retryFolders.results || [];
+    } else {
+      throw err;
+    }
+  }
+
+  let files = fileRowsResult.map(rowToPanItem);
+  let folders = folderRowsResult.map((row) => ({
     path: row.path,
     visibility: normalizeVisibility(row.visibility),
     created_at: Number(row.created_at) || 0,

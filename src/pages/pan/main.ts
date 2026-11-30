@@ -45,6 +45,7 @@ import { PAN_BATCH_ZIP_MAX_BYTES, buildZipBlob } from "./zip";
 initAppShell({ activePage: "pan" });
 
 const ADMIN_PWD_SESSION_KEY = "cenj_pan_admin_pwd_v1";
+const PAN_LIST_CACHE_KEY = "cenj_pan_list_cache_v1";
 
 interface QueueTask {
   id: string;
@@ -59,6 +60,8 @@ interface QueueTask {
 const state = {
   files: [] as PanFileItem[],
   folders: [] as PanFolderItem[],
+  loading: true,
+  loadError: "",
   currentFolder: normalizeFolderPathClient(
     new URLSearchParams(window.location.search).get("folder") || "",
   ),
@@ -511,6 +514,21 @@ function renderFileList(): void {
   if (subfolders.length === 0 && visible.length === 0) {
     listEl.innerHTML = "";
     emptyEl.hidden = false;
+    if (state.loading && state.files.length === 0 && state.folders.length === 0) {
+      if (emptyTitle) emptyTitle.textContent = "正在加载文件库…";
+      if (emptySub) emptySub.textContent = "正在从 Cloudflare 边缘节点同步目录与文件列表";
+      return;
+    }
+    if (state.loadError && state.files.length === 0 && state.folders.length === 0) {
+      if (emptyTitle) emptyTitle.textContent = "文件库加载失败";
+      if (emptySub) {
+        emptySub.innerHTML = `${escapeHtml(state.loadError)} <button type="button" class="pan-text-btn" id="btnRetryPanLoad">点击重试</button>`;
+        optById("btnRetryPanLoad")?.addEventListener("click", () => {
+          void fetchPanList();
+        });
+      }
+      return;
+    }
     if (emptyTitle) {
       emptyTitle.textContent =
         state.query || state.category !== "all"
@@ -658,15 +676,61 @@ function renderFileList(): void {
   listEl.innerHTML = `${folderHtml}${filesHtml}`;
 }
 
+function hydratePanListCache(): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(PAN_LIST_CACHE_KEY);
+    if (!raw) return false;
+    const cached = JSON.parse(raw) as Partial<PanListResponse>;
+    if (!Array.isArray(cached.files) || !cached.stats) return false;
+    state.files = cached.files;
+    state.folders = Array.isArray(cached.folders) ? cached.folders : [];
+    state.stats = cached.stats;
+    state.loading = false;
+    syncFolderDatalist();
+    renderStatsLine();
+    renderFileList();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function savePanListCache(data: PanListResponse): void {
+  if (data.isAdmin) return;
+  try {
+    window.sessionStorage.setItem(
+      PAN_LIST_CACHE_KEY,
+      JSON.stringify({
+        files: data.files || [],
+        folders: data.folders || [],
+        stats: data.stats,
+      }),
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
 async function fetchPanList(silent = false): Promise<boolean> {
+  state.loadError = "";
+  if (state.files.length === 0 && state.folders.length === 0) {
+    state.loading = true;
+    renderFileList();
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15_000);
   try {
     const resp = await fetch("/api/pan", {
       headers: getAuthHeaders(),
       cache: "no-store",
+      signal: controller.signal,
     });
     const data = (await resp.json()) as PanListResponse;
     if (!resp.ok || data.status !== "ok") {
-      if (!silent) showToast(data.message || "加载文件列表失败");
+      state.loading = false;
+      state.loadError = data.message || `加载失败 (HTTP ${resp.status})`;
+      renderFileList();
+      if (!silent) showToast(state.loadError);
       return false;
     }
 
@@ -674,6 +738,8 @@ async function fetchPanList(silent = false): Promise<boolean> {
     state.folders = data.folders || [];
     state.stats = data.stats;
     state.isAdmin = Boolean(data.isAdmin);
+    state.loading = false;
+    state.loadError = "";
     if (!state.isAdmin && state.adminPassword) {
       state.adminPassword = "";
       try {
@@ -682,14 +748,23 @@ async function fetchPanList(silent = false): Promise<boolean> {
         // ignore
       }
     }
+    savePanListCache(data);
     syncAdminUI();
     syncFolderDatalist();
     renderStatsLine();
     renderFileList();
     return true;
-  } catch {
-    if (!silent) showToast("网络连接失败，无法读取文件库");
+  } catch (err) {
+    state.loading = false;
+    const isAbort = err instanceof DOMException && err.name === "AbortError";
+    state.loadError = isAbort
+      ? "请求超时（15 秒），请检查网络或代理设置后重试"
+      : "网络连接失败，无法读取文件库";
+    renderFileList();
+    if (!silent) showToast(state.loadError);
     return false;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -2240,6 +2315,7 @@ function bindEvents(): void {
 }
 
 bindEvents();
+hydratePanListCache();
 void fetchPanList();
 void fetchPanClips(true);
 if (new URLSearchParams(window.location.search).get("clip") === "1") {
