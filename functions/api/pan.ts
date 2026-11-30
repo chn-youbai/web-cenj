@@ -128,6 +128,18 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const { results } = await db.prepare(query).all<PanFileRow>();
   let files = (results || []).map(rowToPanItem);
 
+  const folderQuery = canViewPrivate
+    ? "SELECT visibility, path, created_at FROM pan_folders ORDER BY path ASC"
+    : "SELECT visibility, path, created_at FROM pan_folders WHERE visibility = 'public' ORDER BY path ASC";
+  const folderRows = await db
+    .prepare(folderQuery)
+    .all<{ visibility: string; path: string; created_at: number }>();
+  let folders = (folderRows.results || []).map((row) => ({
+    path: row.path,
+    visibility: normalizeVisibility(row.visibility),
+    created_at: Number(row.created_at) || 0,
+  }));
+
   const url = new URL(context.request.url);
   const folderParam = url.searchParams.get("folder");
   if (folderParam !== null) {
@@ -138,6 +150,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
           status: "error",
           isAdmin: authCtx.isAdmin,
           files: [],
+          folders: [],
           stats: { total: 0, publicCount: 0, privateCount: 0, totalBytes: 0, cfUsedBytes: 0 },
           message: parsedFolder.error,
         } satisfies PanListResponse,
@@ -151,6 +164,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const visFilter = url.searchParams.get("visibility");
   if (visFilter === "public" || visFilter === "private") {
     files = files.filter((f) => f.visibility === visFilter);
+    folders = folders.filter((f) => f.visibility === visFilter);
   }
 
   let publicCount = 0;
@@ -170,6 +184,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       status: "ok",
       isAdmin: authCtx.isAdmin,
       files,
+      folders,
       stats: {
         total: files.length,
         publicCount,
@@ -194,6 +209,67 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const action = (url.searchParams.get("action") || "upload").toLowerCase();
 
   try {
+    if (action === "mkdir") {
+      const parsed = await readJsonBody<{
+        path?: string;
+        visibility?: string;
+        password?: string;
+      }>(context.request);
+      if (!parsed.ok) {
+        return jsonResponse({ status: "error", error: "请求体必须为 JSON" }, 400);
+      }
+
+      const body = parsed.data;
+      const authCtx = await resolvePanAuth(context.env, context.request, body);
+      const corsHeaders = buildPanCorsHeaders(context.request, authCtx);
+
+      if (authCtx.providedCredentials && !authCtx.authenticated) {
+        return jsonResponse(
+          { status: "error", error: authCtx.authError || "鉴权失败" },
+          authCtx.authStatus || 401,
+          corsHeaders,
+        );
+      }
+      if (authCtx.authenticated && authCtx.keyRecord && !authCtx.canWrite) {
+        return jsonResponse({ status: "error", error: "该 API Key 无写入权限" }, 403, corsHeaders);
+      }
+
+      const visibility = normalizeVisibility(body.visibility);
+      if (visibility === "private" && !(authCtx.authenticated && authCtx.canPrivate)) {
+        return jsonResponse(
+          { status: "error", error: "创建私密文件夹需要管理密码或带私密权限的 API Key" },
+          authCtx.authenticated ? 403 : 401,
+          corsHeaders,
+        );
+      }
+
+      const folderParsed = sanitizeFolderPath(body.path);
+      if (!folderParsed.ok || !folderParsed.path) {
+        return jsonResponse(
+          { status: "error", error: folderParsed.ok ? "文件夹名称不能为空" : folderParsed.error },
+          400,
+          corsHeaders,
+        );
+      }
+
+      const now = Date.now();
+      await ensureFolderHierarchy(db, visibility, folderParsed.path, now);
+      recordPanApiKeyUsage(context, authCtx);
+
+      return jsonResponse(
+        {
+          status: "ok",
+          folder: {
+            path: folderParsed.path,
+            visibility,
+            created_at: now,
+          },
+        },
+        201,
+        corsHeaders,
+      );
+    }
+
     if (action === "link") {
       const parsed = await readJsonBody<{
         name?: string;
@@ -767,6 +843,9 @@ export const onRequestPatch: PagesFunction<Env> = async (context) => {
   await ensurePanTables(db);
 
   const parsed = await readJsonBody<{
+    action?: string;
+    old_path?: string;
+    new_path?: string;
     id?: string;
     name?: string;
     category?: string;
@@ -799,6 +878,109 @@ export const onRequestPatch: PagesFunction<Env> = async (context) => {
   }
   if (authCtx.keyRecord && !authCtx.canWrite) {
     return jsonResponse({ status: "error", error: "该 API Key 无编辑权限" }, 403, corsHeaders);
+  }
+
+  const patchUrl = new URL(context.request.url);
+  const patchAction = (patchUrl.searchParams.get("action") || body.action || "").toLowerCase();
+  if (patchAction === "rename_folder") {
+    const oldParsed = sanitizeFolderPath(body.old_path);
+    const newParsed = sanitizeFolderPath(body.new_path);
+    if (!oldParsed.ok || !oldParsed.path) {
+      return jsonResponse(
+        { status: "error", error: oldParsed.ok ? "原目录路径不能为空" : oldParsed.error },
+        400,
+        corsHeaders,
+      );
+    }
+    if (!newParsed.ok || !newParsed.path) {
+      return jsonResponse(
+        { status: "error", error: newParsed.ok ? "新目录路径不能为空" : newParsed.error },
+        400,
+        corsHeaders,
+      );
+    }
+    const oldPath = oldParsed.path;
+    const newPath = newParsed.path;
+    if (oldPath === newPath) {
+      return jsonResponse({ status: "error", error: "新目录路径与原目录相同" }, 400, corsHeaders);
+    }
+    if (newPath.startsWith(`${oldPath}/`)) {
+      return jsonResponse(
+        { status: "error", error: "不能将目录移动到自身子目录下" },
+        400,
+        corsHeaders,
+      );
+    }
+
+    const visFilter = body.visibility ? normalizeVisibility(body.visibility) : null;
+    if (visFilter === "private" && !authCtx.canPrivate) {
+      return jsonResponse(
+        { status: "error", error: "该 API Key 无权修改私密目录" },
+        403,
+        corsHeaders,
+      );
+    }
+
+    const visList: Array<"public" | "private"> = visFilter
+      ? [visFilter]
+      : authCtx.canPrivate
+        ? ["public", "private"]
+        : ["public"];
+
+    const now = Date.now();
+    for (const vis of visList) {
+      const subFolders = await db
+        .prepare("SELECT path FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)")
+        .bind(vis, oldPath, `${oldPath}/%`)
+        .all<{ path: string }>();
+
+      const subFiles = await db
+        .prepare(
+          "SELECT id, folder_path FROM pan_files WHERE visibility = ? AND (folder_path = ? OR folder_path LIKE ?)",
+        )
+        .bind(vis, oldPath, `${oldPath}/%`)
+        .all<{ id: string; folder_path: string }>();
+
+      if ((subFolders.results?.length || 0) === 0 && (subFiles.results?.length || 0) === 0) {
+        continue;
+      }
+
+      await ensureFolderHierarchy(db, vis, newPath, now);
+
+      for (const f of subFolders.results || []) {
+        const suffix = f.path.slice(oldPath.length);
+        const mappedPath = `${newPath}${suffix}`;
+        await ensureFolderHierarchy(db, vis, mappedPath, now);
+      }
+
+      await db
+        .prepare("DELETE FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)")
+        .bind(vis, oldPath, `${oldPath}/%`)
+        .run();
+
+      for (const file of subFiles.results || []) {
+        const suffix = (file.folder_path || "").slice(oldPath.length);
+        const mappedFolder = `${newPath}${suffix}`;
+        await db
+          .prepare("UPDATE pan_files SET folder_path = ?, updated_at = ? WHERE id = ?")
+          .bind(mappedFolder, now, file.id)
+          .run();
+      }
+    }
+
+    recordPanApiKeyUsage(context, authCtx);
+    return jsonResponse(
+      {
+        status: "ok",
+        folder: {
+          path: newPath,
+          visibility: visFilter || "public",
+          created_at: now,
+        },
+      },
+      200,
+      corsHeaders,
+    );
   }
 
   const id = (body.id || "").trim();
@@ -900,6 +1082,57 @@ export const onRequestDelete: PagesFunction<Env> = async (context) => {
   }
 
   const url = new URL(context.request.url);
+  const folderParam = url.searchParams.get("folder");
+  if (folderParam !== null) {
+    const folderParsed = sanitizeFolderPath(folderParam);
+    if (!folderParsed.ok || !folderParsed.path) {
+      return jsonResponse(
+        { status: "error", error: folderParsed.ok ? "缺少目录路径" : folderParsed.error },
+        400,
+        corsHeaders,
+      );
+    }
+    const targetPath = folderParsed.path;
+    const visParam = url.searchParams.get("visibility");
+    const visFilter = visParam ? normalizeVisibility(visParam) : null;
+    if (visFilter === "private" && !authCtx.canPrivate) {
+      return jsonResponse(
+        { status: "error", error: "该 API Key 无权删除私密目录" },
+        403,
+        corsHeaders,
+      );
+    }
+
+    const visList: Array<"public" | "private"> = visFilter
+      ? [visFilter]
+      : authCtx.canPrivate
+        ? ["public", "private"]
+        : ["public"];
+
+    let deletedFiles = 0;
+    for (const vis of visList) {
+      const containedFiles = await db
+        .prepare(
+          "SELECT * FROM pan_files WHERE visibility = ? AND (folder_path = ? OR folder_path LIKE ?)",
+        )
+        .bind(vis, targetPath, `${targetPath}/%`)
+        .all<PanFileRow>();
+
+      for (const fileRow of containedFiles.results || []) {
+        await deletePanFileRecord(db, context.env, fileRow, (p) => context.waitUntil(p));
+        deletedFiles += 1;
+      }
+
+      await db
+        .prepare("DELETE FROM pan_folders WHERE visibility = ? AND (path = ? OR path LIKE ?)")
+        .bind(vis, targetPath, `${targetPath}/%`)
+        .run();
+    }
+
+    recordPanApiKeyUsage(context, authCtx);
+    return jsonResponse({ status: "ok", folder: targetPath, deletedFiles }, 200, corsHeaders);
+  }
+
   const id = (url.searchParams.get("id") || "").trim();
   if (!id) {
     return jsonResponse({ status: "error", error: "缺少文件 id" }, 400, corsHeaders);

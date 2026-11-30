@@ -202,9 +202,11 @@ export function filterAndSortPanFiles(
     category: PanCategoryFilter;
     visibility: PanVisibilityFilter;
     sortBy: PanSortBy;
+    folderPath?: string;
   },
 ): PanFileItem[] {
   const q = opts.query.trim().toLowerCase();
+  const targetFolder = typeof opts.folderPath === "string" ? opts.folderPath : undefined;
   const filtered = files.filter((item) => {
     if (opts.category !== "all" && item.category !== opts.category) return false;
     if (opts.visibility !== "all" && item.visibility !== opts.visibility) return false;
@@ -212,6 +214,8 @@ export function filterAndSortPanFiles(
       const hay =
         `${item.name} ${item.folder_path || ""} ${item.note} ${PAN_CATEGORY_LABELS[item.category]}`.toLowerCase();
       if (!hay.includes(q)) return false;
+    } else if (targetFolder !== undefined) {
+      if ((item.folder_path || "") !== targetFolder) return false;
     }
     return true;
   });
@@ -225,6 +229,123 @@ export function filterAndSortPanFiles(
     return b.created_at - a.created_at;
   });
   return sorted;
+}
+
+export interface PanSubfolderSummary {
+  name: string;
+  path: string;
+  visibility: PanVisibility;
+  fileCount: number;
+  subfolderCount: number;
+  createdAt: number;
+}
+
+export function normalizeFolderPathClient(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((s) => s.trim())
+    .filter((s) => Boolean(s) && s !== "." && s !== "..")
+    .join("/");
+}
+
+export function getFolderBreadcrumbs(
+  currentFolder: string,
+): Array<{ label: string; path: string }> {
+  const clean = normalizeFolderPathClient(currentFolder);
+  const crumbs: Array<{ label: string; path: string }> = [{ label: "根目录", path: "" }];
+  if (!clean) return crumbs;
+  const parts = clean.split("/");
+  let acc = "";
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part;
+    crumbs.push({ label: part, path: acc });
+  }
+  return crumbs;
+}
+
+export function getDirectSubfolders(
+  folders: Array<{ path: string; visibility: PanVisibility; created_at: number }>,
+  files: PanFileItem[],
+  currentFolder: string,
+  visibilityFilter: PanVisibilityFilter = "all",
+): PanSubfolderSummary[] {
+  const parent = normalizeFolderPathClient(currentFolder);
+  const prefix = parent ? `${parent}/` : "";
+
+  const directMap = new Map<string, PanSubfolderSummary>();
+  const descendantSubfolderSet = new Map<string, Set<string>>();
+
+  const registerPath = (rawPath: string, vis: PanVisibility, createdAt: number) => {
+    if (visibilityFilter !== "all" && vis !== visibilityFilter) return;
+    const clean = normalizeFolderPathClient(rawPath);
+    if (!clean) return;
+    if (prefix && !clean.startsWith(prefix)) return;
+    const rest = prefix ? clean.slice(prefix.length) : clean;
+    if (!rest) return;
+
+    const segments = rest.split("/");
+    const childName = segments[0]!;
+    const childPath = prefix ? `${prefix}${childName}` : childName;
+
+    const existing = directMap.get(childPath);
+    if (!existing) {
+      directMap.set(childPath, {
+        name: childName,
+        path: childPath,
+        visibility: vis,
+        fileCount: 0,
+        subfolderCount: 0,
+        createdAt,
+      });
+    } else if (vis === "public" && existing.visibility === "private") {
+      // If both public and private folders exist under the same path, mark public when viewing all
+      existing.visibility = "public";
+    }
+
+    if (segments.length > 1) {
+      let set = descendantSubfolderSet.get(childPath);
+      if (!set) {
+        set = new Set<string>();
+        descendantSubfolderSet.set(childPath, set);
+      }
+      set.add(clean);
+    }
+  };
+
+  for (const folder of folders) {
+    registerPath(folder.path, folder.visibility, folder.created_at);
+  }
+  for (const file of files) {
+    if (file.folder_path) {
+      registerPath(file.folder_path, file.visibility, file.created_at);
+    }
+  }
+
+  for (const file of files) {
+    if (visibilityFilter !== "all" && file.visibility !== visibilityFilter) continue;
+    const fp = normalizeFolderPathClient(file.folder_path || "");
+    if (!fp) continue;
+    if (prefix && !fp.startsWith(prefix)) continue;
+    const rest = prefix ? fp.slice(prefix.length) : fp;
+    if (!rest) continue;
+    const childName = rest.split("/")[0]!;
+    const childPath = prefix ? `${prefix}${childName}` : childName;
+    const entry = directMap.get(childPath);
+    if (entry) {
+      entry.fileCount += 1;
+    }
+  }
+
+  for (const [childPath, set] of descendantSubfolderSet.entries()) {
+    const entry = directMap.get(childPath);
+    if (entry) {
+      entry.subfolderCount = set.size;
+    }
+  }
+
+  return Array.from(directMap.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
 }
 
 export function buildGitHubMirrorUrl(assetUrl: string): string {

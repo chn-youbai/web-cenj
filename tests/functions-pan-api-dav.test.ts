@@ -158,6 +158,20 @@ function createFullMockPanDb() {
           const list = Array.from(keys.values()).sort((a, b) => b.created_at - a.created_at);
           return { results: list as T[], success: true, meta: {} };
         }
+        if (
+          s.startsWith(
+            "SELECT visibility, path, created_at FROM pan_folders WHERE visibility = 'public'",
+          )
+        ) {
+          const list = Array.from(folders.values())
+            .filter((f) => f.visibility === "public")
+            .sort((a, b) => a.path.localeCompare(b.path));
+          return { results: list as T[], success: true, meta: {} };
+        }
+        if (s.startsWith("SELECT visibility, path, created_at FROM pan_folders ORDER BY")) {
+          const list = Array.from(folders.values()).sort((a, b) => a.path.localeCompare(b.path));
+          return { results: list as T[], success: true, meta: {} };
+        }
         if (s.startsWith("SELECT path, created_at FROM pan_folders WHERE visibility = ?")) {
           const list = Array.from(folders.values()).filter((f) => f.visibility === String(args[0]));
           return { results: list as T[], success: true, meta: {} };
@@ -178,6 +192,9 @@ function createFullMockPanDb() {
         if (
           s.startsWith(
             "SELECT * FROM pan_files WHERE visibility = ? AND (folder_path = ? OR folder_path LIKE ?)",
+          ) ||
+          s.startsWith(
+            "SELECT id, folder_path FROM pan_files WHERE visibility = ? AND (folder_path = ? OR folder_path LIKE ?)",
           )
         ) {
           const vis = String(args[0]);
@@ -344,6 +361,14 @@ function createFullMockPanDb() {
             row.visibility = String(args[0]);
             row.folder_path = String(args[1]);
             row.updated_at = Number(args[2]);
+          }
+        } else if (
+          s.startsWith("UPDATE pan_files SET folder_path = ?, updated_at = ? WHERE id = ?")
+        ) {
+          const row = files.get(String(args[2]));
+          if (row) {
+            row.folder_path = String(args[0]);
+            row.updated_at = Number(args[1]);
           }
         } else if (s.startsWith("DELETE FROM pan_blobs")) {
           const prefix = `${String(args[0])}:`;
@@ -946,5 +971,94 @@ describe("Pan API Keys, Cross-Origin Hosting & WebDAV", () => {
       ).ctx,
     );
     expect(ghForced.status).toBe(503);
+  });
+
+  it("supports REST folder mkdir, listing, recursive rename, and recursive deletion", async () => {
+    const db = createFullMockPanDb();
+    const env: Env = { DB: db, ADMIN_PASSWORD: "admin-secret" };
+
+    // Create nested public folder
+    const mkdirResp = await postPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=mkdir", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: "tools/win64" }),
+        }),
+        env,
+      ).ctx,
+    );
+    expect(mkdirResp.status).toBe(201);
+
+    // Private folder requires admin
+    const privMkdirUnauth = await postPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=mkdir", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: "vault", visibility: "private" }),
+        }),
+        env,
+      ).ctx,
+    );
+    expect(privMkdirUnauth.status).toBe(401);
+
+    // Upload file inside tools/win64
+    const upResp = await postPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=upload", {
+          method: "POST",
+          headers: {
+            "X-File-Name": "readme.txt",
+            "X-Pan-Folder": "tools/win64",
+            "X-Pan-Size": "5",
+          },
+          body: "hello",
+        }),
+        env,
+      ).ctx,
+    );
+    expect(upResp.status).toBe(201);
+
+    // List returns folders
+    const list1 = (await (
+      await getPanList(makeCtx(new Request("https://example.com/api/pan"), env).ctx)
+    ).json()) as PanListResponse;
+    expect(list1.folders?.some((f) => f.path === "tools/win64")).toBe(true);
+
+    // Rename folder via PATCH ?action=rename_folder
+    const { onRequestPatch: patchPan } = await import("../functions/api/pan");
+    const renameResp = await patchPan(
+      makeCtx(
+        new Request("https://example.com/api/pan?action=rename_folder", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Password": "admin-secret",
+          },
+          body: JSON.stringify({ old_path: "tools", new_path: "software", visibility: "public" }),
+        }),
+        env,
+      ).ctx,
+    );
+    expect(renameResp.status).toBe(200);
+
+    // Delete folder recursively via DELETE ?folder=software
+    const delResp = await deletePan(
+      makeCtx(
+        new Request("https://example.com/api/pan?folder=software&visibility=public", {
+          method: "DELETE",
+          headers: { "X-Admin-Password": "admin-secret" },
+        }),
+        env,
+      ).ctx,
+    );
+    expect(delResp.status).toBe(200);
+
+    const list2 = (await (
+      await getPanList(makeCtx(new Request("https://example.com/api/pan"), env).ctx)
+    ).json()) as PanListResponse;
+    expect(list2.folders?.some((f) => f.path.startsWith("software"))).toBe(false);
+    expect(list2.files.some((f) => f.name === "readme.txt")).toBe(false);
   });
 });

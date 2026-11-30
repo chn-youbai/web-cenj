@@ -130,8 +130,17 @@
 
     <!-- 拖拽上传轻提示条 -->
     <div class="pan-drop-bar" id="panDropBar" role="button" tabindex="0" aria-label="拖拽或点击选择文件上传">
-      <span>拖拽任意文件到此处或点击上传 · ≤20MB 走 CF 边缘极速，20–90MB 走 GitHub 直传（带国内镜像加速），>90MB 请点「添加外链」</span>
+      <span id="panDropBarText">拖拽任意文件到此处或点击上传 · ≤20MB 走 CF 边缘极速，20–90MB 走 GitHub 直传（带国内镜像加速），>90MB 请点「添加外链」</span>
     </div>
+
+    <!-- 目录面包屑导航与新建文件夹 -->
+    <nav class="pan-breadcrumb-bar" id="panBreadcrumbBar" aria-label="目录导航">
+      <div class="pan-breadcrumbs" id="panBreadcrumbs"></div>
+      <div class="pan-breadcrumb-actions">
+        <button type="button" class="pan-act-btn" id="btnFolderUp" hidden>返回上级</button>
+        <button type="button" class="pan-act-btn" id="btnNewFolder">新建文件夹</button>
+      </div>
+    </nav>
 
     <!-- 上传任务队列 -->
     <section class="pan-queue" id="panQueue" hidden aria-label="上传队列">
@@ -262,7 +271,8 @@
         </div>
         <label class="pan-field">
           <span>目录路径（可选，与 WebDAV 同步）</span>
-          <input type="text" id="editFolderInput" class="pan-input" placeholder="留空为根目录，例如：docs/2026">
+          <input type="text" id="editFolderInput" class="pan-input" list="panFolderDatalist" placeholder="留空为根目录，例如：docs/2026">
+          <datalist id="panFolderDatalist"></datalist>
         </label>
         <label class="pan-field">
           <span>备注</span>
@@ -457,6 +467,36 @@
       </div>
 
       <div class="pan-clip-scroll" id="clipList"></div>
+    </div>
+  </div>
+
+  <!-- 模态窗 7：新建 / 重命名文件夹 -->
+  <div class="pan-modal-backdrop" id="folderModal" hidden role="dialog" aria-modal="true" aria-labelledby="folderModalTitle">
+    <div class="pan-modal pan-modal-sm">
+      <div class="pan-modal-head">
+        <h3 id="folderModalTitle">新建文件夹</h3>
+        <button type="button" class="pan-icon-close" data-close-modal="folderModal" aria-label="关闭">✕</button>
+      </div>
+      <p class="pan-modal-desc" id="folderModalDesc">在当前目录下创建文件夹，与 WebDAV 目录树实时同步。</p>
+      <form id="folderForm" class="pan-form">
+        <input type="hidden" id="folderOldPathInput">
+        <input type="hidden" id="folderModeInput" value="create">
+        <label class="pan-field">
+          <span id="folderNameLabel">文件夹名称</span>
+          <input type="text" id="folderNameInput" class="pan-input" placeholder="例如：软件工具 或 docs/2026" required maxlength="120" autocomplete="off">
+        </label>
+        <label class="pan-field" id="folderVisField" hidden>
+          <span>可见性</span>
+          <select id="folderVisSelect" class="pan-select">
+            <option value="public">公开</option>
+            <option value="private">私密</option>
+          </select>
+        </label>
+        <div class="pan-modal-actions">
+          <button type="button" class="pan-btn pan-btn-ghost" data-close-modal="folderModal">取消</button>
+          <button type="submit" class="pan-btn pan-btn-primary" id="folderSubmitBtn">创建</button>
+        </div>
+      </form>
     </div>
   </div>
 

@@ -1333,3 +1333,84 @@ body {
   border: 1px dashed var(--c-separator);
   border-radius: var(--r-md);
 }
+
+/* ---------- 文件夹与面包屑导航 ---------- */
+.pan-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 2px 2px;
+}
+
+.pan-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pan-crumb-btn {
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--c-label-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+
+.pan-crumb-btn:hover {
+  background: var(--c-bg-subtle);
+  color: var(--c-label);
+}
+
+.pan-crumb-btn.active {
+  color: var(--c-label);
+  font-weight: 600;
+  cursor: default;
+}
+
+.pan-crumb-sep {
+  color: var(--c-label-3);
+  font-size: 12px;
+  user-select: none;
+}
+
+.pan-breadcrumb-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pan-row.is-folder-row {
+  background: color-mix(in srgb, var(--c-bg-subtle) 55%, var(--c-surface));
+}
+
+.pan-row.is-folder-row .pan-row-main {
+  cursor: pointer;
+}
+
+.pan-file-badge.cat-folder {
+  background: color-mix(in srgb, var(--c-accent) 14%, var(--c-surface));
+  color: var(--c-accent);
+  border-color: color-mix(in srgb, var(--c-accent) 30%, var(--c-separator));
+}
+
+.pan-file-badge.cat-folder svg {
+  width: 20px;
+  height: 20px;
+}
+
+.pan-tag.is-folder-link {
+  cursor: pointer;
+}
+
+.pan-tag.is-folder-link:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}

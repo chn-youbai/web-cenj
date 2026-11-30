@@ -12,6 +12,8 @@ import type {
   PanClipItem,
   PanClipsListResponse,
   PanFileItem,
+  PanFolderItem,
+  PanFolderResponse,
   PanListResponse,
   PanListStats,
   PanUploadResponse,
@@ -29,8 +31,11 @@ import {
   formatClipRemaining,
   formatFileSize,
   formatRelativeTime,
+  getDirectSubfolders,
+  getFolderBreadcrumbs,
   getPreviewKind,
   inferPanCategory,
+  normalizeFolderPathClient,
   selectUploadTier,
   validateUploadTierSize,
 } from "./utils";
@@ -51,6 +56,10 @@ interface QueueTask {
 
 const state = {
   files: [] as PanFileItem[],
+  folders: [] as PanFolderItem[],
+  currentFolder: normalizeFolderPathClient(
+    new URLSearchParams(window.location.search).get("folder") || "",
+  ),
   stats: {
     total: 0,
     publicCount: 0,
@@ -208,6 +217,59 @@ function renderQueue(): void {
     .join("");
 }
 
+function syncFolderDatalist(): void {
+  const datalist = optById("panFolderDatalist");
+  if (!datalist) return;
+  const set = new Set<string>();
+  for (const f of state.folders) {
+    if (f.path) set.add(f.path);
+  }
+  for (const file of state.files) {
+    if (file.folder_path) set.add(file.folder_path);
+  }
+  const sorted = Array.from(set).sort((a, b) => a.localeCompare(b, "zh-CN"));
+  datalist.innerHTML = sorted.map((p) => `<option value="${escapeHtml(p)}"></option>`).join("");
+}
+
+function renderBreadcrumbs(): void {
+  const container = optById("panBreadcrumbs");
+  const upBtn = optById("btnFolderUp");
+  const dropText = optById("panDropBarText");
+  const crumbs = getFolderBreadcrumbs(state.currentFolder);
+
+  if (container) {
+    container.innerHTML = crumbs
+      .map((crumb, idx) => {
+        const isLast = idx === crumbs.length - 1;
+        const sep = idx > 0 ? '<span class="pan-crumb-sep">/</span>' : "";
+        return `${sep}<button type="button" class="pan-crumb-btn ${isLast ? "active" : ""}" data-crumb-path="${escapeHtml(crumb.path)}" ${isLast ? 'aria-current="page"' : ""}>${escapeHtml(crumb.label)}</button>`;
+      })
+      .join("");
+  }
+
+  if (upBtn) {
+    upBtn.hidden = !state.currentFolder;
+  }
+
+  if (dropText) {
+    const prefix = state.currentFolder ? `当前目录 /${state.currentFolder} · ` : "";
+    dropText.textContent = `${prefix}拖拽任意文件到此处或点击上传 · ≤20MB 走 CF 边缘极速，20–90MB 走 GitHub 直传（带国内镜像加速），>90MB 请点「添加外链」`;
+  }
+}
+
+function setCurrentFolder(nextFolder: string): void {
+  state.currentFolder = normalizeFolderPathClient(nextFolder);
+  const url = new URL(window.location.href);
+  if (state.currentFolder) {
+    url.searchParams.set("folder", state.currentFolder);
+  } else {
+    url.searchParams.delete("folder");
+  }
+  window.history.replaceState(null, "", url.toString());
+  renderBreadcrumbs();
+  renderFileList();
+}
+
 function renderFileList(): void {
   const listEl = optById("panFileList");
   const emptyEl = optById("panEmptyState");
@@ -215,31 +277,90 @@ function renderFileList(): void {
   const emptySub = optById("panEmptySub");
   if (!listEl || !emptyEl) return;
 
+  renderBreadcrumbs();
+
+  const isGlobalSearch = state.query.trim().length > 0;
+  const subfolders =
+    isGlobalSearch || state.category !== "all"
+      ? []
+      : getDirectSubfolders(state.folders, state.files, state.currentFolder, state.visibility);
+
   const visible = filterAndSortPanFiles(state.files, {
     query: state.query,
     category: state.category,
     visibility: state.visibility,
     sortBy: state.sortBy,
+    folderPath: isGlobalSearch ? undefined : state.currentFolder,
   });
 
-  if (visible.length === 0) {
+  if (subfolders.length === 0 && visible.length === 0) {
     listEl.innerHTML = "";
     emptyEl.hidden = false;
     if (emptyTitle) {
       emptyTitle.textContent =
-        state.query || state.category !== "all" ? "没有匹配的文件" : "文件库为空";
+        state.query || state.category !== "all"
+          ? "没有匹配的文件"
+          : state.currentFolder
+            ? `目录 /${state.currentFolder} 为空`
+            : "文件库为空";
     }
     if (emptySub) {
       emptySub.textContent =
         state.query || state.category !== "all"
           ? "尝试清空搜索词或切换分类查看全部资源"
-          : "拖拽文件到页面任意位置，或点击右上角「上传文件」开始使用";
+          : state.currentFolder
+            ? "拖拽文件到此处将自动上传到当前目录，或点击「新建文件夹」创建子目录"
+            : "拖拽文件到页面任意位置，或点击右上角「上传文件」开始使用";
     }
     return;
   }
 
   emptyEl.hidden = true;
-  listEl.innerHTML = visible
+
+  const folderHtml = subfolders
+    .map((folder) => {
+      const isPrivate = folder.visibility === "private";
+      const countParts: string[] = [];
+      if (folder.subfolderCount > 0) countParts.push(`${folder.subfolderCount} 个子目录`);
+      countParts.push(`${folder.fileCount} 个文件`);
+      return `
+        <article class="pan-row is-folder-row" data-folder-path="${escapeHtml(folder.path)}" data-folder-vis="${escapeHtml(folder.visibility)}">
+          <div class="pan-row-main" data-act="open-folder" data-folder="${escapeHtml(folder.path)}">
+            <div class="pan-file-badge cat-folder" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+              </svg>
+            </div>
+            <div class="pan-row-info">
+              <div class="pan-row-title-line">
+                <span class="pan-row-name">${escapeHtml(folder.name)}</span>
+                ${isPrivate ? '<span class="pan-tag is-private">私密</span>' : ""}
+                <span class="pan-tag">文件夹</span>
+              </div>
+              <div class="pan-row-meta">
+                <span>${escapeHtml(countParts.join(" · "))}</span>
+                ${folder.createdAt ? `<span>${escapeHtml(formatRelativeTime(folder.createdAt))}</span>` : ""}
+              </div>
+            </div>
+          </div>
+
+          <div class="pan-row-actions">
+            <button type="button" class="pan-act-btn primary" data-act="open-folder" data-folder="${escapeHtml(folder.path)}">打开</button>
+            ${
+              state.isAdmin
+                ? `
+              <button type="button" class="pan-act-btn" data-act="rename-folder" data-folder="${escapeHtml(folder.path)}" data-vis="${escapeHtml(folder.visibility)}">重命名</button>
+              <button type="button" class="pan-act-btn danger" data-act="delete-folder" data-folder="${escapeHtml(folder.path)}" data-vis="${escapeHtml(folder.visibility)}">删除</button>
+            `
+                : ""
+            }
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  const filesHtml = visible
     .map((file) => {
       const previewKind = getPreviewKind(file.name, file.mime_type, file.size, file.storage_tier);
       const downloadUrl = buildFileUrl(file, false);
@@ -248,9 +369,10 @@ function renderFileList(): void {
       const isPrivate = file.visibility === "private";
       const sizeText = formatFileSize(file.size);
       const timeText = formatRelativeTime(file.created_at);
-      const folderBadge = file.folder_path
-        ? `<span class="pan-tag is-folder">/${escapeHtml(file.folder_path)}</span>`
-        : "";
+      const folderBadge =
+        file.folder_path && (isGlobalSearch || file.folder_path !== state.currentFolder)
+          ? `<button type="button" class="pan-tag is-folder is-folder-link" data-act="open-folder" data-folder="${escapeHtml(file.folder_path)}" title="进入目录 /${escapeHtml(file.folder_path)}">/${escapeHtml(file.folder_path)}</button>`
+          : "";
       const canDirect =
         Boolean(file.asset_url) &&
         (file.storage_tier === "gh_single" || file.storage_tier === "external_link");
@@ -305,6 +427,8 @@ function renderFileList(): void {
       `;
     })
     .join("");
+
+  listEl.innerHTML = `${folderHtml}${filesHtml}`;
 }
 
 async function fetchPanList(silent = false): Promise<boolean> {
@@ -320,6 +444,7 @@ async function fetchPanList(silent = false): Promise<boolean> {
     }
 
     state.files = data.files || [];
+    state.folders = data.folders || [];
     state.stats = data.stats;
     state.isAdmin = Boolean(data.isAdmin);
     if (!state.isAdmin && state.adminPassword) {
@@ -331,6 +456,7 @@ async function fetchPanList(silent = false): Promise<boolean> {
       }
     }
     syncAdminUI();
+    syncFolderDatalist();
     renderStatsLine();
     renderFileList();
     return true;
@@ -424,6 +550,9 @@ async function uploadSingleFile(file: File): Promise<void> {
     };
     if (state.isAdmin && preferredTier !== "auto") {
       headers["X-Pan-Storage-Tier"] = tier;
+    }
+    if (state.currentFolder) {
+      headers["X-Pan-Folder"] = encodeURIComponent(state.currentFolder);
     }
 
     const res = await xhrUpload("/api/pan?action=upload", file, headers, (loaded, total) => {
@@ -1220,7 +1349,14 @@ function bindEvents(): void {
           "Content-Type": "application/json",
           ...getAuthHeaders(),
         },
-        body: JSON.stringify({ name, url, category, visibility, note }),
+        body: JSON.stringify({
+          name,
+          url,
+          category,
+          visibility,
+          folder_path: state.currentFolder,
+          note,
+        }),
       });
       const data = (await resp.json()) as PanUploadResponse;
       if (!resp.ok || data.status !== "ok") {
@@ -1283,12 +1419,210 @@ function bindEvents(): void {
     }
   });
 
-  // File row delegated actions
-  optById("panFileList")?.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-act]");
+  // Folder modal & breadcrumb navigation
+  const openFolderModal = (
+    mode: "create" | "rename",
+    oldPath = "",
+    visibility: PanVisibility = "public",
+  ): void => {
+    const modeEl = optById<HTMLInputElement>("folderModeInput");
+    const oldEl = optById<HTMLInputElement>("folderOldPathInput");
+    const nameEl = optById<HTMLInputElement>("folderNameInput");
+    const visField = optById("folderVisField");
+    const visEl = optById<HTMLSelectElement>("folderVisSelect");
+    const titleEl = optById("folderModalTitle");
+    const descEl = optById("folderModalDesc");
+    const labelEl = optById("folderNameLabel");
+    const submitBtn = optById<HTMLButtonElement>("folderSubmitBtn");
+
+    if (modeEl) modeEl.value = mode;
+    if (oldEl) oldEl.value = oldPath;
+
+    if (mode === "rename") {
+      if (titleEl) titleEl.textContent = "重命名 / 移动文件夹";
+      if (descEl) {
+        descEl.textContent = `修改目录 /${oldPath} 的路径，目录内全部文件与子目录将同步迁移。`;
+      }
+      if (labelEl) labelEl.textContent = "新目录路径";
+      if (nameEl) nameEl.value = oldPath;
+      if (visField) visField.hidden = true;
+      if (visEl) visEl.value = visibility;
+      if (submitBtn) submitBtn.textContent = "保存";
+    } else {
+      if (titleEl) titleEl.textContent = "新建文件夹";
+      if (descEl) {
+        descEl.textContent = state.currentFolder
+          ? `将在 /${state.currentFolder} 下创建子文件夹，与 WebDAV 目录树实时同步。`
+          : "在根目录下创建文件夹，支持多级路径（如 docs/2026），与 WebDAV 实时同步。";
+      }
+      if (labelEl) labelEl.textContent = "文件夹名称";
+      if (nameEl) nameEl.value = "";
+      if (visField) visField.hidden = !state.isAdmin;
+      if (visEl) {
+        visEl.value = state.visibility === "private" && state.isAdmin ? "private" : "public";
+      }
+      if (submitBtn) submitBtn.textContent = "创建";
+    }
+
+    openModal("folderModal");
+    window.setTimeout(() => nameEl?.focus(), 40);
+  };
+
+  optById("panBreadcrumbs")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-crumb-path]");
     if (!btn) return;
-    const act = btn.dataset.act;
-    const id = btn.dataset.id;
+    setCurrentFolder(btn.dataset.crumbPath || "");
+  });
+
+  optById("btnFolderUp")?.addEventListener("click", () => {
+    if (!state.currentFolder) return;
+    const parts = state.currentFolder.split("/");
+    parts.pop();
+    setCurrentFolder(parts.join("/"));
+  });
+
+  optById("btnNewFolder")?.addEventListener("click", () => {
+    openFolderModal("create");
+  });
+
+  optById<HTMLFormElement>("folderForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mode = optById<HTMLInputElement>("folderModeInput")?.value || "create";
+    const oldPath = (optById<HTMLInputElement>("folderOldPathInput")?.value || "").trim();
+    const rawName = (optById<HTMLInputElement>("folderNameInput")?.value || "").trim();
+    const visibility = (
+      state.isAdmin ? optById<HTMLSelectElement>("folderVisSelect")?.value || "public" : "public"
+    ) as PanVisibility;
+    const submitBtn = optById<HTMLButtonElement>("folderSubmitBtn");
+
+    const cleanInput = normalizeFolderPathClient(rawName);
+    if (!cleanInput) {
+      showToast("请输入有效的文件夹名称");
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = mode === "rename" ? "保存中..." : "创建中...";
+    }
+
+    try {
+      if (mode === "rename") {
+        const resp = await fetch("/api/pan?action=rename_folder", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...getAuthHeaders(),
+          },
+          body: JSON.stringify({
+            old_path: oldPath,
+            new_path: cleanInput,
+            visibility,
+          }),
+        });
+        const data = (await resp.json()) as PanFolderResponse;
+        if (!resp.ok || data.status !== "ok") {
+          showToast(data.error || "重命名文件夹失败");
+        } else {
+          closeModal("folderModal");
+          if (state.currentFolder === oldPath || state.currentFolder.startsWith(`${oldPath}/`)) {
+            setCurrentFolder(`${cleanInput}${state.currentFolder.slice(oldPath.length)}`);
+          }
+          showToast(`已将目录重命名为 /${cleanInput}`);
+          await fetchPanList(true);
+        }
+      } else {
+        const fullPath = state.currentFolder ? `${state.currentFolder}/${cleanInput}` : cleanInput;
+        const resp = await fetch("/api/pan?action=mkdir", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...getAuthHeaders(),
+          },
+          body: JSON.stringify({ path: fullPath, visibility }),
+        });
+        const data = (await resp.json()) as PanFolderResponse;
+        if (!resp.ok || data.status !== "ok") {
+          showToast(data.error || "创建文件夹失败");
+        } else {
+          closeModal("folderModal");
+          showToast(`已创建文件夹 /${fullPath}`);
+          await fetchPanList(true);
+        }
+      }
+    } catch {
+      showToast("网络错误，操作失败");
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = mode === "rename" ? "保存" : "创建";
+      }
+    }
+  });
+
+  // File & folder row delegated actions
+  optById("panFileList")?.addEventListener("click", (e) => {
+    const target = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+    if (!target) return;
+    const act = target.dataset.act;
+
+    if (act === "open-folder") {
+      const folder = target.dataset.folder || "";
+      state.query = "";
+      const searchInput = optById<HTMLInputElement>("panSearchInput");
+      const searchClear = optById("panSearchClear");
+      if (searchInput) searchInput.value = "";
+      if (searchClear) searchClear.hidden = true;
+      setCurrentFolder(folder);
+      return;
+    }
+
+    if (act === "rename-folder") {
+      const folder = target.dataset.folder || "";
+      const vis = (target.dataset.vis === "private" ? "private" : "public") as PanVisibility;
+      if (!folder) return;
+      requireAdmin(() => {
+        openFolderModal("rename", folder, vis);
+      });
+      return;
+    }
+
+    if (act === "delete-folder") {
+      const folder = target.dataset.folder || "";
+      const vis = (target.dataset.vis === "private" ? "private" : "public") as PanVisibility;
+      if (!folder) return;
+      requireAdmin(async () => {
+        if (!window.confirm(`确定永久删除文件夹 /${folder} 及其内部所有文件吗？此操作无法撤销。`)) {
+          return;
+        }
+        try {
+          const resp = await fetch(
+            `/api/pan?folder=${encodeURIComponent(folder)}&visibility=${encodeURIComponent(vis)}`,
+            {
+              method: "DELETE",
+              headers: getAuthHeaders(),
+            },
+          );
+          const data = (await resp.json()) as PanFolderResponse;
+          if (!resp.ok || data.status !== "ok") {
+            showToast(data.error || "删除文件夹失败");
+          } else {
+            if (state.currentFolder === folder || state.currentFolder.startsWith(`${folder}/`)) {
+              const parts = folder.split("/");
+              parts.pop();
+              setCurrentFolder(parts.join("/"));
+            }
+            showToast(`已删除文件夹 /${folder}`);
+            await fetchPanList(true);
+          }
+        } catch {
+          showToast("删除文件夹失败");
+        }
+      });
+      return;
+    }
+
+    const id = target.dataset.id;
     const file = state.files.find((f) => f.id === id);
     if (!file) return;
 
@@ -1518,6 +1852,7 @@ function bindEvents(): void {
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       for (const id of [
+        "folderModal",
         "clipModal",
         "apiModal",
         "previewModal",

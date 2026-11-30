@@ -5,8 +5,11 @@ import {
   filterAndSortPanFiles,
   formatClipRemaining,
   formatFileSize,
+  getDirectSubfolders,
+  getFolderBreadcrumbs,
   getPreviewKind,
   inferPanCategory,
+  normalizeFolderPathClient,
   selectUploadTier,
   validateUploadTierSize,
 } from "@/pages/pan/utils";
@@ -120,5 +123,71 @@ describe("pan utils", () => {
     expect(formatClipRemaining(now + 15 * 60_000, now)).toBe("剩余 15 分钟");
     expect(formatClipRemaining(now + 12 * 3600_000, now)).toBe("剩余 12 小时");
     expect(formatClipRemaining(now + 5 * 24 * 3600_000, now)).toBe("剩余 5 天");
+  });
+
+  it("builds folder breadcrumbs and computes direct subfolders with recursive file counts", () => {
+    expect(normalizeFolderPathClient(" /docs//2026/ ")).toBe("docs/2026");
+    expect(getFolderBreadcrumbs("docs/2026")).toEqual([
+      { label: "根目录", path: "" },
+      { label: "docs", path: "docs" },
+      { label: "2026", path: "docs/2026" },
+    ]);
+
+    const files: PanFileItem[] = [
+      {
+        id: "f1",
+        name: "a.pdf",
+        size: 100,
+        mime_type: "application/pdf",
+        category: "document",
+        visibility: "public",
+        storage_tier: "cf_d1",
+        folder_path: "docs/2026",
+        asset_url: "",
+        note: "",
+        downloads: 0,
+        created_at: 10,
+        updated_at: 10,
+      },
+      {
+        id: "f2",
+        name: "b.txt",
+        size: 50,
+        mime_type: "text/plain",
+        category: "document",
+        visibility: "private",
+        storage_tier: "cf_d1",
+        folder_path: "vault",
+        asset_url: "",
+        note: "",
+        downloads: 0,
+        created_at: 20,
+        updated_at: 20,
+      },
+    ];
+
+    const rootSubs = getDirectSubfolders(
+      [
+        { path: "docs", visibility: "public", created_at: 1 },
+        { path: "docs/2026", visibility: "public", created_at: 2 },
+        { path: "empty", visibility: "public", created_at: 3 },
+      ],
+      files,
+      "",
+      "all",
+    );
+    expect(rootSubs.map((s) => `${s.name}:${s.fileCount}:${s.subfolderCount}`)).toEqual([
+      "docs:1:1",
+      "empty:0:0",
+      "vault:1:0",
+    ]);
+
+    const publicOnly = getDirectSubfolders(
+      [{ path: "docs", visibility: "public", created_at: 1 }],
+      files,
+      "",
+      "public",
+    );
+    expect(publicOnly.map((s) => s.name)).toEqual(["docs"]);
   });
 });

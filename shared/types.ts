@@ -309,6 +309,12 @@ export interface PanFileItem {
   updated_at: number;
 }
 
+export interface PanFolderItem {
+  path: string;
+  visibility: PanVisibility;
+  created_at: number;
+}
+
 export interface PanListStats {
   total: number;
   publicCount: number;
@@ -321,8 +327,17 @@ export interface PanListResponse {
   status: "ok" | "error";
   isAdmin: boolean;
   files: PanFileItem[];
+  folders?: PanFolderItem[];
   stats: PanListStats;
   message?: string;
+}
+
+export interface PanFolderResponse {
+  status: "ok" | "error";
+  folder?: PanFolderItem;
+  deletedFiles?: number;
+  message?: string;
+  error?: string;
 }
 
 export interface PanUploadResponse {
