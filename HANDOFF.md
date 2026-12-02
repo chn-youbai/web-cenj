@@ -43,10 +43,15 @@ web-cenj/
 ├── upload.html                   # 5. 兼容重定向页（自动跳转 ./gallery.html?upload=1）
 ├── pan.html                      # 6. 云端文件库网盘（分级上传/下载、公开私密双模式、在线预览）
 ├── games.html                    # 7. 独立摸鱼游乐场（2048 / 航拍拼图 / 记忆翻卡，支持 ?tab=）
-├── takeout.html                  # 8. [隐藏] 沙县外卖多人记账助手（/bill）
-├── board.html                    # 9. [隐藏] 秘密留言板（/msg）
-├── clash.html                    # 10. [隐藏] Windows PC Clash Verge 远程控台（/clash）
-├── key.html                      # 11. [隐藏] 私人订阅（永久+临时）与美区 Apple ID 中枢（/key）
+├── models.html                   # 8. 3D 展厅（Three.js 多文件模型独立展台，?model= 切换 + 一键全屏）
+├── takeout.html                  # 9. [隐藏] 沙县外卖多人记账助手（/bill）
+├── board.html                    # 10. [隐藏] 秘密留言板（/msg）
+├── clash.html                    # 11. [隐藏] Windows PC Clash Verge 远程控台（/clash）
+├── key.html                      # 12. [隐藏] 私人订阅（永久+临时）与美区 Apple ID 中枢（/key）
+│
+├── public/
+│   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
+│   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径）
 │
 ├── shared/
 │   └── types.ts                  # 前后端共享接口与数据契约
@@ -67,6 +72,7 @@ web-cenj/
 │   ├── pages/                    # 各页面独立状态机与交互模块（每页均有 main.ts）
 │   │   ├── index/                # main.ts, omnibox.ts（6 时段日出日落问候+即时查词）, likes.ts
 │   │   ├── games/                # main.ts, games.ts（Tab 与侧栏同步）, game-2048.ts, game-puzzle.ts, game-memory.ts
+│   │   ├── models/               # main.ts, manifest.ts（3D 展厅模型清单与切换/全屏控制）
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
@@ -76,7 +82,7 @@ web-cenj/
 │   │   ├── board/                # main.ts, identity.ts, messages.ts
 │   │   └── clash/                # main.ts, api.ts, auth.ts, renderers.ts
 │   │
-│   └── styles/                   # base.css + shell.css + 10 个页面独立 CSS
+│   └── styles/                   # base.css + shell.css + 各页面独立 CSS
 │
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
@@ -202,6 +208,7 @@ python scripts/verify_vocab.py
   - **网盘临时共享剪切板（[`functions/api/pan-clips.ts`](./functions/api/pan-clips.ts) / [`pan.html`](./pan.html) `#clipModal`）**：页头新增「临时剪切板」按钮（带实时有效条目角标，支持 `?clip=1` 直达），支持纯文本/代码/链接及 `Ctrl+V` 直接粘贴或选图上传截图（≤5 MB 存 D1 `pan_clips` 表）、可选有效期（`10 分钟 / 1 小时 / 24 小时 / 7 天`）与**阅后即焚**（列表中隐藏正文与图片，提取一次即原子销毁），并沿用网盘公开可看可发、管理员（`ADMIN_PASSWORD`）可发私密条目与删除任意条目的权限边界。
   - **网盘可视化文件夹与目录树管理（与 WebDAV `/dav/` 实时同步）**：[`functions/api/pan.ts`](./functions/api/pan.ts) 在 `GET /api/pan` 返回 `folders` 清单，并新增 `POST ?action=mkdir`（创建多级公开/私密目录）、`PATCH ?action=rename_folder`（递归重命名/移动目录与子文件）及 `DELETE ?folder=...`（递归删除目录与子文件）；[`pan.html`](./pan.html) 与 [`src/pages/pan/main.ts`](./src/pages/pan/main.ts) 新增面包屑导航栏（`#panBreadcrumbBar`，支持 `?folder=` URL 同步）、文件夹置顶卡片、新建/重命名弹窗（`#folderModal`）、进入目录后自动上传/添加外链至当前目录，以及编辑弹窗目录路径 `<datalist>` 自动补全。
   - **网盘批量管理与 ZIP 打包下载（[`src/pages/pan/zip.ts`](./src/pages/pan/zip.ts) / [`functions/api/pan.ts`](./functions/api/pan.ts) `?action=batch`）**：面包屑栏新增「批量管理」开关与「全选当前页」，支持同时勾选文件与文件夹并在底部浮出 `#panBatchBar` 操作栏；访客可使用零依赖纯 TS ZIP 打包下载（`≤ 50 MB`，自动保留子目录结构）与批量复制直链，管理员解锁后额外支持批量移动到指定目录（`#batchMoveModal`）、批量切换公开/私密与批量递归删除。
+  - **3D 展厅独立展示页（[`models.html`](./models.html) / [`src/pages/models/manifest.ts`](./src/pages/models/manifest.ts) / `public/models/`）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增「3D 展厅」入口，支持将多文件 HTML + Three.js + `.glb`/`.gltf` 模型原样放入 `public/models/<slug>/` 并在 `MODELS` 清单注册，提供模型切换栏（`?model=` 路由）、重新加载、新窗口打开与一键全屏查看。
 - **待收尾 / 可选清理事项**：
   1. **仓库内历史遗留冗余资产（非功能阻塞，但可择机清理）**：
      - [`src/styles/index.css`](./src/styles/index.css#L974-L1229) 末尾仍残留约 250 行旧版游乐场（`.g2048-*`、`.puzzle-*`、`.memory-*`）CSS 样式；游乐场已独立使用 [`src/styles/games.css`](./src/styles/games.css)。

@@ -14,6 +14,7 @@ export type PageId =
   | "game-2048"
   | "game-puzzle"
   | "game-memory"
+  | "models"
   | "takeout"
   | "board"
   | "clash"
@@ -157,6 +158,17 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
     keywords: ["memory", "card", "game", "games", "翻卡", "记忆", "配对", "游戏", "摸鱼"],
     iconSvg:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="11" height="14" rx="2"/><path d="M9 2h9a2 2 0 0 1 2 2v12"/></svg>',
+  },
+  {
+    id: "models",
+    label: "3D 展厅",
+    shortLabel: "3D 展厅",
+    subtitle: "Three.js 交互模型展台",
+    href: "./models.html",
+    group: "playground",
+    keywords: ["3d", "three", "threejs", "model", "models", "3d展厅", "展厅", "模型", "webgl"],
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l8.5 4.8v10.4L12 22l-8.5-4.8V6.8L12 2z"/><path d="M12 22V12M20.5 6.8L12 12 3.5 6.8"/></svg>',
   },
 ] as const;
 

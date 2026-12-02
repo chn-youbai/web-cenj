@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#faf9f5">
+  <meta name="description" content="Three.js 3D 交互模型展厅：支持多模型切换、一键全屏与独立窗口查看。">
+  <title>3D 展厅 · Cenj</title>
+  <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
+  <script>
+    (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
+  </script>
+  <link rel="stylesheet" href="./src/styles/base.css">
+  <link rel="stylesheet" href="./src/styles/shell.css">
+  <link rel="stylesheet" href="./src/styles/models.css">
+</head>
+<body>
+  <main class="models-stage">
+    <header class="models-header">
+      <div>
+        <div class="models-eyebrow">3D GALLERY · THREE.JS</div>
+        <h1 class="models-title" id="modelTitle">3D 展厅</h1>
+        <p class="models-subtitle" id="modelSubtitle">交互式 3D 模型展台 · 支持鼠标拖拽旋转与滚轮缩放</p>
+      </div>
+      <div class="models-toolbar">
+        <div class="models-switcher" id="modelsSwitcher" role="tablist" aria-label="选择 3D 模型"></div>
+        <div class="models-actions">
+          <button type="button" class="models-act-btn" id="btnModelReload">重新加载</button>
+          <a class="models-act-btn" id="btnModelNewTab" href="./models/demo/index.html" target="_blank" rel="noopener">新窗口打开</a>
+          <button type="button" class="models-act-btn primary" id="btnModelFullscreen">全屏查看</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="models-viewer-card" id="modelViewerCard" aria-label="3D 模型画布">
+      <iframe
+        id="modelViewerFrame"
+        class="models-iframe"
+        src="about:blank"
+        title="3D 模型展示"
+        allow="fullscreen; xr-spatial-tracking"
+        loading="eager"
+      ></iframe>
+    </section>
+  </main>
+
+  <script type="module" src="./src/pages/models/main.ts"></script>
+</body>
+</html>

@@ -55,6 +55,7 @@ export default defineConfig({
         clash: resolve(__dirname, "clash.html"),
         key: resolve(__dirname, "key.html"),
         games: resolve(__dirname, "games.html"),
+        models: resolve(__dirname, "models.html"),
         takeout: resolve(__dirname, "takeout.html"),
         recite: resolve(__dirname, "recite.html"),
         vocab: resolve(__dirname, "vocab.html"),
