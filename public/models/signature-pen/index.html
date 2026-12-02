@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>零伍 · 直液式精密签字笔 3D 交互模型 | Three.js Industrial Showcase</title>
+  <meta
+    name="description"
+    content="基于 Three.js 构建的 0.5mm 直液式签字笔高精度 3D 机械模型，支持拔帽尾插、8 级结构爆炸拆解、透明控墨鳍片观察、多材质换装与 3D 棉浆纸面实时签名试写。"
+  />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%231a1917' d='M16 2L8 18l5 10h6l5-10L16 2zm0 5.5l4.2 8.5h-8.4L16 7.5zM16 18a1.8 1.8 0 110 3.6 1.8 1.8 0 010-3.6z'/%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="./index.css" />
+
+  <!-- Smart ImportMap: uses local installed Three.js when served via HTTP, with CDN fallback for file:// -->
+  <script>
+    (function () {
+      const useCdn = true;
+      const base = useCdn
+        ? 'https://cdn.jsdelivr.net/npm/three@0.187.0'
+        : './node_modules/three';
+      const importMap = {
+        imports: {
+          three: base + '/build/three.module.js',
+          'three/addons/': base + '/examples/jsm/',
+        },
+      };
+      const scriptEl = document.createElement('script');
+      scriptEl.type = 'importmap';
+      scriptEl.textContent = JSON.stringify(importMap);
+      document.currentScript.after(scriptEl);
+    })();
+  </script>
+</head>
+<body>
+  <!-- Top Editorial Product Header -->
+  <header class="studio-header">
+    <div class="brand-block">
+      <h1>零伍 · 直液式精密签字笔</h1>
+      <div class="spec-caption">
+        <span>Ø 0.50 mm 碳化钨滚珠</span>
+        <span class="spec-sep">/</span>
+        <span>26 阶梳式控墨器</span>
+        <span class="spec-sep">/</span>
+        <span id="spec-live-status">合盖收纳态 · 143.5 mm</span>
+      </div>
+    </div>
+
+    <div class="header-actions" role="toolbar" aria-label="视图辅助工具">
+      <button
+        id="btn-toggle-labels"
+        class="action-btn"
+        type="button"
+        aria-pressed="false"
+        title="显示或隐藏零件结构标注"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="6" cy="18" r="2.5"></circle>
+          <path d="M8 16L14 10H20"></path>
+        </svg>
+        <span>结构标注</span>
+      </button>
+
+      <button
+        id="btn-reset-camera"
+        class="action-btn"
+        type="button"
+        title="重置 3D 观察视角"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+          <path d="M3 3v5h5"></path>
+        </svg>
+        <span>重置视角</span>
+      </button>
+
+      <button
+        id="btn-toggle-theme"
+        class="action-btn"
+        type="button"
+        title="切换明室或暗房展台灯光"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <span id="theme-btn-text">暗房展台</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Interactive WebGL Viewport -->
+  <main id="stage-container" aria-label="签字笔 3D 交互展示舞台">
+    <canvas id="webgl-canvas"></canvas>
+  </main>
+
+  <!-- 3D Architectural Component Callouts Overlay -->
+  <aside id="callouts-layer" class="hidden" aria-label="机械零件引线标注">
+    <svg id="callouts-svg"></svg>
+    <div id="callouts-cards"></div>
+  </aside>
+
+  <!-- Contextual Signature Writing Toolbar -->
+  <div id="writing-bar" class="writing-bar" role="region" aria-label="纸面试写控制栏">
+    <span class="writing-hint">在棉浆纸面上按住左键拖动即可挥毫试写</span>
+    <button id="btn-auto-sign" class="mini-pill-btn primary" type="button">自动签名演示</button>
+    <button id="btn-clear-paper" class="mini-pill-btn" type="button">铺换新纸</button>
+  </div>
+
+  <!-- Bottom Tactile Studio Control Dock -->
+  <nav class="control-dock" aria-label="签字笔状态与材质控制面板">
+    <!-- 1. Cap & Writing Mode -->
+    <div class="dock-group">
+      <div class="group-label-row">
+        <span class="group-label">形态与交互</span>
+      </div>
+      <div class="segmented" role="tablist" aria-label="笔帽与试写模式">
+        <button id="mode-capped" class="seg-btn active" type="button" role="tab" aria-selected="true" data-mode="capped">合盖</button>
+        <button id="mode-posted" class="seg-btn" type="button" role="tab" aria-selected="false" data-mode="posted">尾插</button>
+        <button id="mode-side" class="seg-btn" type="button" role="tab" aria-selected="false" data-mode="side">分置</button>
+        <button id="mode-write" class="seg-btn" type="button" role="tab" aria-selected="false" data-mode="write">试写签名</button>
+      </div>
+    </div>
+
+    <div class="dock-divider" aria-hidden="true"></div>
+
+    <!-- 2. Exploded Assembly Slider -->
+    <div class="dock-group">
+      <div class="group-label-row">
+        <label class="group-label" for="explode-slider">爆炸拆解</label>
+        <span id="explode-readout" class="mono-value" title="点击快速切换 0% / 100%">0%</span>
+      </div>
+      <div class="slider-wrap">
+        <input id="explode-slider" type="range" min="0" max="100" value="0" step="1" />
+      </div>
+    </div>
+
+    <div class="dock-divider" aria-hidden="true"></div>
+
+    <!-- 3. Barrel Finishes -->
+    <div class="dock-group">
+      <div class="group-label-row">
+        <span class="group-label">笔杆工艺</span>
+      </div>
+      <div class="swatch-row" role="radiogroup" aria-label="笔杆材质配色">
+        <button id="finish-clear" class="swatch-btn swatch-clear active" type="button" data-finish="clear" title="冰川全透 · 透明PC直液视窗" aria-label="冰川全透"></button>
+        <button id="finish-obsidian" class="swatch-btn swatch-obsidian" type="button" data-finish="obsidian" title="曜石黑金 · 哑光黑漆配拉丝黄铜" aria-label="曜石黑金"></button>
+        <button id="finish-titanium" class="swatch-btn swatch-titanium" type="button" data-finish="titanium" title="钛灰银铬 · 阳极氧化钛灰配镜面铬" aria-label="钛灰银铬"></button>
+        <button id="finish-ivory" class="swatch-btn swatch-ivory" type="button" data-finish="ivory" title="雾凇白银 · 温润陶瓷白配精钢" aria-label="雾凇白银"></button>
+      </div>
+    </div>
+
+    <div class="dock-divider" aria-hidden="true"></div>
+
+    <!-- 4. Ink Colors -->
+    <div class="dock-group">
+      <div class="group-label-row">
+        <span class="group-label">墨水色号</span>
+      </div>
+      <div class="swatch-row" role="radiogroup" aria-label="颜料墨水颜色">
+        <button id="ink-black" class="swatch-btn swatch-ink-black active" type="button" data-ink="black" title="碳素黑 #15171A" aria-label="碳素黑"></button>
+        <button id="ink-blue" class="swatch-btn swatch-ink-blue" type="button" data-ink="blue" title="签字蓝 #103B8C" aria-label="签字蓝"></button>
+        <button id="ink-red" class="swatch-btn swatch-ink-red" type="button" data-ink="red" title="批改红 #B31B22" aria-label="批改红"></button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="gesture-hint" aria-hidden="true">左键旋转 · 滚轮缩放 · 右键平移</div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

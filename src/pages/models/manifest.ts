@@ -13,9 +13,9 @@ export interface ModelEntry {
  */
 export const MODELS: readonly ModelEntry[] = [
   {
-    id: "demo",
-    title: "示例展品 · 几何晶格",
-    subtitle: "占位演示场景（等待放入你的 Three.js 模型）· 拖拽旋转 · 滚轮缩放",
-    entryUrl: "./models/demo/index.html",
+    id: "signature-pen",
+    title: "零伍 · 直液式精密签字笔",
+    subtitle: "0.5mm 机械拆解 · 拔帽尾插 · 26 阶控墨观察 · 棉浆纸面实时签名试写",
+    entryUrl: "./models/signature-pen/index.html",
   },
 ];
