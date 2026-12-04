@@ -1,3 +1,4 @@
+import { mergeMissingGaijiaoFan } from "./menu-data";
 import { saveLocalData, state } from "./store";
 import type { DishItem, OrderItem, PersonItem } from "./types";
 
@@ -78,7 +79,7 @@ export async function fetchFromCloud(onDataUpdated: () => void): Promise<void> {
         state.people = json.people;
         state.orders = json.orders;
         if (json.menu && json.menu.length > 0) {
-          state.menu = json.menu;
+          state.menu = mergeMissingGaijiaoFan(json.menu);
         }
         saveLocalData();
         onDataUpdated();

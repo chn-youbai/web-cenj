@@ -7,6 +7,7 @@ export const CATEGORIES = [
   "营养汤馄饨",
   "营养汤面/粉",
   "营养套餐饭",
+  "盖浇饭",
   "卤味系列",
   "现炒热卖",
 ] as const;
@@ -361,7 +362,38 @@ export const DEFAULT_MENU: DishItem[] = [
       { name: "豪华/大份 (15元)", price: 15 },
     ],
   },
+  // 8. 盖浇饭
+  {
+    id: "gf-1",
+    name: "西红柿炒鸡蛋盖浇饭",
+    category: "盖浇饭",
+    specs: [{ name: "标配", price: 13 }],
+  },
+  {
+    id: "gf-2",
+    name: "青椒炒鸡蛋盖浇饭",
+    category: "盖浇饭",
+    specs: [{ name: "标配", price: 13 }],
+  },
+  { id: "gf-3", name: "鱼香肉丝盖浇饭", category: "盖浇饭", specs: [{ name: "标配", price: 16 }] },
+  { id: "gf-4", name: "腐竹烧肉盖浇饭", category: "盖浇饭", specs: [{ name: "标配", price: 16 }] },
+  { id: "gf-5", name: "十香大排盖浇饭", category: "盖浇饭", specs: [{ name: "标配", price: 16 }] },
+  {
+    id: "gf-6",
+    name: "青椒回锅肉盖浇饭",
+    category: "盖浇饭",
+    specs: [{ name: "标配", price: 17 }],
+  },
+  { id: "gf-7", name: "黑椒牛肉盖浇饭", category: "盖浇饭", specs: [{ name: "标配", price: 18 }] },
+  { id: "gf-8", name: "啤酒鸭盖浇饭", category: "盖浇饭", specs: [{ name: "标配", price: 18 }] },
+  { id: "gf-9", name: "红烧牛肉盖浇饭", category: "盖浇饭", specs: [{ name: "标配", price: 18 }] },
 ];
+
+export function mergeMissingGaijiaoFan(menu: DishItem[]): DishItem[] {
+  if (menu.some((d) => d.category === "盖浇饭")) return menu;
+  const gaijiaoDishes = DEFAULT_MENU.filter((d) => d.category === "盖浇饭");
+  return [...menu, ...gaijiaoDishes];
+}
 
 export const DEFAULT_PEOPLE: PersonItem[] = [
   { id: "p-1", name: "自己" },

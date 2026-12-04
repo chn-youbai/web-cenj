@@ -1,5 +1,5 @@
 import { getStorageItem, removeStorageItem, setStorageItem } from "@/core/storage";
-import { DEFAULT_MENU, DEFAULT_PEOPLE } from "./menu-data";
+import { DEFAULT_MENU, DEFAULT_PEOPLE, mergeMissingGaijiaoFan } from "./menu-data";
 import type { DishItem, OrderItem, PersonItem, TakeoutState } from "./types";
 
 export const AUTH_KEY = "takeout_auth_token_v1";
@@ -83,7 +83,9 @@ export function setCustomPassword(nextPassword: string): void {
 export function loadData(): void {
   try {
     const localMenu = getStorageItem("sx_menu");
-    state.menu = localMenu ? (JSON.parse(localMenu) as DishItem[]) : [...DEFAULT_MENU];
+    state.menu = localMenu
+      ? mergeMissingGaijiaoFan(JSON.parse(localMenu) as DishItem[])
+      : [...DEFAULT_MENU];
 
     const localPeople = getStorageItem("sx_people");
     state.people = localPeople ? (JSON.parse(localPeople) as PersonItem[]) : [...DEFAULT_PEOPLE];
