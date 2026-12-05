@@ -78,7 +78,7 @@ web-cenj/
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
 │   │   ├── upload/               # main.ts（重定向 ./gallery.html?upload=1）
 │   │   ├── pan/                  # main.ts, utils.ts, zip.ts（云端文件库分级上传/预览/公开私密控制/批量管理与ZIP打包）
-│   │   ├── takeout/              # main.ts, settlement.ts, cloud-sync.ts, menu-data.ts, modals.ts, store.ts, render.ts
+│   │   ├── takeout/              # main.ts, migrate.ts, settlement.ts, cloud-sync.ts, menu-data.ts, modals.ts, store.ts, render.ts
 │   │   ├── board/                # main.ts, identity.ts, messages.ts
 │   │   └── clash/                # main.ts, api.ts, auth.ts, renderers.ts
 │   │
@@ -209,6 +209,7 @@ python scripts/verify_vocab.py
   - **网盘可视化文件夹与目录树管理（与 WebDAV `/dav/` 实时同步）**：[`functions/api/pan.ts`](./functions/api/pan.ts) 在 `GET /api/pan` 返回 `folders` 清单，并新增 `POST ?action=mkdir`（创建多级公开/私密目录）、`PATCH ?action=rename_folder`（递归重命名/移动目录与子文件）及 `DELETE ?folder=...`（递归删除目录与子文件）；[`pan.html`](./pan.html) 与 [`src/pages/pan/main.ts`](./src/pages/pan/main.ts) 新增面包屑导航栏（`#panBreadcrumbBar`，支持 `?folder=` URL 同步）、文件夹置顶卡片、新建/重命名弹窗（`#folderModal`）、进入目录后自动上传/添加外链至当前目录，以及编辑弹窗目录路径 `<datalist>` 自动补全。
   - **网盘批量管理与 ZIP 打包下载（[`src/pages/pan/zip.ts`](./src/pages/pan/zip.ts) / [`functions/api/pan.ts`](./functions/api/pan.ts) `?action=batch`）**：面包屑栏新增「批量管理」开关与「全选当前页」，支持同时勾选文件与文件夹并在底部浮出 `#panBatchBar` 操作栏；访客可使用零依赖纯 TS ZIP 打包下载（`≤ 50 MB`，自动保留子目录结构）与批量复制直链，管理员解锁后额外支持批量移动到指定目录（`#batchMoveModal`）、批量切换公开/私密与批量递归删除。
   - **3D 展厅独立展示页（[`models.html`](./models.html) / [`src/pages/models/manifest.ts`](./src/pages/models/manifest.ts) / `public/models/`）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增「3D 展厅」入口，支持将多文件 HTML + Three.js + `.glb`/`.gltf` 模型原样放入 `public/models/<slug>/` 并在 `MODELS` 清单注册，提供模型切换栏（`?model=` 路由）、重新加载、新窗口打开与一键全屏查看；已接入首个展品 `signature-pen`（零伍 · 直液式精密签字笔）。
+  - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式）；支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、单规格菜一键秒加/常点置顶/复制历史单/双微信文案（给店家合并下单 vs 给群友分账）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 版本号（`revision`）强一致同步并自动从旧 KV 无损迁移。
 - **待收尾 / 可选清理事项**：
   1. **仓库内历史遗留冗余资产（非功能阻塞，但可择机清理）**：
      - [`src/styles/index.css`](./src/styles/index.css#L974-L1229) 末尾仍残留约 250 行旧版游乐场（`.g2048-*`、`.puzzle-*`、`.memory-*`）CSS 样式；游乐场已独立使用 [`src/styles/games.css`](./src/styles/games.css)。

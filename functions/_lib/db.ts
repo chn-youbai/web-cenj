@@ -481,3 +481,29 @@ export async function ensureSubLinksTable(db: D1Database): Promise<void> {
     console.error("ensureSubLinksTable error:", err);
   }
 }
+
+const takeoutReadyDbs = new WeakMap<object, Promise<void>>();
+
+export async function ensureTakeoutTable(db: D1Database): Promise<void> {
+  const existing = takeoutReadyDbs.get(db);
+  if (existing) {
+    return existing;
+  }
+  const initPromise = db
+    .prepare(`
+      CREATE TABLE IF NOT EXISTS takeout_ledger (
+        id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      )
+    `)
+    .run()
+    .then(() => undefined)
+    .catch((err) => {
+      takeoutReadyDbs.delete(db);
+      throw err;
+    });
+  takeoutReadyDbs.set(db, initPromise);
+  return initPromise;
+}

@@ -1,4 +1,7 @@
-import type { DishItem, PersonItem } from "./types";
+import type { DishItem, PersonItem, TakeoutShop } from "./types";
+
+export const DEFAULT_SHAXIAN_SHOP_ID = "shop-shaxian";
+export const FREE_SHOP_ID = "shop-free";
 
 export const CATEGORIES = [
   "全部",
@@ -396,11 +399,49 @@ export function mergeMissingGaijiaoFan(menu: DishItem[]): DishItem[] {
 }
 
 export const DEFAULT_PEOPLE: PersonItem[] = [
-  { id: "p-1", name: "自己" },
+  { id: "p-1", name: "自己", isSelf: true },
   { id: "p-2", name: "张三" },
   { id: "p-3", name: "李四" },
   { id: "p-4", name: "王五" },
 ];
+
+export function cloneDishes(dishes: DishItem[]): DishItem[] {
+  return dishes.map((d) => ({
+    ...d,
+    specs: d.specs.map((s) => ({ ...s })),
+  }));
+}
+
+export function createDefaultShaxianShop(existingDishes?: DishItem[]): TakeoutShop {
+  const dishes =
+    existingDishes && existingDishes.length > 0
+      ? mergeMissingGaijiaoFan(cloneDishes(existingDishes))
+      : cloneDishes(DEFAULT_MENU);
+  const categorySet = new Set<string>(CATEGORIES.filter((c) => c !== "全部"));
+  for (const dish of dishes) {
+    if (dish.category) categorySet.add(dish.category);
+  }
+  return {
+    id: DEFAULT_SHAXIAN_SHOP_ID,
+    name: "沙县小吃",
+    note: "订餐电话 13286407602 · 满 25 元免费送餐",
+    categories: Array.from(categorySet),
+    dishes,
+  };
+}
+
+export function createDefaultShops(existingShaxianDishes?: DishItem[]): TakeoutShop[] {
+  return [createDefaultShaxianShop(existingShaxianDishes)];
+}
+
+export function inferMealLabel(now: Date = new Date()): string {
+  const hour = now.getHours();
+  if (hour < 10) return "早餐";
+  if (hour < 14) return "午餐";
+  if (hour < 17) return "下午茶";
+  if (hour < 21) return "晚餐";
+  return "夜宵";
+}
 
 export function getWeekdayString(dateStr: string): string {
   if (!dateStr) return "";
@@ -414,4 +455,8 @@ export function getTodayDateString(now: Date = new Date()): string {
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+export function getCurrentYearMonth(now: Date = new Date()): string {
+  return getTodayDateString(now).slice(0, 7);
 }

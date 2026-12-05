@@ -1,111 +1,246 @@
-import { getStorageItem, removeStorageItem, setStorageItem } from "@/core/storage";
-import { DEFAULT_MENU, DEFAULT_PEOPLE, mergeMissingGaijiaoFan } from "./menu-data";
-import type { DishItem, OrderItem, PersonItem, TakeoutState } from "./types";
+import { getStorageItem, setStorageItem } from "@/core/storage";
+import {
+  DEFAULT_PEOPLE,
+  DEFAULT_SHAXIAN_SHOP_ID,
+  createDefaultShops,
+  getCurrentYearMonth,
+  getTodayDateString,
+  getWeekdayString,
+  inferMealLabel,
+} from "./menu-data";
+import { normalizeToPayloadV2 } from "./migrate";
+import type {
+  DishItem,
+  OrderBatch,
+  PersonItem,
+  TakeoutLedgerPayloadV2,
+  TakeoutShop,
+  TakeoutState,
+} from "./types";
 
-export const AUTH_KEY = "takeout_auth_token_v1";
-export const PWD_STORAGE_KEY = "takeout_custom_password_v1";
-const AUTH_EXPIRE_MS = 30 * 24 * 60 * 60 * 1000;
+const STORAGE_KEY_V2 = "tk_ledger_v2";
+const STORAGE_KEY_DIRTY = "tk_ledger_dirty_v2";
+
+const todayStr = getTodayDateString();
 
 export const state: TakeoutState = {
-  menu: [],
-  people: [],
-  orders: [],
-  selectedDate: "",
-  selectedPersonId: "",
+  shops: createDefaultShops(),
+  people: DEFAULT_PEOPLE.map((p) => ({ ...p })),
+  batches: [],
+  revision: 0,
+  dirty: false,
+  lastSyncedAt: "",
+
+  mainTab: "order",
+  historyMode: "person",
+  onlyUnpaid: false,
+  selectedDate: todayStr,
+  activeBatchId: "",
+  selectedPersonId: DEFAULT_PEOPLE[0]?.id ?? "",
+  activeShopId: DEFAULT_SHAXIAN_SHOP_ID,
   activeCategory: "全部",
   searchQuery: "",
-  historyMode: "person",
+
+  calendarMonth: getCurrentYearMonth(),
+  calendarSelectedDate: "",
+
+  manageShopId: DEFAULT_SHAXIAN_SHOP_ID,
+  manageCategory: "全部",
+  manageSearch: "",
+
   currentModalDish: null,
   selectedSpecIndex: 0,
+  editingBatchId: null,
+  editingLineItemId: null,
+  editingDishId: null,
+  editingShopId: null,
+  editingPersonId: null,
+  settleRangePersonName: null,
 };
 
-function readAuthToken(): string | null {
-  const localToken = getStorageItem(AUTH_KEY);
-  if (localToken) return localToken;
-  try {
-    return window.sessionStorage.getItem(AUTH_KEY);
-  } catch {
-    return null;
+export function exportPayloadV2(): TakeoutLedgerPayloadV2 {
+  return {
+    schemaVersion: 2,
+    revision: state.revision,
+    updateTime: new Date().toISOString(),
+    shops: state.shops,
+    people: state.people,
+    batches: state.batches,
+  };
+}
+
+export function getActiveShop(): TakeoutShop {
+  const found = state.shops.find((s) => s.id === state.activeShopId);
+  if (found) return found;
+  const first = state.shops[0];
+  if (first) {
+    state.activeShopId = first.id;
+    return first;
+  }
+  const fallback = createDefaultShops();
+  state.shops = fallback;
+  state.activeShopId = fallback[0]?.id ?? DEFAULT_SHAXIAN_SHOP_ID;
+  return fallback[0] as TakeoutShop;
+}
+
+export function getManageShop(): TakeoutShop {
+  const found = state.shops.find((s) => s.id === state.manageShopId);
+  if (found) return found;
+  const first = state.shops[0];
+  if (first) {
+    state.manageShopId = first.id;
+    return first;
+  }
+  return getActiveShop();
+}
+
+export function getBatchesForDate(dateStr: string): OrderBatch[] {
+  return state.batches
+    .filter((b) => b.date === dateStr)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export function getActiveBatch(): OrderBatch | null {
+  if (state.activeBatchId) {
+    const found = state.batches.find((b) => b.id === state.activeBatchId);
+    if (found && found.date === state.selectedDate) return found;
+  }
+  const forDate = getBatchesForDate(state.selectedDate);
+  const last = forDate[forDate.length - 1] ?? null;
+  if (last) {
+    state.activeBatchId = last.id;
+    return last;
+  }
+  state.activeBatchId = "";
+  return null;
+}
+
+export function createNewBatch(
+  dateStr: string = state.selectedDate,
+  mealLabel?: string,
+  shopId?: string,
+): OrderBatch {
+  const shop = state.shops.find((s) => s.id === (shopId || state.activeShopId)) ?? getActiveShop();
+  const existingForDate = getBatchesForDate(dateStr);
+  const baseLabel = mealLabel?.trim() || inferMealLabel();
+  const duplicateCount = existingForDate.filter((b) => b.mealLabel.startsWith(baseLabel)).length;
+  const finalLabel = duplicateCount > 0 ? `${baseLabel} #${duplicateCount + 1}` : baseLabel;
+  const nowIso = new Date().toISOString();
+
+  const batch: OrderBatch = {
+    id: `batch-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    date: dateStr,
+    weekday: getWeekdayString(dateStr),
+    mealLabel: finalLabel,
+    shopId: shop.id,
+    shopName: shop.name,
+    packagingFee: 0,
+    deliveryFee: 0,
+    discountAmount: 0,
+    note: "",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    items: [],
+  };
+
+  state.batches.unshift(batch);
+  state.selectedDate = dateStr;
+  state.activeBatchId = batch.id;
+  state.activeShopId = shop.id;
+  return batch;
+}
+
+export function ensureActiveBatch(): OrderBatch {
+  const existing = getActiveBatch();
+  if (existing) return existing;
+  return createNewBatch(state.selectedDate);
+}
+
+export function ensureSelectionsValid(): void {
+  if (state.people.length === 0) {
+    state.people = DEFAULT_PEOPLE.map((p) => ({ ...p }));
+  }
+  if (!state.people.some((p) => p.id === state.selectedPersonId)) {
+    state.selectedPersonId = state.people[0]?.id ?? "";
+  }
+  if (state.shops.length === 0) {
+    state.shops = createDefaultShops();
+  }
+  if (!state.shops.some((s) => s.id === state.activeShopId)) {
+    state.activeShopId = state.shops[0]?.id ?? DEFAULT_SHAXIAN_SHOP_ID;
+  }
+  if (!state.shops.some((s) => s.id === state.manageShopId)) {
+    state.manageShopId = state.shops[0]?.id ?? DEFAULT_SHAXIAN_SHOP_ID;
+  }
+  const activeBatch = getActiveBatch();
+  if (activeBatch && state.shops.some((s) => s.id === activeBatch.shopId)) {
+    state.activeShopId = activeBatch.shopId;
   }
 }
 
-export function clearAuthToken(): void {
-  removeStorageItem(AUTH_KEY);
-  try {
-    window.sessionStorage.removeItem(AUTH_KEY);
-  } catch {
-    // ignore
-  }
-}
-
-export function grantAuthToken(): void {
-  const token = JSON.stringify({ ok: true, time: Date.now() });
-  setStorageItem(AUTH_KEY, token);
-  try {
-    window.sessionStorage.setItem(AUTH_KEY, token);
-  } catch {
-    // ignore
-  }
-}
-
-export function isAuthenticated(): boolean {
-  const token = readAuthToken();
-  if (!token) return false;
-  try {
-    const data = JSON.parse(token) as { time?: number };
-    if (typeof data.time !== "number" || Date.now() - data.time > AUTH_EXPIRE_MS) {
-      clearAuthToken();
-      return false;
-    }
-    return true;
-  } catch {
-    clearAuthToken();
-    return false;
-  }
-}
-
-export function checkAuth(): boolean {
-  if (!isAuthenticated()) {
-    window.location.replace("./index.html?need_auth=1");
-    return false;
-  }
-  return true;
-}
-
-export function getCustomPassword(): string | null {
-  return getStorageItem(PWD_STORAGE_KEY);
-}
-
-export function setCustomPassword(nextPassword: string): void {
-  setStorageItem(PWD_STORAGE_KEY, nextPassword);
+export function applyPayloadV2(payload: TakeoutLedgerPayloadV2, markDirty = false): void {
+  state.shops = payload.shops;
+  state.people = payload.people;
+  state.batches = payload.batches;
+  state.revision = payload.revision;
+  state.lastSyncedAt = payload.updateTime;
+  state.dirty = markDirty;
+  ensureSelectionsValid();
+  saveLocalData();
 }
 
 export function loadData(): void {
   try {
-    const localMenu = getStorageItem("sx_menu");
-    state.menu = localMenu
-      ? mergeMissingGaijiaoFan(JSON.parse(localMenu) as DishItem[])
-      : [...DEFAULT_MENU];
+    const rawV2 = getStorageItem(STORAGE_KEY_V2);
+    if (rawV2) {
+      const parsed = normalizeToPayloadV2(JSON.parse(rawV2));
+      if (parsed) {
+        state.shops = parsed.shops;
+        state.people = parsed.people;
+        state.batches = parsed.batches;
+        state.revision = parsed.revision;
+        state.lastSyncedAt = parsed.updateTime;
+        state.dirty = getStorageItem(STORAGE_KEY_DIRTY) === "1";
+        ensureSelectionsValid();
+        return;
+      }
+    }
 
-    const localPeople = getStorageItem("sx_people");
-    state.people = localPeople ? (JSON.parse(localPeople) as PersonItem[]) : [...DEFAULT_PEOPLE];
+    // Attempt lossless migration from legacy v1 localStorage keys
+    const legacyMenuRaw = getStorageItem("sx_menu");
+    const legacyPeopleRaw = getStorageItem("sx_people");
+    const legacyOrdersRaw = getStorageItem("sx_orders");
 
-    const localOrders = getStorageItem("sx_orders");
-    state.orders = localOrders ? (JSON.parse(localOrders) as OrderItem[]) : [];
+    if (legacyMenuRaw || legacyPeopleRaw || legacyOrdersRaw) {
+      const migrated = normalizeToPayloadV2({
+        menu: legacyMenuRaw ? (JSON.parse(legacyMenuRaw) as DishItem[]) : undefined,
+        people: legacyPeopleRaw ? (JSON.parse(legacyPeopleRaw) as PersonItem[]) : undefined,
+        orders: legacyOrdersRaw ? JSON.parse(legacyOrdersRaw) : [],
+      });
+      if (migrated) {
+        state.shops = migrated.shops;
+        state.people = migrated.people;
+        state.batches = migrated.batches;
+        state.revision = 0;
+        state.dirty = migrated.batches.length > 0;
+        ensureSelectionsValid();
+        saveLocalData();
+        return;
+      }
+    }
   } catch (err) {
-    console.error("加载本地数据失败", err);
-    state.menu = [...DEFAULT_MENU];
-    state.people = [...DEFAULT_PEOPLE];
-    state.orders = [];
+    console.error("加载本地外卖账本失败", err);
   }
 
-  if (state.people.length > 0 && !state.selectedPersonId) {
-    state.selectedPersonId = state.people[0]?.id ?? "";
-  }
+  state.shops = createDefaultShops();
+  state.people = DEFAULT_PEOPLE.map((p) => ({ ...p }));
+  state.batches = [];
+  state.revision = 0;
+  state.dirty = false;
+  ensureSelectionsValid();
 }
 
 export function saveLocalData(): void {
-  setStorageItem("sx_menu", JSON.stringify(state.menu));
-  setStorageItem("sx_people", JSON.stringify(state.people));
-  setStorageItem("sx_orders", JSON.stringify(state.orders));
+  setStorageItem(STORAGE_KEY_V2, JSON.stringify(exportPayloadV2()));
+  setStorageItem(STORAGE_KEY_DIRTY, state.dirty ? "1" : "0");
 }

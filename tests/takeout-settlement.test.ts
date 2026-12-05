@@ -1,128 +1,262 @@
+import { normalizeToPayloadV2 } from "@/pages/takeout/migrate";
 import {
   buildCSVExportContent,
+  buildGroupSplitText,
+  buildMerchantOrderText,
+  buildMonthlyCalendarData,
   buildPersonHistoryText,
   buildPersonUnpaidBillText,
-  buildTodaySummaryText,
   buildTotalUnpaidBillText,
-  calculateOverallStats,
-  calculatePersonStats,
-  groupOrdersByDate,
+  calculateLedgerOverview,
+  calculatePersonLedgers,
+  computeBatchSplit,
+  distributeCents,
+  inferDiscountFromActualPaid,
   parseCSVText,
   toNumericPrice,
 } from "@/pages/takeout/settlement";
-import type { OrderItem } from "@/pages/takeout/types";
+import type { OrderBatch, PersonItem } from "@/pages/takeout/types";
 import { describe, expect, it } from "vitest";
 
-const sampleOrders: OrderItem[] = [
+const samplePeople: PersonItem[] = [
+  { id: "p-1", name: "自己", isSelf: true },
+  { id: "p-2", name: "嘉豪" },
+  { id: "p-3", name: "明辉" },
+];
+
+const sampleBatches: OrderBatch[] = [
   {
-    id: "ord-1",
-    date: "2026-11-18",
-    weekday: "周三",
-    personId: "p-1",
-    personName: "自己",
-    dishId: "d-1",
-    dishName: "飘香拌面",
-    specName: "大份",
-    price: 8,
-    remark: "少葱",
-    isSettled: false,
-    createTime: "2026-11-18T11:30:00Z",
-  },
-  {
-    id: "ord-2",
-    date: "2026-11-18",
-    weekday: "周三",
-    personId: "p-2",
-    personName: "小明",
-    dishId: "d-2",
-    dishName: "炖罐乌鸡汤",
-    specName: "常规",
-    price: 15.5,
-    remark: "",
-    isSettled: false,
-    createTime: "2026-11-18T11:32:00Z",
-  },
-  {
-    id: "ord-3",
-    date: "2026-11-17",
-    weekday: "周二",
-    personId: "p-1",
-    personName: "自己",
-    dishId: "d-3",
-    dishName: "卤蛋",
-    specName: "",
-    price: 2.5,
-    remark: "",
-    isSettled: true,
-    createTime: "2026-11-17T12:00:00Z",
+    id: "batch-1",
+    date: "2026-12-04",
+    weekday: "星期五",
+    mealLabel: "午餐",
+    shopId: "shop-shaxian",
+    shopName: "沙县小吃",
+    packagingFee: 2,
+    deliveryFee: 4,
+    discountAmount: 10,
+    createdAt: "2026-12-04T04:00:00Z",
+    updatedAt: "2026-12-04T04:00:00Z",
+    items: [
+      {
+        id: "it-1",
+        personId: "p-1",
+        personName: "自己",
+        dishId: "tx-1",
+        dishName: "鲜肉蒸饺",
+        specName: "",
+        unitPrice: 5,
+        quantity: 2,
+        remark: "加辣",
+        isSettled: true,
+        createdAt: "2026-12-04T04:01:00Z",
+      },
+      {
+        id: "it-2",
+        personId: "p-2",
+        personName: "嘉豪",
+        dishId: "tx-1",
+        dishName: "鲜肉蒸饺",
+        specName: "",
+        unitPrice: 5,
+        quantity: 1,
+        remark: "加辣",
+        isSettled: false,
+        createdAt: "2026-12-04T04:02:00Z",
+      },
+      {
+        id: "it-3",
+        personId: "p-2",
+        personName: "嘉豪",
+        dishId: "tc-3",
+        dishName: "鸡腿饭",
+        specName: "套餐",
+        unitPrice: 15,
+        quantity: 1,
+        remark: "",
+        isSettled: false,
+        createdAt: "2026-12-04T04:03:00Z",
+      },
+      {
+        id: "it-4",
+        personId: "p-3",
+        personName: "明辉",
+        dishId: "tc-4",
+        dishName: "鸭腿饭",
+        specName: "套餐",
+        unitPrice: 20,
+        quantity: 1,
+        remark: "",
+        isSettled: true,
+        createdAt: "2026-12-04T04:04:00Z",
+      },
+    ],
   },
 ];
 
-describe("takeout settlement helpers", () => {
+describe("takeout v2 settlement, split, and migration", () => {
   it("converts numeric prices safely", () => {
     expect(toNumericPrice("12.50")).toBe(12.5);
     expect(toNumericPrice(undefined)).toBe(0);
     expect(toNumericPrice("abc")).toBe(0);
   });
 
-  it("calculates overall stats and person groups accurately", () => {
-    const overall = calculateOverallStats(sampleOrders);
-    expect(overall.totalAll).toBeCloseTo(26, 2);
-    expect(overall.totalUnpaid).toBeCloseTo(23.5, 2);
-    expect(overall.unpaidCount).toBe(2);
-
-    const byPerson = calculatePersonStats(sampleOrders);
-    expect(byPerson).toHaveLength(2);
-    const selfGroup = byPerson.find((g) => g.name === "自己");
-    const mingGroup = byPerson.find((g) => g.name === "小明");
-    expect(selfGroup?.total).toBeCloseTo(10.5, 2);
-    expect(selfGroup?.unpaidTotal).toBeCloseTo(8, 2);
-    expect(mingGroup?.unpaidTotal).toBeCloseTo(15.5, 2);
+  it("aligns cents strictly to target total via Largest Remainder Method", () => {
+    const res = distributeCents([333.333, 333.333, 333.333], 1000);
+    expect(res.reduce((a, b) => a + b, 0)).toBe(1000);
+    expect(res).toEqual([334, 333, 333]);
   });
 
-  it("groups orders by date in descending order", () => {
-    const grouped = groupOrdersByDate(sampleOrders);
-    expect(grouped).toHaveLength(2);
-    expect(grouped[0]?.date).toBe("2026-11-18");
-    expect(grouped[0]?.total).toBeCloseTo(23.5, 2);
-    expect(grouped[1]?.date).toBe("2026-11-17");
-    expect(grouped[1]?.total).toBeCloseTo(2.5, 2);
+  it("splits packaging+delivery equally by participant count and discount proportionally by food subtotal", () => {
+    const batch = sampleBatches[0] as OrderBatch;
+    // Food: 自己=10, 嘉豪=20, 明辉=20 => total food = 50
+    // Fees: packaging(2) + delivery(4) = 6 => 6 / 3 = 2.00 per person
+    // Discount: 10 => 自己: 10*(10/50)=2.00, 嘉豪: 10*(20/50)=4.00, 明辉: 10*(20/50)=4.00
+    // Payables: 自己=10+2-2=10.00, 嘉豪=20+2-4=18.00, 明辉=20+2-4=18.00 => sum = 46.00
+    const split = computeBatchSplit(batch, samplePeople);
+    expect(split.foodSubtotal).toBe(50);
+    expect(split.totalExtraFee).toBe(6);
+    expect(split.actualTotal).toBe(46);
+
+    const self = split.byPerson.find((p) => p.personName === "自己");
+    const jiahao = split.byPerson.find((p) => p.personName === "嘉豪");
+    const minghui = split.byPerson.find((p) => p.personName === "明辉");
+
+    expect(self?.payable).toBe(10);
+    expect(self?.unpaidPayable).toBe(0);
+    expect(jiahao?.payable).toBe(18);
+    expect(jiahao?.unpaidPayable).toBe(18);
+    expect(minghui?.payable).toBe(18);
+    expect(minghui?.unpaidPayable).toBe(0);
   });
 
-  it("builds summary and reminder texts cleanly", () => {
-    const todayText = buildTodaySummaryText(sampleOrders, "2026-11-18");
-    expect(todayText).toContain("飘香拌面");
-    expect(todayText).toContain("¥23.50 (共 2 份)");
+  it("infers discount cleanly when user enters actual paid total", () => {
+    const inferred = inferDiscountFromActualPaid(50, 2, 4, 46);
+    expect(inferred.discountAmount).toBe(10);
+    expect(inferred.deliveryFee).toBe(4);
+  });
 
-    const unpaidBill = buildTotalUnpaidBillText(sampleOrders, "2026-11-18");
-    expect(unpaidBill.totalAllUnpaid).toBeCloseTo(23.5, 2);
-    expect(unpaidBill.count).toBe(2);
-    expect(unpaidBill.summary).toContain("小明：待付 ¥15.50");
+  it("excludes self from unpaid debt overview and reminder texts while tracking personal monthly spend", () => {
+    const overview = calculateLedgerOverview(sampleBatches, samplePeople, "2026-12");
+    expect(overview.othersUnpaidTotal).toBe(18);
+    expect(overview.othersUnpaidCount).toBe(2);
+    expect(overview.myMonthSpend).toBe(10);
+    expect(overview.monthTotalSpend).toBe(46);
 
-    const personUnpaid = buildPersonUnpaidBillText(sampleOrders, "自己", "2026-11-18");
-    expect(personUnpaid.totalUnpaid).toBeCloseTo(8, 2);
-    expect(personUnpaid.count).toBe(1);
-    expect(personUnpaid.text).toContain("飘香拌面");
+    const ledgers = calculatePersonLedgers(sampleBatches, samplePeople, false);
+    const selfLedger = ledgers.find((g) => g.name === "自己");
+    expect(selfLedger?.isSelf).toBe(true);
+    expect(selfLedger?.unpaidTotal).toBe(0);
 
-    const historyText = buildPersonHistoryText(sampleOrders, "自己");
-    expect(historyText).toContain("累计消费：¥10.50");
-    expect(historyText).toContain("卤蛋");
+    const totalUnpaid = buildTotalUnpaidBillText(sampleBatches, samplePeople, "2026-12-04");
+    expect(totalUnpaid.totalAllUnpaid).toBe(18);
+    expect(totalUnpaid.summary).toContain("嘉豪");
+    expect(totalUnpaid.summary).not.toContain("👤 自己");
+
+    const selfReminder = buildPersonUnpaidBillText(
+      sampleBatches,
+      samplePeople,
+      "自己",
+      "2026-12-04",
+    );
+    expect(selfReminder.count).toBe(0);
+    expect(selfReminder.totalUnpaid).toBe(0);
+
+    const jiahaoReminder = buildPersonUnpaidBillText(
+      sampleBatches,
+      samplePeople,
+      "嘉豪",
+      "2026-12-04",
+    );
+    expect(jiahaoReminder.totalUnpaid).toBe(18);
+    expect(jiahaoReminder.text).toContain("嘉豪");
+
+    const selfHistory = buildPersonHistoryText(sampleBatches, samplePeople, "自己");
+    expect(selfHistory).toContain("累计消费：¥10.00");
+  });
+
+  it("builds merged merchant order text without person names and detailed group split text", () => {
+    const batch = sampleBatches[0] as OrderBatch;
+    const merchantText = buildMerchantOrderText(batch);
+    expect(merchantText).toContain("鲜肉蒸饺 [加辣] ×3");
+    expect(merchantText).not.toContain("嘉豪");
+    expect(merchantText).not.toContain("自己");
+
+    const groupText = buildGroupSplitText(batch, samplePeople);
+    expect(groupText).toContain("👤 自己 (垫付)");
+    expect(groupText).toContain("👤 嘉豪");
+    expect(groupText).toContain("应付：¥18.00");
+    expect(groupText).toContain("整单实付：¥46.00");
+  });
+
+  it("builds monthly calendar data and top dishes", () => {
+    const cal = buildMonthlyCalendarData(sampleBatches, samplePeople, "2026-12");
+    expect(cal.monthTotalSpend).toBe(46);
+    expect(cal.monthMySpend).toBe(10);
+    const day4 = cal.days.find((d) => d.date === "2026-12-04");
+    expect(day4?.totalSpend).toBe(46);
+    expect(day4?.mySpend).toBe(10);
+    expect(day4?.hasUnpaid).toBe(true);
+    expect(cal.topDishes[0]?.dishName).toBe("鲜肉蒸饺");
+    expect(cal.topDishes[0]?.count).toBe(3);
+  });
+
+  it("migrates legacy v1 payload losslessly to v2 and marks 自己 as self", () => {
+    const legacy = {
+      updateTime: "2026-12-04T08:48:56.461Z",
+      people: [
+        { id: "p-1", name: "自己" },
+        { id: "p-2", name: "嘉豪" },
+      ],
+      orders: [
+        {
+          id: "ord-1",
+          date: "2026-10-14",
+          weekday: "星期三",
+          personId: "p-1",
+          personName: "自己",
+          dishName: "麦当劳1+1",
+          specName: "",
+          price: 14,
+          remark: "",
+          isSettled: false,
+          createTime: "2026-10-14T12:00:00Z",
+        },
+        {
+          id: "ord-2",
+          date: "2026-10-14",
+          weekday: "星期三",
+          personId: "p-2",
+          personName: "嘉豪",
+          dishName: "鸡腿饭",
+          specName: "套餐",
+          price: 15,
+          remark: "",
+          isSettled: false,
+          createTime: "2026-10-14T12:05:00Z",
+        },
+      ],
+    };
+
+    const v2 = normalizeToPayloadV2(legacy);
+    expect(v2).not.toBeNull();
+    expect(v2?.schemaVersion).toBe(2);
+    expect(v2?.people.find((p) => p.name === "自己")?.isSelf).toBe(true);
+    expect(v2?.batches).toHaveLength(1);
+    expect(v2?.batches[0]?.items).toHaveLength(2);
+    // 自己 automatically settled on migration
+    expect(v2?.batches[0]?.items[0]?.isSettled).toBe(true);
+    expect(v2?.batches[0]?.items[1]?.isSettled).toBe(false);
   });
 
   it("round-trips CSV export and import", () => {
-    const csv = buildCSVExportContent(sampleOrders);
+    const csv = buildCSVExportContent(sampleBatches, samplePeople);
     expect(csv.startsWith("\uFEFF")).toBe(true);
-
     const parsed = parseCSVText(csv);
     expect(parsed).not.toBeNull();
-    expect(parsed?.orders).toHaveLength(3);
-    expect(parsed?.people.map((p) => p.name)).toEqual(["自己", "小明"]);
-    expect(parsed?.orders[0]?.dishName).toBe("飘香拌面");
-    expect(parsed?.orders[2]?.isSettled).toBe(true);
-  });
-
-  it("returns null on invalid CSV text", () => {
+    expect(parsed?.batches).toHaveLength(1);
+    expect(parsed?.batches[0]?.items).toHaveLength(4);
+    expect(parsed?.people.find((p) => p.name === "自己")?.isSelf).toBe(true);
     expect(parseCSVText("")).toBeNull();
-    expect(parseCSVText("点餐日期,星期")).toBeNull();
   });
 });

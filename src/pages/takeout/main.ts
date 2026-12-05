@@ -3,180 +3,262 @@ import { initAppShell } from "@/core/shell";
 import { fetchFromCloud, registerSyncToast, saveData, syncToCloud } from "./cloud-sync";
 import { getTodayDateString } from "./menu-data";
 import {
-  applyQuickPaste,
-  clearDateConfirm,
-  closeConfirmModal,
-  closeDishModal,
-  closePersonModal,
-  closeQuickBackupModal,
-  closeQuickPasteModal,
-  closeSpecModal,
-  confirmAddDishToOrder,
-  copyAgainFromTextarea,
+  addDishLineToActiveBatch,
+  applyImportedPayload,
+  closeAllModals,
+  closeModal,
+  confirmAddDishFromSpecModal,
+  confirmNewBatch,
+  confirmSettleRange,
+  copyFromHistoryBatch,
   copyWithFeedback,
-  deletePerson,
+  deleteBatchById,
+  deleteDishFromManage,
+  deleteManageShop,
+  deletePersonById,
   executeConfirmAction,
   exportBackupJSON,
   exportToCSV,
-  importBackupJSON,
+  importBackupJSONFile,
   importFromCSVFile,
-  onSelectSpecIndex,
-  openAddDishModal,
-  openAddPersonModal,
-  openQuickPasteModal,
+  openCopyHistoryModal,
+  openDishModal,
+  openEditItemModal,
+  openModal,
+  openNewBatchModal,
+  openPersonModal,
+  openSettleRangeModal,
+  openShopModal,
   openSpecModal,
-  pasteFromClipboard,
   quickCopyBackup,
-  resetToInitialData,
-  saveCustomDish,
-  savePerson,
+  resetAllData,
+  restoreShaxianMenu,
+  saveDishFromModal,
+  saveEditedLineItem,
+  savePersonFromModal,
+  saveShopFromModal,
+  selectSpecIndex,
   settleAllForPerson,
   showTakeoutToast,
+  togglePinDish,
+  updateSettleRangePreview,
 } from "./modals";
 import {
+  renderActiveBill,
   renderAllViews,
+  renderBatchBar,
   renderCategoryFilter,
+  renderFrequentDishes,
   renderHistory,
+  renderManage,
   renderMenu,
   renderPersonPills,
-  renderTodayOrders,
+  renderShopPills,
   switchHistoryMode,
   switchMainTab,
-  updateWeekdayBadge,
 } from "./render";
 import {
-  buildDateSummaryText,
+  buildGroupSplitText,
+  buildMerchantOrderText,
   buildPersonHistoryText,
   buildPersonUnpaidBillText,
-  buildTodaySummaryText,
   buildTotalUnpaidBillText,
+  computeBatchSplit,
+  inferDiscountFromActualPaid,
+  toNumericPrice,
 } from "./settlement";
-import { loadData, state } from "./store";
+import { getActiveBatch, getActiveShop, loadData, state } from "./store";
+import type { HistoryMode, MainTab } from "./types";
 
-function setTodayDate(): void {
-  const todayStr = getTodayDateString();
-  state.selectedDate = todayStr;
-  const picker = document.getElementById("order-date-picker") as HTMLInputElement | null;
-  if (picker) picker.value = todayStr;
-  updateWeekdayBadge();
-  renderTodayOrders();
+function shiftYearMonth(ym: string, deltaMonths: number): string {
+  const [yStr, mStr] = ym.split("-");
+  const y = Number.parseInt(yStr || "", 10) || new Date().getFullYear();
+  const m = Number.parseInt(mStr || "", 10) || new Date().getMonth() + 1;
+  const d = new Date(y, m - 1 + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function onDateChanged(): void {
-  const picker = document.getElementById("order-date-picker") as HTMLInputElement | null;
-  if (picker?.value) {
-    state.selectedDate = picker.value;
-    updateWeekdayBadge();
-    renderTodayOrders();
+function handleDishClick(dishId: string, forceModal = false): void {
+  const shop = getActiveShop();
+  const dish = shop.dishes.find((d) => d.id === dishId);
+  if (!dish) return;
+
+  if (!forceModal && dish.specs.length === 1) {
+    const spec = dish.specs[0];
+    if (spec) {
+      addDishLineToActiveBatch({
+        dishId: dish.id,
+        dishName: dish.name,
+        specName: spec.name === "标配" ? "" : spec.name,
+        unitPrice: spec.price,
+        quantity: 1,
+        remark: "",
+      });
+      return;
+    }
   }
+  openSpecModal(dish.id);
 }
 
-function copyTodaySummary(): void {
-  const todayOrders = state.orders.filter((o) => o.date === state.selectedDate);
-  if (todayOrders.length === 0) {
-    showTakeoutToast("当前日期无记录可汇总");
+function copyActiveMerchantOrder(): void {
+  const batch = getActiveBatch();
+  if (!batch || batch.items.length === 0) {
+    showTakeoutToast("当前拼单还没有菜品");
     return;
   }
-  const summary = buildTodaySummaryText(state.orders, state.selectedDate);
-  void copyWithFeedback(summary, "已复制点餐汇总到剪贴板！");
+  const text = buildMerchantOrderText(batch);
+  void copyWithFeedback(text, "已复制给店家的合并下单清单");
 }
 
-function copyTotalUnpaidBill(): void {
-  const { summary, totalAllUnpaid, count } = buildTotalUnpaidBillText(
-    state.orders,
-    getTodayDateString(),
-  );
-  if (count === 0) {
-    showTakeoutToast("太棒了！当前没有任何未结账单 🎉");
+function copyActiveGroupSplit(): void {
+  const batch = getActiveBatch();
+  if (!batch || batch.items.length === 0) {
+    showTakeoutToast("当前拼单还没有菜品");
     return;
   }
-  void copyWithFeedback(summary, `已复制总待付账单 (共 ¥${totalAllUnpaid.toFixed(2)})！`);
-}
-
-function copyPersonUnpaidBill(personName: string): void {
-  const { text, totalUnpaid, count } = buildPersonUnpaidBillText(
-    state.orders,
-    personName,
-    getTodayDateString(),
-  );
-  if (count === 0) {
-    showTakeoutToast(`【${personName}】当前无未结账单，已全部结清！🎉`);
-    return;
-  }
-  void copyWithFeedback(text, `已复制【${personName}】的催收账单 (¥${totalUnpaid.toFixed(2)})！`);
-}
-
-function copyPersonHistory(personName: string): void {
-  const allItems = state.orders.filter((o) => o.personName === personName);
-  if (allItems.length === 0) {
-    showTakeoutToast(`【${personName}】暂无历史记录`);
-    return;
-  }
-  const text = buildPersonHistoryText(state.orders, personName);
-  void copyWithFeedback(text, `已复制【${personName}】的历史记录！`);
-}
-
-function copyDateSummary(dateStr: string): void {
-  const dayOrders = state.orders.filter((o) => o.date === dateStr);
-  if (dayOrders.length === 0) {
-    showTakeoutToast(`${dateStr} 无记录可汇总`);
-    return;
-  }
-  const summary = buildDateSummaryText(state.orders, dateStr);
-  void copyWithFeedback(summary, `已复制 ${dateStr} 账单明细！`);
-}
-
-function toggleOrderStatus(orderId: string): void {
-  const ord = state.orders.find((o) => o.id === orderId);
-  if (ord) {
-    ord.isSettled = !ord.isSettled;
-    saveData();
-    renderHistory();
-    renderTodayOrders();
-    showTakeoutToast(ord.isSettled ? "已标记为结清" : "已重置为未结");
-  }
+  const text = buildGroupSplitText(batch, state.people);
+  void copyWithFeedback(text, "已复制群内分账明细");
 }
 
 function bindEvents(): void {
+  // Main tab switcher
+  for (const btn of document.querySelectorAll<HTMLElement>("[data-main-tab]")) {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.mainTab as MainTab | undefined;
+      if (tab) switchMainTab(tab);
+    });
+  }
+
+  // Cloud sync badge
   document.getElementById("cloud-sync-badge")?.addEventListener("click", () => {
-    void syncToCloud(true);
+    if (state.dirty) {
+      void syncToCloud(true);
+    } else {
+      void fetchFromCloud(renderAllViews, true).then((ok) => {
+        if (ok) showTakeoutToast("已从云端同步最新账本");
+      });
+    }
   });
-  document.getElementById("btnHeaderCopySummary")?.addEventListener("click", copyTodaySummary);
-  document.getElementById("btnBottomCopySummary")?.addEventListener("click", copyTodaySummary);
-  document.getElementById("btnClearDate")?.addEventListener("click", clearDateConfirm);
 
-  document.getElementById("order-date-picker")?.addEventListener("change", onDateChanged);
-  document.getElementById("btnTodayDate")?.addEventListener("click", setTodayDate);
-
-  document.getElementById("btnOpenAddPersonTop")?.addEventListener("click", openAddPersonModal);
-  document.getElementById("btnManagePeopleTab")?.addEventListener("click", () => {
-    switchMainTab("settings");
+  // Date & Batch bar
+  document.getElementById("order-date-picker")?.addEventListener("change", (e) => {
+    const val = (e.target as HTMLInputElement).value;
+    if (!val) return;
+    state.selectedDate = val;
+    state.activeBatchId = "";
+    renderBatchBar();
+    renderPersonPills();
+    renderActiveBill();
   });
-  document
-    .getElementById("btnOpenAddPersonSettings")
-    ?.addEventListener("click", openAddPersonModal);
-  document.getElementById("btnOpenAddDish")?.addEventListener("click", openAddDishModal);
 
-  const searchInput = document.getElementById("dish-search-input") as HTMLInputElement | null;
-  searchInput?.addEventListener("input", () => {
-    state.searchQuery = searchInput.value.trim().toLowerCase();
+  document.getElementById("btnTodayDate")?.addEventListener("click", () => {
+    state.selectedDate = getTodayDateString();
+    state.activeBatchId = "";
+    renderBatchBar();
+    renderPersonPills();
+    renderActiveBill();
+  });
+
+  document.getElementById("btnNewBatch")?.addEventListener("click", openNewBatchModal);
+  document.getElementById("btnOpenCopyHistory")?.addEventListener("click", openCopyHistoryModal);
+
+  document.getElementById("batch-pills-container")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-select-batch-id]");
+    const batchId = btn?.dataset.selectBatchId;
+    if (!batchId) return;
+    state.activeBatchId = batchId;
+    const batch = getActiveBatch();
+    if (batch && state.shops.some((s) => s.id === batch.shopId)) {
+      state.activeShopId = batch.shopId;
+    }
+    renderBatchBar();
+    renderPersonPills();
+    renderShopPills();
+    renderFrequentDishes();
+    renderCategoryFilter();
     renderMenu();
+    renderActiveBill();
   });
 
-  // Delegated list interactions
+  // Person pills
+  document
+    .getElementById("btnOpenAddPersonTop")
+    ?.addEventListener("click", () => openPersonModal());
   document.getElementById("person-pill-container")?.addEventListener("click", (e) => {
-    const pill = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-person-id]");
-    const id = pill?.dataset.personId;
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-person-id]");
+    const id = btn?.dataset.personId;
     if (!id) return;
     state.selectedPersonId = id;
     renderPersonPills();
-    const p = state.people.find((item) => item.id === id);
-    if (p) showTakeoutToast(`当前订餐人：${p.name}`);
+  });
+
+  // Shop pills
+  document.getElementById("order-shop-pills")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-order-shop-id]");
+    const shopId = btn?.dataset.orderShopId;
+    if (!shopId) return;
+    state.activeShopId = shopId;
+    state.activeCategory = "全部";
+    const activeBatch = getActiveBatch();
+    if (activeBatch && activeBatch.items.length === 0) {
+      const shop = getActiveShop();
+      activeBatch.shopId = shop.id;
+      activeBatch.shopName = shop.name;
+      saveData();
+    }
+    renderShopPills();
+    renderFrequentDishes();
+    renderCategoryFilter();
+    renderMenu();
+    renderActiveBill();
+  });
+
+  // Free quick entry toggle & submit
+  document.getElementById("btnToggleFreeEntry")?.addEventListener("click", () => {
+    const form = document.getElementById("quick-free-form");
+    if (!form) return;
+    form.hidden = !form.hidden;
+    if (!form.hidden) {
+      (document.getElementById("free-dish-name") as HTMLInputElement | null)?.focus();
+    }
+  });
+
+  document.getElementById("quick-free-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const nameEl = document.getElementById("free-dish-name") as HTMLInputElement | null;
+    const priceEl = document.getElementById("free-dish-price") as HTMLInputElement | null;
+    const remarkEl = document.getElementById("free-dish-remark") as HTMLInputElement | null;
+    const dishName = nameEl?.value.trim() ?? "";
+    const unitPrice = toNumericPrice(priceEl?.value);
+    if (!dishName || unitPrice < 0) return;
+
+    addDishLineToActiveBatch({
+      dishName,
+      specName: "",
+      unitPrice,
+      quantity: 1,
+      remark: remarkEl?.value.trim() ?? "",
+    });
+    if (nameEl) nameEl.value = "";
+    if (priceEl) priceEl.value = "";
+    if (remarkEl) remarkEl.value = "";
+  });
+
+  // Dish search & category filter
+  document.getElementById("dish-search-input")?.addEventListener("input", (e) => {
+    state.searchQuery = (e.target as HTMLInputElement).value.trim();
+    renderMenu();
+  });
+
+  document.getElementById("frequent-dishes-container")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-quick-dish-id]");
+    const dishId = btn?.dataset.quickDishId;
+    if (dishId) handleDishClick(dishId, false);
   });
 
   document.getElementById("category-filter-container")?.addEventListener("click", (e) => {
-    const chip = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-category]");
-    const cat = chip?.dataset.category;
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-category]");
+    const cat = btn?.dataset.category;
     if (!cat) return;
     state.activeCategory = cat;
     renderCategoryFilter();
@@ -184,47 +266,203 @@ function bindEvents(): void {
   });
 
   document.getElementById("dish-grid-container")?.addEventListener("click", (e) => {
-    const card = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-dish-id]");
-    const dishId = card?.dataset.dishId;
-    if (dishId) openSpecModal(dishId);
-  });
-
-  document.getElementById("today-items-container")?.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-delete-order-id]");
-    const orderId = btn?.dataset.deleteOrderId;
-    if (!orderId) return;
-    state.orders = state.orders.filter((o) => o.id !== orderId);
-    saveData();
-    renderTodayOrders();
-    renderPersonPills();
-    showTakeoutToast("已移除该记录");
-  });
-
-  document.getElementById("settings-people-list")?.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-delete-person-id]");
-    const id = btn?.dataset.deletePersonId;
-    if (id) deletePerson(id);
-  });
-
-  // History tab
-  document.getElementById("btnCopyTotalUnpaid")?.addEventListener("click", copyTotalUnpaidBill);
-  document.getElementById("btn-hist-person")?.addEventListener("click", () => {
-    switchHistoryMode("person");
-  });
-  document.getElementById("btn-hist-date")?.addEventListener("click", () => {
-    switchHistoryMode("date");
-  });
-  document.getElementById("only-unpaid-check")?.addEventListener("change", renderHistory);
-  document.getElementById("btnExportCsv")?.addEventListener("click", exportToCSV);
-
-  document.getElementById("history-list-container")?.addEventListener("click", (e) => {
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
-    const statusBadge = target.closest<HTMLElement>("[data-toggle-order-id]");
-    const orderId = statusBadge?.dataset.toggleOrderId;
-    if (orderId) {
-      toggleOrderStatus(orderId);
+    const modalBtn = target.closest<HTMLElement>("[data-dish-modal-id]");
+    if (modalBtn?.dataset.dishModalId) {
+      handleDishClick(modalBtn.dataset.dishModalId, true);
+      return;
+    }
+
+    const card = target.closest<HTMLElement>("[data-dish-card-id]");
+    const dishId = card?.dataset.dishCardId;
+    if (dishId) {
+      handleDishClick(dishId, false);
+    }
+  });
+
+  // Right panel: bill items stepper, edit, delete
+  document.getElementById("batch-items-container")?.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement | null;
+    const batch = getActiveBatch();
+    if (!target || !batch) return;
+
+    const stepBtn = target.closest<HTMLElement>("[data-qty-delta]");
+    if (stepBtn?.dataset.itemId) {
+      const delta = Number.parseInt(stepBtn.dataset.qtyDelta || "0", 10);
+      const item = batch.items.find((it) => it.id === stepBtn.dataset.itemId);
+      if (item) {
+        const nextQty = item.quantity + delta;
+        if (nextQty <= 0) {
+          batch.items = batch.items.filter((it) => it.id !== item.id);
+        } else {
+          item.quantity = nextQty;
+        }
+        batch.updatedAt = new Date().toISOString();
+        saveData();
+        renderAllViews();
+      }
+      return;
+    }
+
+    const delBtn = target.closest<HTMLElement>("[data-del-item-id]");
+    if (delBtn?.dataset.delItemId) {
+      batch.items = batch.items.filter((it) => it.id !== delBtn.dataset.delItemId);
+      batch.updatedAt = new Date().toISOString();
+      saveData();
+      renderAllViews();
+      showTakeoutToast("已移除该菜品");
+      return;
+    }
+
+    const editMain = target.closest<HTMLElement>("[data-edit-item-id]");
+    if (editMain?.dataset.editItemId) {
+      openEditItemModal(editMain.dataset.editItemId);
+    }
+  });
+
+  // Delete / Clear active batch
+  document.getElementById("btnDeleteActiveBatch")?.addEventListener("click", () => {
+    const batch = getActiveBatch();
+    if (!batch) {
+      showTakeoutToast("当前没有可清空的拼单");
+      return;
+    }
+    deleteBatchById(batch.id);
+  });
+
+  // Fee / Discount / Actual Paid inputs
+  const onFeeChange = () => {
+    const batch = getActiveBatch();
+    if (!batch) return;
+    const pkg = Math.max(
+      0,
+      toNumericPrice((document.getElementById("fee-packaging") as HTMLInputElement | null)?.value),
+    );
+    const del = Math.max(
+      0,
+      toNumericPrice((document.getElementById("fee-delivery") as HTMLInputElement | null)?.value),
+    );
+    const disc = Math.max(
+      0,
+      toNumericPrice((document.getElementById("fee-discount") as HTMLInputElement | null)?.value),
+    );
+    batch.packagingFee = pkg;
+    batch.deliveryFee = del;
+    batch.discountAmount = disc;
+    batch.updatedAt = new Date().toISOString();
+    saveData();
+    renderActiveBill();
+    renderBatchBar();
+  };
+
+  document.getElementById("fee-packaging")?.addEventListener("input", onFeeChange);
+  document.getElementById("fee-delivery")?.addEventListener("input", onFeeChange);
+  document.getElementById("fee-discount")?.addEventListener("input", onFeeChange);
+
+  document.getElementById("fee-actual-paid")?.addEventListener("change", (e) => {
+    const batch = getActiveBatch();
+    if (!batch || batch.items.length === 0) return;
+    const raw = (e.target as HTMLInputElement).value.trim();
+    if (raw === "") return;
+    const actualPaid = Math.max(0, toNumericPrice(raw));
+    const split = computeBatchSplit(batch, state.people);
+    const inferred = inferDiscountFromActualPaid(
+      split.foodSubtotal,
+      batch.packagingFee,
+      batch.deliveryFee,
+      actualPaid,
+    );
+    batch.discountAmount = inferred.discountAmount;
+    batch.deliveryFee = inferred.deliveryFee;
+    batch.updatedAt = new Date().toISOString();
+    saveData();
+    renderActiveBill();
+    renderBatchBar();
+    showTakeoutToast(`已按实付 ¥${actualPaid.toFixed(2)} 自动折算分摊`);
+  });
+
+  // Copy buttons
+  document.getElementById("btnCopyMerchant")?.addEventListener("click", copyActiveMerchantOrder);
+  document.getElementById("btnCopyGroupSplit")?.addEventListener("click", copyActiveGroupSplit);
+  document
+    .getElementById("btnMobileCopyMerchant")
+    ?.addEventListener("click", copyActiveMerchantOrder);
+  document.getElementById("btnMobileJumpBill")?.addEventListener("click", () => {
+    document.getElementById("order-bill-panel")?.scrollIntoView({ behavior: "smooth" });
+  });
+
+  // TAB 2: History & Stats
+  document.getElementById("btnCopyTotalUnpaid")?.addEventListener("click", () => {
+    const { summary, totalAllUnpaid, count } = buildTotalUnpaidBillText(
+      state.batches,
+      state.people,
+      getTodayDateString(),
+    );
+    if (count === 0) {
+      showTakeoutToast("所有他人账单已全部结清 🎉");
+      return;
+    }
+    void copyWithFeedback(summary, `已复制总催收单（共 ¥${totalAllUnpaid.toFixed(2)}）`);
+  });
+
+  for (const btn of document.querySelectorAll<HTMLElement>("[data-history-mode]")) {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.historyMode as HistoryMode | undefined;
+      if (mode) switchHistoryMode(mode);
+    });
+  }
+
+  document.getElementById("only-unpaid-check")?.addEventListener("change", (e) => {
+    state.onlyUnpaid = (e.target as HTMLInputElement).checked;
+    renderHistory();
+  });
+
+  document.getElementById("btnExportCsv")?.addEventListener("click", exportToCSV);
+  document.getElementById("btnExportBackupJsonTop")?.addEventListener("click", exportBackupJSON);
+
+  document.getElementById("history-content-container")?.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+
+    const toggleBtn = target.closest<HTMLElement>("[data-toggle-item-id]");
+    if (toggleBtn?.dataset.toggleBatchId && toggleBtn.dataset.toggleItemId) {
+      const batch = state.batches.find((b) => b.id === toggleBtn.dataset.toggleBatchId);
+      const item = batch?.items.find((it) => it.id === toggleBtn.dataset.toggleItemId);
+      if (batch && item) {
+        item.isSettled = !item.isSettled;
+        batch.updatedAt = new Date().toISOString();
+        saveData();
+        renderHistory();
+        showTakeoutToast(item.isSettled ? "已标记为结清" : "已重置为未结");
+      }
+      return;
+    }
+
+    const calNav = target.closest<HTMLElement>("[data-cal-nav]");
+    if (calNav?.dataset.calNav) {
+      state.calendarMonth = shiftYearMonth(
+        state.calendarMonth,
+        Number.parseInt(calNav.dataset.calNav, 10) || 0,
+      );
+      state.calendarSelectedDate = "";
+      renderHistory();
+      return;
+    }
+
+    const calDate = target.closest<HTMLElement>("[data-cal-date]");
+    if (calDate?.dataset.calDate) {
+      state.calendarSelectedDate = calDate.dataset.calDate;
+      renderHistory();
+      return;
+    }
+
+    const gotoDate = target.closest<HTMLElement>("[data-cal-goto-order]");
+    if (gotoDate?.dataset.calGotoOrder) {
+      state.selectedDate = gotoDate.dataset.calGotoOrder;
+      state.activeBatchId = "";
+      switchMainTab("order");
       return;
     }
 
@@ -232,102 +470,263 @@ function bindEvents(): void {
     const action = actionEl?.dataset.action;
     if (!action || !actionEl) return;
 
-    if (action === "copy-person-debt") {
-      const personName = decodeURIComponent(actionEl.dataset.personName ?? "");
-      if (personName) copyPersonUnpaidBill(personName);
-    } else if (action === "settle-all") {
-      const personName = decodeURIComponent(actionEl.dataset.personName ?? "");
-      if (personName) settleAllForPerson(personName);
+    if (action === "settle-all") {
+      const name = decodeURIComponent(actionEl.dataset.personName ?? "");
+      if (name) settleAllForPerson(name);
+    } else if (action === "settle-range") {
+      const name = decodeURIComponent(actionEl.dataset.personName ?? "");
+      if (name) openSettleRangeModal(name);
+    } else if (action === "copy-person-debt") {
+      const name = decodeURIComponent(actionEl.dataset.personName ?? "");
+      if (name) {
+        const res = buildPersonUnpaidBillText(state.batches, state.people, name);
+        if (res.count === 0) {
+          showTakeoutToast(`【${name}】当前无未结账单`);
+        } else {
+          void copyWithFeedback(
+            res.text,
+            `已复制【${name}】催收单（¥${res.totalUnpaid.toFixed(2)}）`,
+          );
+        }
+      }
     } else if (action === "copy-person-history") {
-      const personName = decodeURIComponent(actionEl.dataset.personName ?? "");
-      if (personName) copyPersonHistory(personName);
-    } else if (action === "copy-date-summary") {
-      const dateStr = actionEl.dataset.date ?? "";
-      if (dateStr) copyDateSummary(dateStr);
+      const name = decodeURIComponent(actionEl.dataset.personName ?? "");
+      if (name) {
+        const text = buildPersonHistoryText(state.batches, state.people, name);
+        if (text) void copyWithFeedback(text, `已复制【${name}】消费明细`);
+      }
+    } else if (action === "jump-edit-batch") {
+      const batchId = actionEl.dataset.batchId;
+      const batch = state.batches.find((b) => b.id === batchId);
+      if (batch) {
+        state.selectedDate = batch.date;
+        state.activeBatchId = batch.id;
+        if (state.shops.some((s) => s.id === batch.shopId)) {
+          state.activeShopId = batch.shopId;
+        }
+        switchMainTab("order");
+      }
+    } else if (action === "copy-batch-group") {
+      const batch = state.batches.find((b) => b.id === actionEl.dataset.batchId);
+      if (batch) {
+        void copyWithFeedback(buildGroupSplitText(batch, state.people), "已复制该单分账明细");
+      }
+    } else if (action === "delete-batch") {
+      if (actionEl.dataset.batchId) deleteBatchById(actionEl.dataset.batchId);
     }
   });
 
-  // Settings tab
-  document.getElementById("btnQuickCopyBackup")?.addEventListener("click", quickCopyBackup);
-  document.getElementById("btnOpenQuickPaste")?.addEventListener("click", openQuickPasteModal);
+  // TAB 3: Manage Shops, Dishes, People, Backup
+  document.getElementById("manage-shop-select")?.addEventListener("change", (e) => {
+    state.manageShopId = (e.target as HTMLSelectElement).value;
+    renderManage();
+  });
+
+  document.getElementById("manage-dish-search")?.addEventListener("input", (e) => {
+    state.manageSearch = (e.target as HTMLInputElement).value;
+    renderManage();
+  });
+
+  document.getElementById("btnAddShop")?.addEventListener("click", () => openShopModal());
+  document.getElementById("btnEditShop")?.addEventListener("click", () => {
+    openShopModal(state.manageShopId);
+  });
+  document.getElementById("btnDeleteShop")?.addEventListener("click", deleteManageShop);
+  document.getElementById("btnRestoreShaxian")?.addEventListener("click", restoreShaxianMenu);
+  document.getElementById("btnOpenAddDish")?.addEventListener("click", () => openDishModal());
+
+  document.getElementById("manage-dish-list")?.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const pinBtn = target.closest<HTMLElement>("[data-manage-pin-dish]");
+    if (pinBtn?.dataset.managePinDish) {
+      togglePinDish(pinBtn.dataset.managePinDish);
+      return;
+    }
+    const editBtn = target.closest<HTMLElement>("[data-manage-edit-dish]");
+    if (editBtn?.dataset.manageEditDish) {
+      openDishModal(editBtn.dataset.manageEditDish);
+      return;
+    }
+    const delBtn = target.closest<HTMLElement>("[data-manage-del-dish]");
+    if (delBtn?.dataset.manageDelDish) {
+      deleteDishFromManage(delBtn.dataset.manageDelDish);
+    }
+  });
+
+  document
+    .getElementById("btnOpenAddPersonManage")
+    ?.addEventListener("click", () => openPersonModal());
+  document.getElementById("manage-people-list")?.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const editBtn = target.closest<HTMLElement>("[data-edit-person-id]");
+    if (editBtn?.dataset.editPersonId) {
+      openPersonModal(editBtn.dataset.editPersonId);
+      return;
+    }
+    const delBtn = target.closest<HTMLElement>("[data-delete-person-id]");
+    if (delBtn?.dataset.deletePersonId) {
+      deletePersonById(delBtn.dataset.deletePersonId);
+    }
+  });
+
   document.getElementById("btnSyncCloudManual")?.addEventListener("click", () => {
     void syncToCloud(true);
   });
+  document.getElementById("btnPullCloudForce")?.addEventListener("click", () => {
+    void fetchFromCloud(renderAllViews, true).then((ok) => {
+      if (ok) showTakeoutToast("已从云端覆盖拉取最新数据");
+    });
+  });
+  document.getElementById("btnQuickCopyBackup")?.addEventListener("click", quickCopyBackup);
+  document.getElementById("btnOpenQuickPaste")?.addEventListener("click", () => {
+    const ta = document.getElementById("quick-paste-text") as HTMLTextAreaElement | null;
+    if (ta) ta.value = "";
+    openModal("quick-paste-modal");
+  });
   document.getElementById("btnExportBackupJson")?.addEventListener("click", exportBackupJSON);
-  document.getElementById("import-json-file")?.addEventListener("change", importBackupJSON);
-  document.getElementById("import-csv-file")?.addEventListener("change", importFromCSVFile);
-  document.getElementById("cardReturnHome")?.addEventListener("click", () => {
-    window.location.href = "./index.html";
+  document.getElementById("import-json-file")?.addEventListener("change", (e) => {
+    importBackupJSONFile(e.target as HTMLInputElement);
   });
-  document.getElementById("btnResetInitial")?.addEventListener("click", resetToInitialData);
+  document.getElementById("import-csv-file")?.addEventListener("change", (e) => {
+    importFromCSVFile(e.target as HTMLInputElement);
+  });
+  document.getElementById("btnResetInitial")?.addEventListener("click", resetAllData);
 
-  // Bottom tab bar
-  document.getElementById("tabBtnOrder")?.addEventListener("click", () => {
-    switchMainTab("order");
-  });
-  document.getElementById("tabBtnHistory")?.addEventListener("click", () => {
-    switchMainTab("history");
-  });
-  document.getElementById("tabBtnSettings")?.addEventListener("click", () => {
-    switchMainTab("settings");
-  });
-
-  // Modals
+  // Modals: Spec, Edit Item, New Batch, Copy History, Settle Range, Dish, Shop, Person, Confirm, Backup
   document.getElementById("modal-specs-container")?.addEventListener("click", (e) => {
-    const opt = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-spec-idx]");
-    if (!opt) return;
-    const idx = Number.parseInt(opt.dataset.specIdx ?? "", 10);
-    if (!Number.isNaN(idx)) onSelectSpecIndex(idx);
+    const opt = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-spec-index]");
+    if (opt?.dataset.specIndex !== undefined) {
+      selectSpecIndex(Number.parseInt(opt.dataset.specIndex, 10) || 0);
+    }
   });
-  document.getElementById("btnCloseSpecModal")?.addEventListener("click", closeSpecModal);
-  document.getElementById("btnConfirmAddDish")?.addEventListener("click", confirmAddDishToOrder);
+  document
+    .getElementById("btnConfirmAddDish")
+    ?.addEventListener("click", confirmAddDishFromSpecModal);
 
-  document.getElementById("btnClosePersonModal")?.addEventListener("click", closePersonModal);
-  document.getElementById("btnSavePerson")?.addEventListener("click", savePerson);
+  document.getElementById("edit-item-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveEditedLineItem();
+  });
 
-  document.getElementById("btnCloseDishModal")?.addEventListener("click", closeDishModal);
-  document.getElementById("btnSaveCustomDish")?.addEventListener("click", saveCustomDish);
+  document.getElementById("meal-preset-chips")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-meal-preset]");
+    const input = document.getElementById("new-batch-meal") as HTMLInputElement | null;
+    if (btn?.dataset.mealPreset && input) {
+      input.value = btn.dataset.mealPreset;
+    }
+  });
+  document.getElementById("new-batch-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    confirmNewBatch();
+  });
 
-  document.getElementById("btnCloseConfirmModal")?.addEventListener("click", closeConfirmModal);
-  document.getElementById("btnCancelConfirmModal")?.addEventListener("click", closeConfirmModal);
+  document.getElementById("copy-history-list")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-copy-from-batch]");
+    if (btn?.dataset.copyFromBatch) {
+      copyFromHistoryBatch(btn.dataset.copyFromBatch);
+    }
+  });
+
+  document
+    .getElementById("settle-range-start")
+    ?.addEventListener("change", updateSettleRangePreview);
+  document.getElementById("settle-range-end")?.addEventListener("change", updateSettleRangePreview);
+  document.getElementById("settle-range-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    confirmSettleRange();
+  });
+
+  document.getElementById("dish-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveDishFromModal();
+  });
+
+  document.getElementById("shop-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveShopFromModal();
+  });
+
+  document.getElementById("person-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    savePersonFromModal();
+  });
+
   document
     .getElementById("confirm-modal-action-btn")
     ?.addEventListener("click", executeConfirmAction);
 
+  document.getElementById("btnCopyAgainBackup")?.addEventListener("click", () => {
+    const ta = document.getElementById("quick-backup-text") as HTMLTextAreaElement | null;
+    if (ta?.value) void copyWithFeedback(ta.value, "已再次复制备份代码");
+  });
+
+  document.getElementById("btnPasteClipboard")?.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      const ta = document.getElementById("quick-paste-text") as HTMLTextAreaElement | null;
+      if (ta && text) ta.value = text;
+    } catch {
+      showTakeoutToast("请手动长按粘贴");
+    }
+  });
+
+  const handleApplyPaste = (mode: "merge" | "overwrite") => {
+    const ta = document.getElementById("quick-paste-text") as HTMLTextAreaElement | null;
+    const rawText = ta?.value.trim() ?? "";
+    if (!rawText) {
+      showTakeoutToast("请先粘贴备份代码");
+      return;
+    }
+    try {
+      const parsed = JSON.parse(rawText);
+      if (applyImportedPayload(parsed, mode)) {
+        closeModal("quick-paste-modal");
+      }
+    } catch {
+      showTakeoutToast("JSON 格式错误，请检查是否完整复制");
+    }
+  };
   document
-    .getElementById("btnCloseQuickBackupModal")
-    ?.addEventListener("click", closeQuickBackupModal);
-  document.getElementById("btnCopyAgainBackup")?.addEventListener("click", copyAgainFromTextarea);
-
+    .getElementById("btnApplyPasteMerge")
+    ?.addEventListener("click", () => handleApplyPaste("merge"));
   document
-    .getElementById("btnCloseQuickPasteModal")
-    ?.addEventListener("click", closeQuickPasteModal);
-  document.getElementById("btnPasteClipboard")?.addEventListener("click", () => {
-    void pasteFromClipboard();
-  });
-  document.getElementById("btnApplyPasteMerge")?.addEventListener("click", () => {
-    applyQuickPaste("merge");
-  });
-  document.getElementById("btnApplyPasteOverwrite")?.addEventListener("click", () => {
-    applyQuickPaste("overwrite");
-  });
-}
+    .getElementById("btnApplyPasteOverwrite")
+    ?.addEventListener("click", () => handleApplyPaste("overwrite"));
 
-function bootAuthenticatedApp(): void {
-  loadData();
-  bindEvents();
-  setTodayDate();
-  renderAllViews();
+  // Universal modal close & backdrop click & Escape
+  for (const btn of document.querySelectorAll<HTMLElement>("[data-close-modal]")) {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.closeModal;
+      if (id) closeModal(id);
+    });
+  }
 
-  void fetchFromCloud(() => {
-    renderAllViews();
+  for (const backdrop of document.querySelectorAll<HTMLElement>(".tk-modal-backdrop")) {
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal(backdrop.id);
+    });
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeAllModals();
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !state.dirty) {
+      void fetchFromCloud(renderAllViews, false);
+    }
   });
 }
 
 function init(): void {
   initAppShell({ activePage: "takeout" });
   registerSyncToast(showTakeoutToast);
-  bootAuthenticatedApp();
+  loadData();
+  bindEvents();
+  switchMainTab("order");
+  void fetchFromCloud(renderAllViews, false);
 }
 
-document.addEventListener("DOMContentLoaded", init);
+init();

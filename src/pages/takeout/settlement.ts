@@ -1,216 +1,726 @@
-import { getTodayDateString, getWeekdayString } from "./menu-data";
-import type { OrderItem, PersonItem } from "./types";
-
-export interface PersonStatsGroup {
-  name: string;
-  personId: string;
-  total: number;
-  unpaidTotal: number;
-  items: OrderItem[];
-}
-
-export interface DateStatsGroup {
-  date: string;
-  weekday: string;
-  total: number;
-  items: OrderItem[];
-}
-
-export interface OverallStats {
-  totalAll: number;
-  totalUnpaid: number;
-  unpaidCount: number;
-}
+import {
+  DEFAULT_SHAXIAN_SHOP_ID,
+  getCurrentYearMonth,
+  getTodayDateString,
+  getWeekdayString,
+} from "./menu-data";
+import { isSelfPerson } from "./migrate";
+import type { OrderBatch, OrderLineItem, PersonItem } from "./types";
 
 export function toNumericPrice(price: unknown): number {
   const val = Number.parseFloat(String(price ?? 0));
   return Number.isFinite(val) ? val : 0;
 }
 
-export function calculateOverallStats(orders: OrderItem[]): OverallStats {
-  let totalAll = 0;
-  let totalUnpaid = 0;
-  let unpaidCount = 0;
-  for (const order of orders) {
-    const p = toNumericPrice(order.price);
-    totalAll += p;
-    if (!order.isSettled) {
-      totalUnpaid += p;
-      unpaidCount += 1;
-    }
-  }
-  return { totalAll, totalUnpaid, unpaidCount };
+export function toCents(yuan: number): number {
+  return Math.round(toNumericPrice(yuan) * 100);
 }
 
-export function calculatePersonStats(orders: OrderItem[]): PersonStatsGroup[] {
-  const map = new Map<string, PersonStatsGroup>();
-  for (const order of orders) {
-    let group = map.get(order.personName);
+export function fromCents(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+export function formatYuan(yuan: number): string {
+  return `¥${toNumericPrice(yuan).toFixed(2)}`;
+}
+
+/**
+ * 最大余额法（Largest Remainder Method）分位对齐：
+ * 保证所有离散分值之和严格等于 targetTotalCents（误差 ¥0.00）。
+ */
+export function distributeCents(rawCents: number[], targetTotalCents: number): number[] {
+  if (rawCents.length === 0) return [];
+  const safeTarget = Math.max(0, Math.round(targetTotalCents));
+  const clamped = rawCents.map((v) => Math.max(0, v));
+  const sumRaw = clamped.reduce((acc, v) => acc + v, 0);
+
+  if (sumRaw <= 0) {
+    const base = Math.floor(safeTarget / clamped.length);
+    const rem = safeTarget - base * clamped.length;
+    return clamped.map((_, idx) => base + (idx < rem ? 1 : 0));
+  }
+
+  const scaled = clamped.map((v) => (v / sumRaw) * safeTarget);
+  const floors = scaled.map((v) => Math.floor(v));
+  let diff = safeTarget - floors.reduce((acc, v) => acc + v, 0);
+
+  const order = scaled
+    .map((v, idx) => ({ idx, frac: v - (floors[idx] ?? 0) }))
+    .sort((a, b) => b.frac - a.frac || a.idx - b.idx);
+
+  let cursor = 0;
+  while (diff > 0 && order.length > 0) {
+    const slot = order[cursor % order.length];
+    if (slot) {
+      floors[slot.idx] = (floors[slot.idx] ?? 0) + 1;
+      diff -= 1;
+    }
+    cursor += 1;
+  }
+
+  return floors;
+}
+
+export interface PersonBatchSplit {
+  personId: string;
+  personName: string;
+  isSelf: boolean;
+  items: OrderLineItem[];
+  totalQty: number;
+  foodSubtotal: number;
+  feeShare: number;
+  discountShare: number;
+  payable: number;
+  unpaidPayable: number;
+  allSettled: boolean;
+}
+
+export interface BatchSplitResult {
+  batchId: string;
+  totalQty: number;
+  participantCount: number;
+  foodSubtotal: number;
+  packagingFee: number;
+  deliveryFee: number;
+  totalExtraFee: number;
+  discountAmount: number;
+  actualTotal: number;
+  byPerson: PersonBatchSplit[];
+  linePayableMap: Map<string, number>;
+}
+
+/**
+ * 计算单笔拼单批次（OrderBatch）的精细分摊：
+ * - 打包费 + 配送费：按参与点餐人数 N 平摊
+ * - 满减/红包优惠：按各人菜品原价占比分摊
+ * - 全员分位尾差用最大余额法精确对齐，确保总和 === 整单实付
+ */
+export function computeBatchSplit(
+  batch: OrderBatch,
+  people: readonly PersonItem[],
+): BatchSplitResult {
+  const packagingFee = Math.max(0, toNumericPrice(batch.packagingFee));
+  const deliveryFee = Math.max(0, toNumericPrice(batch.deliveryFee));
+  const discountAmount = Math.max(0, toNumericPrice(batch.discountAmount));
+  const totalExtraFee = fromCents(toCents(packagingFee) + toCents(deliveryFee));
+
+  const groupMap = new Map<
+    string,
+    {
+      personId: string;
+      personName: string;
+      isSelf: boolean;
+      items: OrderLineItem[];
+      foodCents: number;
+      qty: number;
+    }
+  >();
+
+  let totalFoodCents = 0;
+  let totalQty = 0;
+
+  for (const item of batch.items) {
+    const qty = Math.max(1, Math.round(toNumericPrice(item.quantity) || 1));
+    const lineFoodCents = Math.round(toCents(item.unitPrice) * qty);
+    totalFoodCents += lineFoodCents;
+    totalQty += qty;
+
+    let group = groupMap.get(item.personName);
     if (!group) {
       group = {
-        name: order.personName,
-        personId: order.personId,
-        total: 0,
-        unpaidTotal: 0,
+        personId: item.personId,
+        personName: item.personName,
+        isSelf: isSelfPerson(item.personId, item.personName, people),
         items: [],
+        foodCents: 0,
+        qty: 0,
       };
-      map.set(order.personName, group);
+      groupMap.set(item.personName, group);
     }
-    const p = toNumericPrice(order.price);
-    group.items.push(order);
-    group.total += p;
-    if (!order.isSettled) {
-      group.unpaidTotal += p;
-    }
+    group.items.push(item);
+    group.foodCents += lineFoodCents;
+    group.qty += qty;
   }
-  return Array.from(map.values());
+
+  const groups = Array.from(groupMap.values());
+  const participantCount = groups.length;
+  const totalExtraCents = toCents(packagingFee) + toCents(deliveryFee);
+  const discountCents = toCents(discountAmount);
+  const actualTotalCents =
+    participantCount === 0 ? 0 : Math.max(0, totalFoodCents + totalExtraCents - discountCents);
+
+  const rawPayableCents = groups.map((g) => {
+    const feeShareCents = participantCount > 0 ? totalExtraCents / participantCount : 0;
+    const discountShareCents =
+      totalFoodCents > 0
+        ? (discountCents * g.foodCents) / totalFoodCents
+        : participantCount > 0
+          ? discountCents / participantCount
+          : 0;
+    return Math.max(0, g.foodCents + feeShareCents - discountShareCents);
+  });
+
+  const alignedPayableCents = distributeCents(rawPayableCents, actualTotalCents);
+  const linePayableMap = new Map<string, number>();
+
+  const byPerson: PersonBatchSplit[] = groups.map((g, idx) => {
+    const payableCents = alignedPayableCents[idx] ?? 0;
+    const feeShareCents = participantCount > 0 ? totalExtraCents / participantCount : 0;
+    const discountShareCents =
+      totalFoodCents > 0
+        ? (discountCents * g.foodCents) / totalFoodCents
+        : participantCount > 0
+          ? discountCents / participantCount
+          : 0;
+
+    // Distribute person's payable across their line items proportionally
+    const rawLines = g.items.map((it) =>
+      Math.round(toCents(it.unitPrice) * Math.max(1, Math.round(it.quantity || 1))),
+    );
+    const alignedLines = distributeCents(rawLines, payableCents);
+
+    let unpaidCents = 0;
+    let allSettled = true;
+    g.items.forEach((it, lineIdx) => {
+      const lineCents = alignedLines[lineIdx] ?? 0;
+      linePayableMap.set(it.id, fromCents(lineCents));
+      const settled = g.isSelf ? true : Boolean(it.isSettled);
+      if (!settled) {
+        allSettled = false;
+        unpaidCents += lineCents;
+      }
+    });
+
+    return {
+      personId: g.personId,
+      personName: g.personName,
+      isSelf: g.isSelf,
+      items: g.items,
+      totalQty: g.qty,
+      foodSubtotal: fromCents(g.foodCents),
+      feeShare: fromCents(feeShareCents),
+      discountShare: fromCents(discountShareCents),
+      payable: fromCents(payableCents),
+      unpaidPayable: g.isSelf ? 0 : fromCents(unpaidCents),
+      allSettled: g.isSelf ? true : allSettled,
+    };
+  });
+
+  return {
+    batchId: batch.id,
+    totalQty,
+    participantCount,
+    foodSubtotal: fromCents(totalFoodCents),
+    packagingFee,
+    deliveryFee,
+    totalExtraFee,
+    discountAmount,
+    actualTotal: fromCents(actualTotalCents),
+    byPerson,
+    linePayableMap,
+  };
 }
 
-export function groupOrdersByDate(orders: OrderItem[]): DateStatsGroup[] {
-  const map = new Map<string, DateStatsGroup>();
-  for (const order of orders) {
-    const weekday = order.weekday || getWeekdayString(order.date);
-    const key = `${order.date}__${weekday}`;
-    let group = map.get(key);
-    if (!group) {
-      group = {
-        date: order.date,
-        weekday,
-        total: 0,
-        items: [],
-      };
-      map.set(key, group);
-    }
-    group.items.push(order);
-    group.total += toNumericPrice(order.price);
+/**
+ * 当用户直接输入「整单实付总额」时，反推满减优惠金额（若实付大于原价+当前附加费，则差额补到配送费）。
+ */
+export function inferDiscountFromActualPaid(
+  foodSubtotal: number,
+  packagingFee: number,
+  deliveryFee: number,
+  actualPaid: number,
+): { discountAmount: number; deliveryFee: number } {
+  const baseCents = toCents(foodSubtotal) + toCents(packagingFee) + toCents(deliveryFee);
+  const targetCents = Math.max(0, toCents(actualPaid));
+  if (targetCents <= baseCents) {
+    return {
+      discountAmount: fromCents(baseCents - targetCents),
+      deliveryFee: fromCents(toCents(deliveryFee)),
+    };
   }
-
-  return Array.from(map.entries())
-    .sort(([a], [b]) => b.localeCompare(a))
-    .map(([, group]) => group);
+  return {
+    discountAmount: 0,
+    deliveryFee: fromCents(toCents(deliveryFee) + (targetCents - baseCents)),
+  };
 }
 
-export function buildTodaySummaryText(orders: OrderItem[], dateStr: string): string {
-  const todayOrders = orders.filter((o) => o.date === dateStr);
-  const weekday = getWeekdayString(dateStr);
-  let summary = `【沙县外卖点餐汇总】\n📅 日期：${dateStr} (${weekday})\n--------------------\n`;
+export interface LedgerOverviewStats {
+  othersUnpaidTotal: number;
+  othersUnpaidCount: number;
+  myMonthSpend: number;
+  myMonthOrderCount: number;
+  monthTotalSpend: number;
+  monthBatchCount: number;
+  allTimeTotal: number;
+}
 
-  const personMap = new Map<string, OrderItem[]>();
-  let totalAll = 0;
-  for (const order of todayOrders) {
-    const list = personMap.get(order.personName) ?? [];
-    list.push(order);
-    personMap.set(order.personName, list);
-    totalAll += toNumericPrice(order.price);
-  }
+export function calculateLedgerOverview(
+  batches: readonly OrderBatch[],
+  people: readonly PersonItem[],
+  yearMonth: string = getCurrentYearMonth(),
+): LedgerOverviewStats {
+  let othersUnpaidCents = 0;
+  let othersUnpaidCount = 0;
+  let myMonthCents = 0;
+  let myMonthOrderCount = 0;
+  let monthTotalCents = 0;
+  let monthBatchCount = 0;
+  let allTimeCents = 0;
 
-  for (const [name, items] of personMap.entries()) {
-    summary += `👤 ${name}：\n`;
-    let subTotal = 0;
-    for (const item of items) {
-      const specRemark = [item.specName, item.remark].filter(Boolean).join(" | ");
-      summary += `  · ${item.dishName} ${specRemark ? `[${specRemark}]` : ""} - ¥${item.price}\n`;
-      subTotal += toNumericPrice(item.price);
+  for (const batch of batches) {
+    if (batch.items.length === 0) continue;
+    const split = computeBatchSplit(batch, people);
+    const inMonth = batch.date.startsWith(yearMonth);
+    const actualCents = toCents(split.actualTotal);
+    allTimeCents += actualCents;
+    if (inMonth) {
+      monthTotalCents += actualCents;
+      monthBatchCount += 1;
     }
-    summary += `  小计：¥${subTotal.toFixed(2)}\n\n`;
+
+    for (const p of split.byPerson) {
+      if (p.isSelf) {
+        if (inMonth) {
+          myMonthCents += toCents(p.payable);
+          myMonthOrderCount += 1;
+        }
+      } else {
+        for (const it of p.items) {
+          if (!it.isSettled) {
+            othersUnpaidCents += toCents(split.linePayableMap.get(it.id) ?? 0);
+            othersUnpaidCount += 1;
+          }
+        }
+      }
+    }
   }
 
-  summary += `--------------------\n💰 今日总金额：¥${totalAll.toFixed(2)} (共 ${todayOrders.length} 份)`;
-  return summary;
+  return {
+    othersUnpaidTotal: fromCents(othersUnpaidCents),
+    othersUnpaidCount,
+    myMonthSpend: fromCents(myMonthCents),
+    myMonthOrderCount,
+    monthTotalSpend: fromCents(monthTotalCents),
+    monthBatchCount,
+    allTimeTotal: fromCents(allTimeCents),
+  };
+}
+
+export interface PersonLedgerRecord {
+  batchId: string;
+  date: string;
+  weekday: string;
+  mealLabel: string;
+  shopName: string;
+  item: OrderLineItem;
+  payable: number;
+  isSettled: boolean;
+}
+
+export interface PersonLedgerGroup {
+  personId: string;
+  name: string;
+  isSelf: boolean;
+  total: number;
+  unpaidTotal: number;
+  unpaidCount: number;
+  records: PersonLedgerRecord[];
+}
+
+export function calculatePersonLedgers(
+  batches: readonly OrderBatch[],
+  people: readonly PersonItem[],
+  onlyUnpaid = false,
+): PersonLedgerGroup[] {
+  const map = new Map<string, PersonLedgerGroup>();
+  const sortedBatches = [...batches].sort(
+    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+  );
+
+  for (const batch of sortedBatches) {
+    if (batch.items.length === 0) continue;
+    const split = computeBatchSplit(batch, people);
+    const weekday = batch.weekday || getWeekdayString(batch.date);
+
+    for (const p of split.byPerson) {
+      for (const item of p.items) {
+        const settled = p.isSelf ? true : Boolean(item.isSettled);
+        if (onlyUnpaid && settled) continue;
+        const payable = split.linePayableMap.get(item.id) ?? 0;
+
+        let group = map.get(p.personName);
+        if (!group) {
+          group = {
+            personId: p.personId,
+            name: p.personName,
+            isSelf: p.isSelf,
+            total: 0,
+            unpaidTotal: 0,
+            unpaidCount: 0,
+            records: [],
+          };
+          map.set(p.personName, group);
+        }
+
+        group.records.push({
+          batchId: batch.id,
+          date: batch.date,
+          weekday,
+          mealLabel: batch.mealLabel,
+          shopName: batch.shopName,
+          item,
+          payable,
+          isSettled: settled,
+        });
+        group.total = fromCents(toCents(group.total) + toCents(payable));
+        if (!settled) {
+          group.unpaidTotal = fromCents(toCents(group.unpaidTotal) + toCents(payable));
+          group.unpaidCount += 1;
+        }
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.isSelf !== b.isSelf) return a.isSelf ? 1 : -1;
+    if (b.unpaidTotal !== a.unpaidTotal) return b.unpaidTotal - a.unpaidTotal;
+    return b.total - a.total;
+  });
+}
+
+/**
+ * 文案 1：发给店家/老板下单专用（按 菜名 + 规格 + 备注 自动合并总份数，不显示人名）
+ */
+export function buildMerchantOrderText(batch: OrderBatch): string {
+  const weekday = batch.weekday || getWeekdayString(batch.date);
+  const headerTitle = [batch.shopName || "外卖", batch.mealLabel].filter(Boolean).join(" · ");
+  const merged = new Map<
+    string,
+    { dishName: string; specName: string; remark: string; qty: number; subtotalCents: number }
+  >();
+
+  let totalQty = 0;
+  let foodCents = 0;
+
+  for (const item of batch.items) {
+    const qty = Math.max(1, Math.round(item.quantity || 1));
+    const key = `${item.dishName}__${item.specName}__${item.remark}`;
+    const lineCents = toCents(item.unitPrice) * qty;
+    totalQty += qty;
+    foodCents += lineCents;
+
+    const existing = merged.get(key);
+    if (existing) {
+      existing.qty += qty;
+      existing.subtotalCents += lineCents;
+    } else {
+      merged.set(key, {
+        dishName: item.dishName,
+        specName: item.specName,
+        remark: item.remark,
+        qty,
+        subtotalCents: lineCents,
+      });
+    }
+  }
+
+  const lines: string[] = [
+    `【下单清单 · ${headerTitle}】`,
+    `📅 ${batch.date} (${weekday}) · 共 ${totalQty} 份`,
+    "--------------------",
+  ];
+
+  for (const row of merged.values()) {
+    const tag = [row.specName, row.remark].filter(Boolean).join(" / ");
+    lines.push(`· ${row.dishName}${tag ? ` [${tag}]` : ""} ×${row.qty}`);
+  }
+
+  lines.push("--------------------");
+  lines.push(`菜品合计：¥${fromCents(foodCents).toFixed(2)}（共 ${totalQty} 份）`);
+  if (batch.note?.trim()) {
+    lines.push(`备注：${batch.note.trim()}`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 文案 2：发微信群核对/分账专用（按人列出菜品、原价小计及打包/配送/满减折算后最终应付）
+ */
+export function buildGroupSplitText(batch: OrderBatch, people: readonly PersonItem[]): string {
+  const split = computeBatchSplit(batch, people);
+  const weekday = batch.weekday || getWeekdayString(batch.date);
+  const title = [batch.shopName || "外卖", batch.mealLabel].filter(Boolean).join(" · ");
+  const hasAdjustments = split.totalExtraFee > 0 || split.discountAmount > 0;
+
+  const lines: string[] = [
+    `【${title} · 点餐分账】`,
+    `📅 ${batch.date} (${weekday}) · 共 ${split.totalQty} 份`,
+    "--------------------",
+  ];
+
+  for (const p of split.byPerson) {
+    lines.push(`👤 ${p.personName}${p.isSelf ? " (垫付)" : ""}：`);
+    for (const item of p.items) {
+      const qty = Math.max(1, Math.round(item.quantity || 1));
+      const tag = [item.specName, item.remark].filter(Boolean).join(" | ");
+      const lineTotal = fromCents(toCents(item.unitPrice) * qty);
+      lines.push(
+        `  · ${item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${lineTotal.toFixed(2)}`,
+      );
+    }
+    if (hasAdjustments) {
+      const deltaParts: string[] = [`原价 ¥${p.foodSubtotal.toFixed(2)}`];
+      if (split.totalExtraFee > 0) deltaParts.push(`+杂费 ¥${p.feeShare.toFixed(2)}`);
+      if (split.discountAmount > 0) deltaParts.push(`-满减 ¥${p.discountShare.toFixed(2)}`);
+      lines.push(`  应付：¥${p.payable.toFixed(2)}（${deltaParts.join(" ")}）`);
+    } else {
+      lines.push(`  小计：¥${p.payable.toFixed(2)}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("--------------------");
+  if (hasAdjustments) {
+    const feeParts: string[] = [];
+    if (split.packagingFee > 0) feeParts.push(`打包 ¥${split.packagingFee.toFixed(2)}`);
+    if (split.deliveryFee > 0) feeParts.push(`配送 ¥${split.deliveryFee.toFixed(2)}`);
+    if (split.discountAmount > 0) feeParts.push(`满减 -¥${split.discountAmount.toFixed(2)}`);
+    lines.push(`菜品原价 ¥${split.foodSubtotal.toFixed(2)}（${feeParts.join(" · ")}）`);
+    lines.push(`💰 整单实付：¥${split.actualTotal.toFixed(2)}（${split.participantCount} 人分摊）`);
+  } else {
+    lines.push(`💰 合计：¥${split.actualTotal.toFixed(2)}（共 ${split.totalQty} 份）`);
+  }
+
+  return lines.join("\n");
 }
 
 export function buildTotalUnpaidBillText(
-  orders: OrderItem[],
+  batches: readonly OrderBatch[],
+  people: readonly PersonItem[],
   todayStr: string = getTodayDateString(),
 ): { summary: string; totalAllUnpaid: number; count: number } {
-  const unpaidOrders = orders.filter((o) => !o.isSettled);
-  const groups = calculatePersonStats(unpaidOrders).sort((a, b) => b.unpaidTotal - a.unpaidTotal);
-  const totalAllUnpaid = groups.reduce((acc, g) => acc + g.unpaidTotal, 0);
+  const groups = calculatePersonLedgers(batches, people, true).filter(
+    (g) => !g.isSelf && g.unpaidTotal > 0,
+  );
+  const totalCents = groups.reduce((acc, g) => acc + toCents(g.unpaidTotal), 0);
+  const count = groups.reduce((acc, g) => acc + g.unpaidCount, 0);
   const weekday = getWeekdayString(todayStr);
 
-  let summary = `【📢 外卖待结账单总览】\n📅 统计时间：${todayStr} (${weekday})\n💰 待收总额：¥${totalAllUnpaid.toFixed(2)} (共 ${unpaidOrders.length} 笔未付)\n------------------------------\n`;
+  const lines: string[] = [
+    "【📢 外卖待结账单总览】",
+    `📅 统计时间：${todayStr} (${weekday})`,
+    `💰 待收总额：¥${fromCents(totalCents).toFixed(2)}（共 ${count} 笔未付）`,
+    "------------------------------",
+  ];
 
-  for (const p of groups) {
-    summary += `👤 ${p.name}：待付 ¥${p.unpaidTotal.toFixed(2)} (${p.items.length}笔)\n`;
-    for (const item of p.items) {
-      const specRemark = [item.specName, item.remark].filter(Boolean).join(" | ");
-      const itemWeekday = item.weekday || getWeekdayString(item.date);
-      summary += `   · ${item.date} (${itemWeekday}) ${item.dishName}${specRemark ? ` [${specRemark}]` : ""} - ¥${toNumericPrice(item.price).toFixed(2)}\n`;
+  for (const g of groups) {
+    lines.push(`👤 ${g.name}：待付 ¥${g.unpaidTotal.toFixed(2)}（${g.unpaidCount} 笔）`);
+    for (const rec of g.records) {
+      const qty = Math.max(1, Math.round(rec.item.quantity || 1));
+      const tag = [rec.item.specName, rec.item.remark].filter(Boolean).join(" | ");
+      lines.push(
+        `  · ${rec.date} ${rec.mealLabel} ${rec.item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${rec.payable.toFixed(2)}`,
+      );
     }
-    summary += "\n";
+    lines.push("");
   }
 
-  summary +=
-    "------------------------------\n请各位对照明细微信转账给我，收到后我会标记结清，多谢配合！🙏❤️";
+  lines.push("------------------------------");
+  lines.push("请各位对照明细微信转账给我，收到后我会标记结清，多谢配合！🙏");
 
-  return { summary, totalAllUnpaid, count: unpaidOrders.length };
+  return {
+    summary: lines.join("\n"),
+    totalAllUnpaid: fromCents(totalCents),
+    count,
+  };
 }
 
 export function buildPersonUnpaidBillText(
-  orders: OrderItem[],
+  batches: readonly OrderBatch[],
+  people: readonly PersonItem[],
   personName: string,
   todayStr: string = getTodayDateString(),
 ): { text: string; totalUnpaid: number; count: number } {
-  const unpaidItems = orders.filter((o) => o.personName === personName && !o.isSettled);
-  const totalUnpaid = unpaidItems.reduce((acc, o) => acc + toNumericPrice(o.price), 0);
+  const group = calculatePersonLedgers(batches, people, true).find(
+    (g) => g.name === personName && !g.isSelf,
+  );
+  if (!group || group.unpaidCount === 0) {
+    return { text: "", totalUnpaid: 0, count: 0 };
+  }
+
   const weekday = getWeekdayString(todayStr);
+  const lines: string[] = [
+    "【🔔 外卖账单提醒】",
+    `👤 订餐人：${personName}`,
+    `💰 待付金额：¥${group.unpaidTotal.toFixed(2)}（共 ${group.unpaidCount} 笔未结）`,
+    `📅 截止日期：${todayStr} (${weekday})`,
+    "------------------------------",
+  ];
 
-  let text = `【🔔 外卖账单催收提醒】\n👤 订餐人：${personName}\n💰 待付金额：¥${totalUnpaid.toFixed(2)} (共 ${unpaidItems.length} 笔未结)\n📅 截止日期：${todayStr} (${weekday})\n------------------------------\n📋 待付明细：\n`;
-
-  for (const item of unpaidItems) {
-    const specRemark = [item.specName, item.remark].filter(Boolean).join(" | ");
-    const itemWeekday = item.weekday || getWeekdayString(item.date);
-    text += `  · ${item.date} (${itemWeekday}) ${item.dishName}${specRemark ? ` [${specRemark}]` : ""} - ¥${toNumericPrice(item.price).toFixed(2)}\n`;
+  for (const rec of group.records) {
+    const qty = Math.max(1, Math.round(rec.item.quantity || 1));
+    const tag = [rec.item.specName, rec.item.remark].filter(Boolean).join(" | ");
+    lines.push(
+      `  · ${rec.date} (${rec.weekday}) ${rec.shopName}·${rec.item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${rec.payable.toFixed(2)}`,
+    );
   }
 
-  text += "------------------------------\n看到麻烦微信转账给我一下哦，感谢配合！🙏❤️";
-  return { text, totalUnpaid, count: unpaidItems.length };
+  lines.push("------------------------------");
+  lines.push("方便的时候微信转给我一下，感谢配合！🙏");
+
+  return {
+    text: lines.join("\n"),
+    totalUnpaid: group.unpaidTotal,
+    count: group.unpaidCount,
+  };
 }
 
-export function buildPersonHistoryText(orders: OrderItem[], personName: string): string {
-  const allItems = orders.filter((o) => o.personName === personName);
-  const total = allItems.reduce((acc, o) => acc + toNumericPrice(o.price), 0);
-
-  let text = `【📋 外卖历史消费明细】\n👤 订餐人：${personName}\n💰 累计消费：¥${total.toFixed(2)} (共 ${allItems.length} 笔，已全结清)\n------------------------------\n📋 历史明细：\n`;
-
-  for (const item of allItems) {
-    const specRemark = [item.specName, item.remark].filter(Boolean).join(" | ");
-    const itemWeekday = item.weekday || getWeekdayString(item.date);
-    text += `  · ${item.date} (${itemWeekday}) ${item.dishName}${specRemark ? ` [${specRemark}]` : ""} - ¥${toNumericPrice(item.price).toFixed(2)} (已结)\n`;
+export function buildPersonHistoryText(
+  batches: readonly OrderBatch[],
+  people: readonly PersonItem[],
+  personName: string,
+): string {
+  const group = calculatePersonLedgers(batches, people, false).find((g) => g.name === personName);
+  if (!group) return "";
+  const lines: string[] = [
+    "【📋 外卖消费明细】",
+    `👤 订餐人：${personName}`,
+    `💰 累计消费：¥${group.total.toFixed(2)}（共 ${group.records.length} 笔）`,
+    "------------------------------",
+  ];
+  for (const rec of group.records) {
+    const qty = Math.max(1, Math.round(rec.item.quantity || 1));
+    const tag = [rec.item.specName, rec.item.remark].filter(Boolean).join(" | ");
+    const status = rec.isSettled ? "已结" : "未结";
+    lines.push(
+      `  · ${rec.date} (${rec.weekday}) ${rec.item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${rec.payable.toFixed(2)} (${status})`,
+    );
   }
-
-  text += "------------------------------\n账单均已结清，感谢支持！🎉";
-  return text;
+  return lines.join("\n");
 }
 
-export function buildDateSummaryText(orders: OrderItem[], dateStr: string): string {
-  const dayOrders = orders.filter((o) => o.date === dateStr);
-  const weekday = getWeekdayString(dateStr);
-  let summary = `【沙县外卖点餐流水】\n📅 日期：${dateStr} (${weekday})\n--------------------\n`;
+export interface CalendarDayCell {
+  date: string;
+  day: number;
+  batchCount: number;
+  totalSpend: number;
+  mySpend: number;
+  hasUnpaid: boolean;
+}
 
-  const personMap = new Map<string, OrderItem[]>();
-  let totalAll = 0;
-  for (const order of dayOrders) {
-    const list = personMap.get(order.personName) ?? [];
-    list.push(order);
-    personMap.set(order.personName, list);
-    totalAll += toNumericPrice(order.price);
+export interface MonthlyCalendarData {
+  year: number;
+  month: number;
+  yearMonth: string;
+  firstDayOfWeek: number; // 0 = Sun
+  days: CalendarDayCell[];
+  monthTotalSpend: number;
+  monthMySpend: number;
+  monthBatchCount: number;
+  topDishes: { dishName: string; count: number; totalSpend: number }[];
+}
+
+export function buildMonthlyCalendarData(
+  batches: readonly OrderBatch[],
+  people: readonly PersonItem[],
+  yearMonth: string = getCurrentYearMonth(),
+): MonthlyCalendarData {
+  const [yStr, mStr] = yearMonth.split("-");
+  const year = Number.parseInt(yStr || "", 10) || new Date().getFullYear();
+  const month = Number.parseInt(mStr || "", 10) || new Date().getMonth() + 1;
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const firstDayOfWeek = new Date(year, month - 1, 1).getDay();
+  const normalizedYm = `${year}-${String(month).padStart(2, "0")}`;
+
+  const dayMap = new Map<string, CalendarDayCell>();
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const date = `${normalizedYm}-${String(d).padStart(2, "0")}`;
+    dayMap.set(date, {
+      date,
+      day: d,
+      batchCount: 0,
+      totalSpend: 0,
+      mySpend: 0,
+      hasUnpaid: false,
+    });
   }
 
-  for (const [name, items] of personMap.entries()) {
-    summary += `👤 ${name}：\n`;
-    let subTotal = 0;
-    for (const item of items) {
-      const specRemark = [item.specName, item.remark].filter(Boolean).join(" | ");
-      const statusStr = item.isSettled ? "已结" : "未结";
-      summary += `  · ${item.dishName} ${specRemark ? `[${specRemark}]` : ""} - ¥${item.price} (${statusStr})\n`;
-      subTotal += toNumericPrice(item.price);
+  let monthTotalCents = 0;
+  let monthMyCents = 0;
+  let monthBatchCount = 0;
+  const dishFreq = new Map<string, { count: number; cents: number }>();
+
+  for (const batch of batches) {
+    if (!batch.date.startsWith(normalizedYm) || batch.items.length === 0) continue;
+    const split = computeBatchSplit(batch, people);
+    const cell = dayMap.get(batch.date);
+    const actualCents = toCents(split.actualTotal);
+    monthTotalCents += actualCents;
+    monthBatchCount += 1;
+
+    if (cell) {
+      cell.batchCount += 1;
+      cell.totalSpend = fromCents(toCents(cell.totalSpend) + actualCents);
     }
-    summary += `  小计：¥${subTotal.toFixed(2)}\n\n`;
+
+    for (const p of split.byPerson) {
+      if (p.isSelf) {
+        const myCents = toCents(p.payable);
+        monthMyCents += myCents;
+        if (cell) cell.mySpend = fromCents(toCents(cell.mySpend) + myCents);
+      } else if (!p.allSettled && cell) {
+        cell.hasUnpaid = true;
+      }
+
+      for (const it of p.items) {
+        const qty = Math.max(1, Math.round(it.quantity || 1));
+        const prev = dishFreq.get(it.dishName) ?? { count: 0, cents: 0 };
+        prev.count += qty;
+        prev.cents += toCents(split.linePayableMap.get(it.id) ?? 0);
+        dishFreq.set(it.dishName, prev);
+      }
+    }
   }
 
-  summary += `--------------------\n💰 当日总额：¥${totalAll.toFixed(2)} (共 ${dayOrders.length} 份)`;
-  return summary;
+  const topDishes = Array.from(dishFreq.entries())
+    .map(([dishName, stat]) => ({
+      dishName,
+      count: stat.count,
+      totalSpend: fromCents(stat.cents),
+    }))
+    .sort((a, b) => b.count - a.count || b.totalSpend - a.totalSpend)
+    .slice(0, 6);
+
+  return {
+    year,
+    month,
+    yearMonth: normalizedYm,
+    firstDayOfWeek,
+    days: Array.from(dayMap.values()),
+    monthTotalSpend: fromCents(monthTotalCents),
+    monthMySpend: fromCents(monthMyCents),
+    monthBatchCount,
+    topDishes,
+  };
+}
+
+export function getFrequentDishIds(
+  batches: readonly OrderBatch[],
+  shopId: string,
+  limit = 6,
+): string[] {
+  const counts = new Map<string, number>();
+  for (const b of batches) {
+    if (b.shopId !== shopId) continue;
+    for (const it of b.items) {
+      if (!it.dishId) continue;
+      counts.set(it.dishId, (counts.get(it.dishId) ?? 0) + Math.max(1, it.quantity || 1));
+    }
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([id]) => id);
 }
 
 function parseCSVLine(line: string): string[] {
@@ -238,9 +748,60 @@ function parseCSVLine(line: string): string[] {
   return values;
 }
 
+export function buildCSVExportContent(
+  batches: readonly OrderBatch[],
+  people: readonly PersonItem[],
+): string {
+  const header = [
+    "点餐日期",
+    "星期",
+    "餐次",
+    "店铺",
+    "订餐人员",
+    "菜品名称",
+    "规格/份量",
+    "数量",
+    "单价(元)",
+    "实付分摊(元)",
+    "口味备注",
+    "结账状态",
+  ];
+  let csvContent = `\uFEFF${header.join(",")}\n`;
+
+  const sorted = [...batches].sort(
+    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+  );
+
+  for (const batch of sorted) {
+    const split = computeBatchSplit(batch, people);
+    const weekday = batch.weekday || getWeekdayString(batch.date);
+    for (const item of batch.items) {
+      const selfFlag = isSelfPerson(item.personId, item.personName, people);
+      const settled = selfFlag ? true : Boolean(item.isSettled);
+      const payable = split.linePayableMap.get(item.id) ?? 0;
+      const row = [
+        batch.date,
+        weekday,
+        batch.mealLabel,
+        batch.shopName,
+        item.personName,
+        item.dishName,
+        item.specName || "",
+        String(Math.max(1, Math.round(item.quantity || 1))),
+        toNumericPrice(item.unitPrice).toFixed(2),
+        payable.toFixed(2),
+        item.remark || "",
+        selfFlag ? "自付免结" : settled ? "已结清" : "未结清",
+      ].map((field) => `"${String(field).replace(/"/g, '""')}"`);
+      csvContent += `${row.join(",")}\n`;
+    }
+  }
+  return csvContent;
+}
+
 export function parseCSVText(
   csvText: string,
-): { people: PersonItem[]; orders: OrderItem[] } | null {
+): { people: PersonItem[]; batches: OrderBatch[] } | null {
   if (!csvText) return null;
   const cleanText = csvText.replace(/^\uFEFF/, "").trim();
   const rawLines = cleanText.split(/\r?\n/).filter((line) => line.trim().length > 0);
@@ -249,103 +810,93 @@ export function parseCSVText(
   const headerLine = rawLines[0];
   if (!headerLine) return null;
   const headers = parseCSVLine(headerLine);
+  const idxDate = headers.findIndex((h) => h.includes("日期"));
+  const idxWeek = headers.findIndex((h) => h.includes("星期"));
+  const idxMeal = headers.findIndex((h) => h.includes("餐次"));
+  const idxShop = headers.findIndex((h) => h.includes("店铺"));
+  const idxPerson = headers.findIndex((h) => h.includes("人员") || h.includes("姓名"));
+  const idxDish = headers.findIndex((h) => h.includes("菜品") || h.includes("名称"));
+  const idxSpec = headers.findIndex((h) => h.includes("规格"));
+  const idxQty = headers.findIndex((h) => h.includes("数量"));
+  const idxUnitPrice = headers.findIndex((h) => h.includes("单价") || h.includes("金额"));
+  const idxRemark = headers.findIndex((h) => h.includes("备注"));
+  const idxStatus = headers.findIndex((h) => h.includes("状态"));
 
-  let dateIdx = headers.findIndex((h) => h.includes("日期"));
-  const weekdayIdx = headers.findIndex((h) => h.includes("星期"));
-  let personIdx = headers.findIndex(
-    (h) => h.includes("订餐人") || h.includes("人员") || h.includes("姓名"),
-  );
-  let dishIdx = headers.findIndex((h) => h.includes("菜品") || h.includes("名称"));
-  const specIdx = headers.findIndex((h) => h.includes("规格") || h.includes("变体"));
-  let priceIdx = headers.findIndex(
-    (h) => h.includes("实付金额") || h.includes("金额") || h.includes("价格"),
-  );
-  const remarkIdx = headers.findIndex((h) => h.includes("备注") || h.includes("口味"));
-  const statusIdx = headers.findIndex(
-    (h) => h.includes("状态") || h.includes("结清") || h.includes("结算"),
-  );
-  const timeIdx = headers.findIndex((h) => h.includes("时间"));
+  if (idxPerson === -1 || idxDish === -1 || idxUnitPrice === -1) return null;
 
-  if (dateIdx === -1) dateIdx = 0;
-  if (personIdx === -1) personIdx = 2;
-  if (dishIdx === -1) dishIdx = 3;
-  if (priceIdx === -1) priceIdx = 5;
-
-  const orders: OrderItem[] = [];
   const peopleMap = new Map<string, PersonItem>();
+  const batchMap = new Map<string, OrderBatch>();
+  const baseTs = Date.now();
 
-  for (let r = 1; r < rawLines.length; r += 1) {
-    const rawLine = rawLines[r];
-    if (!rawLine) continue;
-    const row = parseCSVLine(rawLine);
-    if (row.length < 3) continue;
+  for (let i = 1; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (!line) continue;
+    const cols = parseCSVLine(line);
+    if (cols.length < 3) continue;
 
-    const date = row[dateIdx] || "";
-    const weekday = weekdayIdx !== -1 ? (row[weekdayIdx] ?? "") : "";
-    const personName = (personIdx !== -1 ? row[personIdx] : "") || "自己";
-    const dishName = (dishIdx !== -1 ? row[dishIdx] : "") || "未知菜品";
-    const specName = specIdx !== -1 ? (row[specIdx] ?? "") : "";
-    const priceStr = priceIdx !== -1 ? (row[priceIdx] ?? "0") : "0";
-    const price = Number.parseFloat(priceStr.replace(/[^0-9.]/g, "")) || 0;
-    const remark = remarkIdx !== -1 ? (row[remarkIdx] ?? "") : "";
-    const statusText = statusIdx !== -1 ? (row[statusIdx] ?? "") : "";
-    const isSettled =
-      statusText.includes("已结") ||
-      statusText.includes("是") ||
-      statusText.toLowerCase() === "true";
-    const createTime = timeIdx !== -1 ? (row[timeIdx] ?? "") : new Date().toISOString();
+    const dateVal =
+      idxDate !== -1 && cols[idxDate] ? cols[idxDate].replace(/\//g, "-") : getTodayDateString();
+    const personVal = (cols[idxPerson] ?? "").trim();
+    const dishVal = (cols[idxDish] ?? "").trim();
+    if (!personVal || !dishVal) continue;
 
-    let person = peopleMap.get(personName);
-    if (!person) {
-      person = {
-        id: `p-${Date.now()}-${peopleMap.size}`,
-        name: personName,
+    const mealVal = idxMeal !== -1 && cols[idxMeal] ? cols[idxMeal].trim() : "导入账单";
+    const shopVal = idxShop !== -1 && cols[idxShop] ? cols[idxShop].trim() : "沙县小吃";
+    const weekVal = idxWeek !== -1 && cols[idxWeek] ? cols[idxWeek] : getWeekdayString(dateVal);
+    const specVal = idxSpec !== -1 ? (cols[idxSpec] ?? "") : "";
+    const qtyVal = idxQty !== -1 ? Math.max(1, Math.round(toNumericPrice(cols[idxQty]) || 1)) : 1;
+    const priceVal = toNumericPrice(String(cols[idxUnitPrice] ?? "0").replace(/[¥￥]/g, ""));
+    const remarkVal = idxRemark !== -1 ? (cols[idxRemark] ?? "") : "";
+    const statusStr = idxStatus !== -1 ? (cols[idxStatus] ?? "") : "";
+    const isSelf = personVal === "自己";
+    const isSettled = isSelf || statusStr.includes("已结") || statusStr.includes("免结");
+
+    if (!peopleMap.has(personVal)) {
+      peopleMap.set(personVal, {
+        id: isSelf ? "p-1" : `p-csv-${baseTs}-${peopleMap.size}`,
+        name: personVal,
+        isSelf: isSelf || undefined,
+      });
+    }
+    const personObj = peopleMap.get(personVal);
+    if (!personObj) continue;
+
+    const batchKey = `${dateVal}__${mealVal}__${shopVal}`;
+    let batch = batchMap.get(batchKey);
+    if (!batch) {
+      batch = {
+        id: `batch-csv-${baseTs}-${batchMap.size}`,
+        date: dateVal,
+        weekday: weekVal,
+        mealLabel: mealVal,
+        shopId: shopVal === "沙县小吃" ? DEFAULT_SHAXIAN_SHOP_ID : "shop-custom",
+        shopName: shopVal,
+        packagingFee: 0,
+        deliveryFee: 0,
+        discountAmount: 0,
+        note: "",
+        createdAt: `${dateVal}T12:00:00.000Z`,
+        updatedAt: new Date().toISOString(),
+        items: [],
       };
-      peopleMap.set(personName, person);
+      batchMap.set(batchKey, batch);
     }
 
-    orders.push({
-      id: `ord-csv-${Date.now()}-${r}-${Math.floor(Math.random() * 1000)}`,
-      date: date || getTodayDateString(),
-      weekday,
-      personId: person.id,
-      personName,
-      dishId: `dish-${r}`,
-      dishName,
-      specName,
-      price,
-      remark,
+    batch.items.push({
+      id: `item-csv-${baseTs}-${i}`,
+      personId: personObj.id,
+      personName: personObj.name,
+      dishName: dishVal,
+      specName: specVal,
+      unitPrice: priceVal,
+      quantity: qtyVal,
+      remark: remarkVal,
       isSettled,
-      createTime,
+      createdAt: new Date().toISOString(),
     });
   }
 
-  if (orders.length === 0) return null;
-
-  return {
-    people: Array.from(peopleMap.values()),
-    orders,
-  };
-}
-
-export function buildCSVExportContent(orders: OrderItem[]): string {
-  let csvContent = "\uFEFF";
-  csvContent += "点餐日期,星期,订餐人,菜品名称,规格/变体,金额(元),口味备注,结清状态,创建时间\n";
-
-  for (const o of orders) {
-    const row = [
-      o.date,
-      o.weekday || "",
-      `"${(o.personName || "").replace(/"/g, '""')}"`,
-      `"${(o.dishName || "").replace(/"/g, '""')}"`,
-      `"${(o.specName || "").replace(/"/g, '""')}"`,
-      o.price || 0,
-      `"${(o.remark || "").replace(/"/g, '""')}"`,
-      o.isSettled ? "已结清" : "未结清",
-      o.createTime || "",
-    ];
-    csvContent += `${row.join(",")}\n`;
-  }
-
-  return csvContent;
+  const batches = Array.from(batchMap.values());
+  if (batches.length === 0) return null;
+  return { people: Array.from(peopleMap.values()), batches };
 }

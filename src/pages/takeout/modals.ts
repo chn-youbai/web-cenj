@@ -1,644 +1,937 @@
-import { postJson } from "@/core/api";
-import { copyToClipboard, escapeHtml } from "@/core/dom";
-import { saveData, syncToCloud } from "./cloud-sync";
-import { DEFAULT_MENU, DEFAULT_PEOPLE, getWeekdayString } from "./menu-data";
+import { escapeHtml } from "@/core/dom";
+import { saveData } from "./cloud-sync";
 import {
-  renderAllViews,
-  renderHistory,
-  renderMenu,
-  renderPersonPills,
-  renderSettingsPeople,
-  renderTodayOrders,
-} from "./render";
-import { buildCSVExportContent, parseCSVText } from "./settlement";
-import { clearAuthToken, getCustomPassword, loadData, setCustomPassword, state } from "./store";
-import type { DishItem, DishSpec, TakeoutBackupData } from "./types";
+  DEFAULT_PEOPLE,
+  DEFAULT_SHAXIAN_SHOP_ID,
+  createDefaultShaxianShop,
+  createDefaultShops,
+  getTodayDateString,
+  getWeekdayString,
+  inferMealLabel,
+} from "./menu-data";
+import { isSelfPerson, normalizeToPayloadV2 } from "./migrate";
+import { renderAllViews, renderManage } from "./render";
+import {
+  buildCSVExportContent,
+  calculatePersonLedgers,
+  computeBatchSplit,
+  formatYuan,
+  parseCSVText,
+  toNumericPrice,
+} from "./settlement";
+import {
+  applyPayloadV2,
+  createNewBatch,
+  ensureActiveBatch,
+  ensureSelectionsValid,
+  exportPayloadV2,
+  getActiveBatch,
+  getActiveShop,
+  getManageShop,
+  state,
+} from "./store";
+import type { DishItem, DishSpec, OrderLineItem, TakeoutShop } from "./types";
 
-let pendingConfirmCallback: (() => void) | null = null;
-let toastTimer: number | undefined;
+let pendingConfirmAction: (() => void) | null = null;
+let toastTimer: number | null = null;
 
 export function showTakeoutToast(msg: string): void {
-  const toast = document.getElementById("toast-el");
-  if (!toast) return;
-  toast.textContent = msg;
-  toast.classList.add("show");
-  if (toastTimer !== undefined) {
-    window.clearTimeout(toastTimer);
+  const el = document.getElementById("toast-el");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.classList.remove("show"), 2300);
+}
+
+export function openModal(id: string): void {
+  const el = document.getElementById(id);
+  if (el) el.hidden = false;
+}
+
+export function closeModal(id: string): void {
+  const el = document.getElementById(id);
+  if (el) el.hidden = true;
+}
+
+export function closeAllModals(): void {
+  for (const el of document.querySelectorAll<HTMLElement>(".tk-modal-backdrop")) {
+    el.hidden = true;
   }
-  toastTimer = window.setTimeout(() => {
-    toast.classList.remove("show");
-  }, 2200);
 }
 
-export async function copyWithFeedback(
-  text: string,
-  successMsg = "已复制到剪贴板！",
-): Promise<void> {
-  const ok = await copyToClipboard(text);
-  showTakeoutToast(ok ? successMsg : "复制成功！若未生效请长按粘贴");
+export async function copyWithFeedback(text: string, successMsg: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    showTakeoutToast(successMsg);
+    return true;
+  } catch {
+    showTakeoutToast("复制失败，请手动长按复制");
+    return false;
+  }
 }
 
-export function showConfirmModal(
-  title: string,
-  message: string,
-  confirmBtnText: string,
-  onConfirm: () => void,
-  isDanger = true,
-): void {
-  const modal = document.getElementById("confirm-modal");
+export function openConfirmModal(title: string, desc: string, onConfirm: () => void): void {
   const titleEl = document.getElementById("confirm-modal-title");
   const descEl = document.getElementById("confirm-modal-desc");
-  const btn = document.getElementById("confirm-modal-action-btn");
-
   if (titleEl) titleEl.textContent = title;
-  if (descEl) descEl.textContent = message;
-  if (btn) {
-    btn.textContent = confirmBtnText;
-    btn.className = isDanger ? "btn btn-danger" : "btn btn-primary";
-  }
-  pendingConfirmCallback = onConfirm;
-  modal?.classList.add("show");
-}
-
-export function closeConfirmModal(): void {
-  document.getElementById("confirm-modal")?.classList.remove("show");
-  pendingConfirmCallback = null;
+  if (descEl) descEl.textContent = desc;
+  pendingConfirmAction = onConfirm;
+  openModal("confirm-modal");
 }
 
 export function executeConfirmAction(): void {
-  if (typeof pendingConfirmCallback === "function") {
-    const cb = pendingConfirmCallback;
-    pendingConfirmCallback = null;
-    closeConfirmModal();
-    cb();
-  }
+  const fn = pendingConfirmAction;
+  pendingConfirmAction = null;
+  closeModal("confirm-modal");
+  if (fn) fn();
 }
 
-export function logoutAuth(): void {
-  showConfirmModal(
-    "退出登录",
-    "确定退出锁定状态吗？退出后再次进入需要输入访问密码。",
-    "退出锁定",
-    () => {
-      clearAuthToken();
-      window.location.replace("./index.html");
-    },
-    false,
+/** 单规格菜品一键秒加，或由弹窗确认后加入本单 */
+export function addDishLineToActiveBatch(params: {
+  dishId?: string;
+  dishName: string;
+  specName: string;
+  unitPrice: number;
+  quantity?: number;
+  remark?: string;
+}): void {
+  const person = state.people.find((p) => p.id === state.selectedPersonId) ?? state.people[0];
+  if (!person) {
+    showTakeoutToast("请先添加订餐人");
+    return;
+  }
+  const batch = ensureActiveBatch();
+  const qty = Math.max(1, Math.round(params.quantity ?? 1));
+  const unitPrice = Math.max(0, toNumericPrice(params.unitPrice));
+  const remark = (params.remark ?? "").trim();
+  const specName = (params.specName ?? "").trim();
+  const selfFlag = Boolean(person.isSelf);
+
+  // Merge with identical existing line in same batch if same person, dish, spec, price, remark
+  const existing = batch.items.find(
+    (it) =>
+      it.personName === person.name &&
+      it.dishName === params.dishName &&
+      it.specName === specName &&
+      Math.abs(it.unitPrice - unitPrice) < 0.001 &&
+      it.remark === remark,
   );
-}
 
-export function openChangePasswordModal(): void {
-  const curInput = document.getElementById("pwd-current-input") as HTMLInputElement | null;
-  const nextInput = document.getElementById("pwd-new-input") as HTMLInputElement | null;
-  if (curInput) curInput.value = "";
-  if (nextInput) nextInput.value = "";
-  document.getElementById("change-pwd-modal")?.classList.add("show");
-}
-
-export function closeChangePasswordModal(): void {
-  document.getElementById("change-pwd-modal")?.classList.remove("show");
-}
-
-export async function saveNewPassword(): Promise<void> {
-  const curInput = document.getElementById("pwd-current-input") as HTMLInputElement | null;
-  const nextInput = document.getElementById("pwd-new-input") as HTMLInputElement | null;
-  const cur = curInput?.value.trim() || "";
-  const next = nextInput?.value.trim() || "";
-
-  if (!cur) {
-    showTakeoutToast("请输入原访问密码");
-    return;
-  }
-  if (!next || next.length < 4) {
-    showTakeoutToast("新密码至少需要 4 位字符");
-    return;
-  }
-
-  const customLocalPwd = getCustomPassword();
-  if (customLocalPwd) {
-    if (cur !== customLocalPwd) {
-      showTakeoutToast("原访问密码错误");
-      return;
-    }
+  if (existing) {
+    existing.quantity += qty;
   } else {
-    try {
-      const resp = await postJson<{ ok?: boolean }>("/api/auth", { password: cur });
-      if (!resp.ok) {
-        showTakeoutToast("原访问密码错误");
-        return;
-      }
-    } catch {
-      showTakeoutToast("原访问密码错误或网络异常");
-      return;
-    }
+    const newItem: OrderLineItem = {
+      id: `item-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      personId: person.id,
+      personName: person.name,
+      dishId: params.dishId,
+      dishName: params.dishName,
+      specName,
+      unitPrice,
+      quantity: qty,
+      remark,
+      isSettled: selfFlag,
+      createdAt: new Date().toISOString(),
+    };
+    batch.items.push(newItem);
   }
 
-  setCustomPassword(next);
-  closeChangePasswordModal();
-  showTakeoutToast("密码修改成功，请牢记新密码！");
-}
-
-export function renderModalSpecs(): void {
-  const dish = state.currentModalDish;
-  if (!dish) return;
-
-  const container = document.getElementById("modal-specs-container");
-  if (!container) return;
-
-  let html = "";
-  dish.specs.forEach((spec, idx) => {
-    const isAct = idx === state.selectedSpecIndex;
-    html += `
-      <div class="spec-option ${isAct ? "active" : ""}" data-spec-idx="${idx}">
-        <span class="spec-name">${escapeHtml(spec.name)}</span>
-        <span class="spec-price">¥${spec.price}</span>
-      </div>
-    `;
-  });
-  container.innerHTML = html;
-
-  const currentSpec = dish.specs[state.selectedSpecIndex] ?? dish.specs[0];
-  const priceInput = document.getElementById("modal-custom-price") as HTMLInputElement | null;
-  if (priceInput) {
-    priceInput.value = String(currentSpec ? currentSpec.price : 10);
-  }
+  batch.updatedAt = new Date().toISOString();
+  saveData();
+  renderAllViews();
+  showTakeoutToast(`已为 ${person.name} 加入「${params.dishName}」×${qty}`);
 }
 
 export function openSpecModal(dishId: string): void {
-  const dish = state.menu.find((d) => d.id === dishId);
+  const shop = getActiveShop();
+  const dish = shop.dishes.find((d) => d.id === dishId);
   if (!dish) return;
-
-  const currentPerson = state.people.find((p) => p.id === state.selectedPersonId);
-  const personName = currentPerson ? currentPerson.name : "未选订餐人";
+  const person = state.people.find((p) => p.id === state.selectedPersonId);
 
   state.currentModalDish = dish;
   state.selectedSpecIndex = 0;
 
-  const nameEl = document.getElementById("modal-dish-name");
+  const titleEl = document.getElementById("modal-dish-name");
   const targetEl = document.getElementById("modal-target-person");
-  const remarkInput = document.getElementById("modal-dish-remark") as HTMLInputElement | null;
+  const remarkEl = document.getElementById("modal-dish-remark") as HTMLInputElement | null;
+  const qtyEl = document.getElementById("modal-dish-qty") as HTMLInputElement | null;
 
-  if (nameEl) nameEl.textContent = dish.name;
-  if (targetEl) targetEl.textContent = `订餐人：${personName}`;
-  if (remarkInput) remarkInput.value = "";
+  if (titleEl) titleEl.textContent = dish.name;
+  if (targetEl) targetEl.textContent = `订餐人：${person?.name ?? "自己"}`;
+  if (remarkEl) remarkEl.value = "";
+  if (qtyEl) qtyEl.value = "1";
 
-  renderModalSpecs();
-  document.getElementById("spec-modal")?.classList.add("show");
+  renderSpecOptions();
+  openModal("spec-modal");
 }
 
-export function closeSpecModal(): void {
-  document.getElementById("spec-modal")?.classList.remove("show");
-  state.currentModalDish = null;
+export function renderSpecOptions(): void {
+  const dish = state.currentModalDish;
+  const container = document.getElementById("modal-specs-container");
+  const priceInput = document.getElementById("modal-custom-price") as HTMLInputElement | null;
+  if (!dish || !container) return;
+
+  container.innerHTML = dish.specs
+    .map(
+      (s, idx) => `
+      <button type="button" class="tk-spec-opt ${idx === state.selectedSpecIndex ? "active" : ""}" data-spec-index="${idx}">
+        <span>${escapeHtml(s.name)}</span>
+        <span style="font-family:var(--font-mono); font-size:12px;">¥${s.price}</span>
+      </button>
+    `,
+    )
+    .join("");
+
+  const activeSpec = dish.specs[state.selectedSpecIndex];
+  if (priceInput && activeSpec) {
+    priceInput.value = String(activeSpec.price);
+  }
 }
 
-export function onSelectSpecIndex(idx: number): void {
+export function selectSpecIndex(idx: number): void {
   state.selectedSpecIndex = idx;
-  renderModalSpecs();
+  renderSpecOptions();
 }
 
-export function confirmAddDishToOrder(): void {
+export function confirmAddDishFromSpecModal(): void {
   const dish = state.currentModalDish;
   if (!dish) return;
-
-  const currentPerson = state.people.find((p) => p.id === state.selectedPersonId);
-  if (!currentPerson) {
-    showTakeoutToast("请先选择订餐人");
-    return;
-  }
-
-  const spec = dish.specs[state.selectedSpecIndex] ?? { name: "标配", price: 10 };
+  const spec = dish.specs[state.selectedSpecIndex] ?? dish.specs[0];
   const priceInput = document.getElementById("modal-custom-price") as HTMLInputElement | null;
+  const qtyInput = document.getElementById("modal-dish-qty") as HTMLInputElement | null;
   const remarkInput = document.getElementById("modal-dish-remark") as HTMLInputElement | null;
-  const finalPrice = Number.parseFloat(priceInput?.value || "") || spec.price;
-  const remark = remarkInput?.value.trim() || "";
 
-  state.orders.push({
-    id: `ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    date: state.selectedDate,
-    weekday: getWeekdayString(state.selectedDate),
-    personId: currentPerson.id,
-    personName: currentPerson.name,
+  const unitPrice = Math.max(0, toNumericPrice(priceInput?.value ?? spec?.price ?? 0));
+  const quantity = Math.max(1, Math.round(toNumericPrice(qtyInput?.value ?? 1) || 1));
+
+  addDishLineToActiveBatch({
     dishId: dish.id,
     dishName: dish.name,
-    specName: spec.name,
-    price: finalPrice,
-    remark,
-    isSettled: false,
-    createTime: new Date().toISOString(),
+    specName: spec?.name ?? "",
+    unitPrice,
+    quantity,
+    remark: remarkInput?.value ?? "",
+  });
+  closeModal("spec-modal");
+}
+
+export function openEditItemModal(itemId: string): void {
+  const batch = getActiveBatch();
+  if (!batch) return;
+  const item = batch.items.find((it) => it.id === itemId);
+  if (!item) return;
+
+  state.editingBatchId = batch.id;
+  state.editingLineItemId = item.id;
+
+  const personSel = document.getElementById("edit-item-person") as HTMLSelectElement | null;
+  const dishInput = document.getElementById("edit-item-dish") as HTMLInputElement | null;
+  const specInput = document.getElementById("edit-item-spec") as HTMLInputElement | null;
+  const priceInput = document.getElementById("edit-item-price") as HTMLInputElement | null;
+  const qtyInput = document.getElementById("edit-item-qty") as HTMLInputElement | null;
+  const remarkInput = document.getElementById("edit-item-remark") as HTMLInputElement | null;
+
+  if (personSel) {
+    personSel.innerHTML = state.people
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p.id)}" ${p.name === item.personName ? "selected" : ""}>${escapeHtml(p.name)}${p.isSelf ? " (自己)" : ""}</option>`,
+      )
+      .join("");
+  }
+  if (dishInput) dishInput.value = item.dishName;
+  if (specInput) specInput.value = item.specName;
+  if (priceInput) priceInput.value = String(item.unitPrice);
+  if (qtyInput) qtyInput.value = String(item.quantity);
+  if (remarkInput) remarkInput.value = item.remark;
+
+  openModal("edit-item-modal");
+}
+
+export function saveEditedLineItem(): void {
+  if (!state.editingBatchId || !state.editingLineItemId) return;
+  const batch = state.batches.find((b) => b.id === state.editingBatchId);
+  const item = batch?.items.find((it) => it.id === state.editingLineItemId);
+  if (!batch || !item) return;
+
+  const personSel = document.getElementById("edit-item-person") as HTMLSelectElement | null;
+  const dishInput = document.getElementById("edit-item-dish") as HTMLInputElement | null;
+  const specInput = document.getElementById("edit-item-spec") as HTMLInputElement | null;
+  const priceInput = document.getElementById("edit-item-price") as HTMLInputElement | null;
+  const qtyInput = document.getElementById("edit-item-qty") as HTMLInputElement | null;
+  const remarkInput = document.getElementById("edit-item-remark") as HTMLInputElement | null;
+
+  const chosenPerson = state.people.find((p) => p.id === personSel?.value);
+  if (chosenPerson) {
+    item.personId = chosenPerson.id;
+    item.personName = chosenPerson.name;
+    if (chosenPerson.isSelf) item.isSettled = true;
+  }
+  const nextDish = dishInput?.value.trim();
+  if (nextDish) item.dishName = nextDish;
+  item.specName = specInput?.value.trim() ?? "";
+  item.unitPrice = Math.max(0, toNumericPrice(priceInput?.value ?? item.unitPrice));
+  item.quantity = Math.max(1, Math.round(toNumericPrice(qtyInput?.value ?? 1) || 1));
+  item.remark = remarkInput?.value.trim() ?? "";
+
+  batch.updatedAt = new Date().toISOString();
+  closeModal("edit-item-modal");
+  saveData();
+  renderAllViews();
+  showTakeoutToast("已更新该条点餐记录");
+}
+
+export function openNewBatchModal(): void {
+  const mealInput = document.getElementById("new-batch-meal") as HTMLInputElement | null;
+  const shopSelect = document.getElementById("new-batch-shop") as HTMLSelectElement | null;
+  if (mealInput) mealInput.value = inferMealLabel();
+  if (shopSelect) {
+    shopSelect.innerHTML = state.shops
+      .map(
+        (s) =>
+          `<option value="${escapeHtml(s.id)}" ${s.id === state.activeShopId ? "selected" : ""}>${escapeHtml(s.name)}</option>`,
+      )
+      .join("");
+  }
+  openModal("new-batch-modal");
+}
+
+export function confirmNewBatch(): void {
+  const mealInput = document.getElementById("new-batch-meal") as HTMLInputElement | null;
+  const shopSelect = document.getElementById("new-batch-shop") as HTMLSelectElement | null;
+  const meal = mealInput?.value.trim() || inferMealLabel();
+  const shopId = shopSelect?.value || state.activeShopId;
+
+  createNewBatch(state.selectedDate, meal, shopId);
+  closeModal("new-batch-modal");
+  saveData();
+  renderAllViews();
+  showTakeoutToast(`已新开「${meal}」拼单`);
+}
+
+export function openCopyHistoryModal(): void {
+  const listEl = document.getElementById("copy-history-list");
+  if (!listEl) return;
+
+  const candidates = [...state.batches]
+    .filter((b) => b.items.length > 0)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 15);
+
+  if (candidates.length === 0) {
+    listEl.innerHTML = '<div class="tk-empty">暂无可复制的历史拼单</div>';
+  } else {
+    listEl.innerHTML = candidates
+      .map((b) => {
+        const sp = computeBatchSplit(b, state.people);
+        const preview = b.items
+          .slice(0, 3)
+          .map((it) => `${it.personName}:${it.dishName}`)
+          .join("、");
+        return `
+          <div class="tk-manage-dish-row">
+            <div>
+              <div class="tk-record-dish">${escapeHtml(b.date)} · ${escapeHtml(b.mealLabel)} · ${escapeHtml(b.shopName)}</div>
+              <div class="tk-record-date">${sp.totalQty}份 · ${formatYuan(sp.actualTotal)} · ${escapeHtml(preview)}${b.items.length > 3 ? "…" : ""}</div>
+            </div>
+            <button type="button" class="tk-accent-btn" data-copy-from-batch="${escapeHtml(b.id)}">复制</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+  openModal("copy-history-modal");
+}
+
+export function copyFromHistoryBatch(sourceBatchId: string): void {
+  const src = state.batches.find((b) => b.id === sourceBatchId);
+  if (!src) return;
+
+  const newBatch = createNewBatch(state.selectedDate, src.mealLabel, src.shopId);
+  newBatch.shopName = src.shopName;
+  newBatch.packagingFee = src.packagingFee;
+  newBatch.deliveryFee = src.deliveryFee;
+  newBatch.discountAmount = src.discountAmount;
+  newBatch.items = src.items.map((it, idx) => {
+    const selfFlag = isSelfPerson(it.personId, it.personName, state.people);
+    return {
+      ...it,
+      id: `item-copy-${Date.now()}-${idx}`,
+      isSettled: selfFlag,
+      createdAt: new Date().toISOString(),
+    };
   });
 
+  closeModal("copy-history-modal");
   saveData();
-  closeSpecModal();
-  renderTodayOrders();
-  showTakeoutToast(`已为【${currentPerson.name}】添加：${dish.name}`);
-}
-
-export function openAddPersonModal(): void {
-  const input = document.getElementById("person-name-input") as HTMLInputElement | null;
-  if (input) input.value = "";
-  document.getElementById("person-modal")?.classList.add("show");
-}
-
-export function closePersonModal(): void {
-  document.getElementById("person-modal")?.classList.remove("show");
-}
-
-export function savePerson(): void {
-  const input = document.getElementById("person-name-input") as HTMLInputElement | null;
-  const name = input?.value.trim() || "";
-  if (!name) {
-    showTakeoutToast("请输入人员姓名");
-    return;
-  }
-  if (state.people.some((p) => p.name === name)) {
-    showTakeoutToast("该人员姓名已存在");
-    return;
-  }
-
-  const newPerson = { id: `p-${Date.now()}`, name };
-  state.people.push(newPerson);
-  state.selectedPersonId = newPerson.id;
-  saveData();
-  closePersonModal();
-  renderPersonPills();
-  renderSettingsPeople();
-  showTakeoutToast(`已添加人员：${name}`);
-}
-
-export function deletePerson(id: string): void {
-  const person = state.people.find((item) => item.id === id);
-  if (!person) return;
-
-  showConfirmModal(
-    "确认删除订餐人",
-    `确定删除订餐人【${person.name}】吗？删除后其历史已记账单将继续保留。`,
-    "确认删除",
-    () => {
-      state.people = state.people.filter((item) => item.id !== id);
-      if (state.selectedPersonId === id) {
-        state.selectedPersonId = state.people[0]?.id ?? "";
-      }
-      saveData();
-      renderPersonPills();
-      renderSettingsPeople();
-      showTakeoutToast(`已删除人员：${person.name}`);
-    },
-    true,
-  );
-}
-
-export function openAddDishModal(): void {
-  const nameInput = document.getElementById("new-dish-name") as HTMLInputElement | null;
-  const specsInput = document.getElementById("new-dish-specs") as HTMLInputElement | null;
-  if (nameInput) nameInput.value = "";
-  if (specsInput) specsInput.value = "";
-  document.getElementById("dish-modal")?.classList.add("show");
-}
-
-export function closeDishModal(): void {
-  document.getElementById("dish-modal")?.classList.remove("show");
-}
-
-export function saveCustomDish(): void {
-  const nameInput = document.getElementById("new-dish-name") as HTMLInputElement | null;
-  const catSelect = document.getElementById("new-dish-category") as HTMLSelectElement | null;
-  const specsInput = document.getElementById("new-dish-specs") as HTMLInputElement | null;
-
-  const name = nameInput?.value.trim() || "";
-  const category = catSelect?.value || "特色小吃";
-  const rawSpecs = specsInput?.value.trim() || "";
-
-  if (!name) {
-    showTakeoutToast("请输入菜品名称");
-    return;
-  }
-
-  let specs: DishSpec[] = [];
-  if (rawSpecs.includes(":") || rawSpecs.includes("：")) {
-    const parts = rawSpecs.split(/[,，]/);
-    for (const part of parts) {
-      const [sName, sPrice] = part.split(/[:：]/);
-      if (sName && sPrice) {
-        specs.push({ name: sName.trim(), price: Number.parseFloat(sPrice.trim()) || 0 });
-      }
-    }
-  } else {
-    const fixedP = Number.parseFloat(rawSpecs) || 10;
-    specs.push({ name: "标配", price: fixedP });
-  }
-
-  if (specs.length === 0) {
-    specs = [{ name: "标配", price: 10 }];
-  }
-
-  const newDish: DishItem = {
-    id: `custom-${Date.now()}`,
-    name,
-    category,
-    specs,
-  };
-
-  state.menu.unshift(newDish);
-  saveData();
-  closeDishModal();
-  renderMenu();
-  showTakeoutToast(`已成功添加新菜品：${name}`);
-}
-
-export function clearDateConfirm(): void {
-  const count = state.orders.filter((o) => o.date === state.selectedDate).length;
-  if (count === 0) {
-    showTakeoutToast("当前日期无记录");
-    return;
-  }
-  showConfirmModal(
-    "清空当日账单",
-    `确定要清空【${state.selectedDate}】的所有点餐记录（共 ${count} 份）吗？`,
-    "确认清空",
-    () => {
-      state.orders = state.orders.filter((o) => o.date !== state.selectedDate);
-      saveData();
-      renderTodayOrders();
-      renderPersonPills();
-      showTakeoutToast("已清空当日记录");
-      void syncToCloud(true);
-    },
-    true,
-  );
+  renderAllViews();
+  showTakeoutToast(`已复制 ${src.date}「${src.mealLabel}」到 ${state.selectedDate}`);
 }
 
 export function settleAllForPerson(personName: string): void {
-  showConfirmModal(
-    "结清账单",
-    `确定要将【${personName}】名下的所有未付外卖全部结清吗？`,
-    "确认全部结清",
+  const group = calculatePersonLedgers(state.batches, state.people, true).find(
+    (g) => g.name === personName && !g.isSelf,
+  );
+  if (!group || group.unpaidCount === 0) {
+    showTakeoutToast(`【${personName}】已无未结账单`);
+    return;
+  }
+
+  openConfirmModal(
+    "一键结清账单",
+    `确定将【${personName}】的全部 ${group.unpaidCount} 笔未结账单（共 ${formatYuan(group.unpaidTotal)}）标记为已结清？`,
     () => {
-      for (const o of state.orders) {
-        if (o.personName === personName) {
-          o.isSettled = true;
+      for (const batch of state.batches) {
+        for (const it of batch.items) {
+          if (it.personName === personName && !it.isSettled) {
+            it.isSettled = true;
+          }
         }
       }
       saveData();
-      renderTodayOrders();
-      renderHistory();
-      showTakeoutToast(`已结清 ${personName} 的全部账单！`);
-      void syncToCloud(true);
+      renderAllViews();
+      showTakeoutToast(`已结清【${personName}】全部欠款`);
     },
-    false,
   );
 }
 
-export function quickCopyBackup(): void {
-  const backup: TakeoutBackupData = {
-    version: "2.0",
-    exportDate: new Date().toISOString(),
-    menu: state.menu,
-    people: state.people,
-    orders: state.orders,
-  };
-  const jsonStr = JSON.stringify(backup);
-  const ta = document.getElementById("quick-backup-text") as HTMLTextAreaElement | null;
-  if (ta) ta.value = jsonStr;
-  document.getElementById("quick-backup-modal")?.classList.add("show");
+export function openSettleRangeModal(personName: string): void {
+  const group = calculatePersonLedgers(state.batches, state.people, true).find(
+    (g) => g.name === personName && !g.isSelf,
+  );
+  if (!group || group.unpaidCount === 0) {
+    showTakeoutToast(`【${personName}】已无未结账单`);
+    return;
+  }
 
-  void copyToClipboard(jsonStr).then((ok) => {
-    showTakeoutToast(ok ? "已复制备份代码到剪贴板！" : "已生成备份代码，可长按文本框复制");
+  state.settleRangePersonName = personName;
+  const dates = group.records.map((r) => r.date).sort();
+  const titleEl = document.getElementById("settle-range-title");
+  const startEl = document.getElementById("settle-range-start") as HTMLInputElement | null;
+  const endEl = document.getElementById("settle-range-end") as HTMLInputElement | null;
+
+  if (titleEl) titleEl.textContent = `按日期段结清 · ${personName}`;
+  if (startEl) startEl.value = dates[0] ?? getTodayDateString();
+  if (endEl) endEl.value = dates[dates.length - 1] ?? getTodayDateString();
+
+  updateSettleRangePreview();
+  openModal("settle-range-modal");
+}
+
+export function updateSettleRangePreview(): void {
+  const personName = state.settleRangePersonName;
+  const startEl = document.getElementById("settle-range-start") as HTMLInputElement | null;
+  const endEl = document.getElementById("settle-range-end") as HTMLInputElement | null;
+  const previewEl = document.getElementById("settle-range-preview");
+  if (!personName || !startEl || !endEl || !previewEl) return;
+
+  const start = startEl.value;
+  const end = endEl.value;
+  const group = calculatePersonLedgers(state.batches, state.people, true).find(
+    (g) => g.name === personName && !g.isSelf,
+  );
+  const matched = (group?.records ?? []).filter((r) => r.date >= start && r.date <= end);
+  const sum = matched.reduce((acc, r) => acc + r.payable, 0);
+  previewEl.textContent = `该日期段内共有 ${matched.length} 笔未结记录，合计 ${formatYuan(sum)}。`;
+}
+
+export function confirmSettleRange(): void {
+  const personName = state.settleRangePersonName;
+  const startEl = document.getElementById("settle-range-start") as HTMLInputElement | null;
+  const endEl = document.getElementById("settle-range-end") as HTMLInputElement | null;
+  if (!personName || !startEl || !endEl) return;
+
+  const start = startEl.value;
+  const end = endEl.value;
+  let count = 0;
+
+  for (const batch of state.batches) {
+    if (batch.date < start || batch.date > end) continue;
+    for (const it of batch.items) {
+      if (it.personName === personName && !it.isSettled) {
+        it.isSettled = true;
+        count += 1;
+      }
+    }
+  }
+
+  closeModal("settle-range-modal");
+  if (count === 0) {
+    showTakeoutToast("该日期段内没有未结记录");
+    return;
+  }
+  saveData();
+  renderAllViews();
+  showTakeoutToast(`已结清【${personName}】${start} ~ ${end} 共 ${count} 笔账单`);
+}
+
+// ---------- 店铺与菜品 CRUD ----------
+export function openShopModal(shopId?: string): void {
+  const shop = shopId ? state.shops.find((s) => s.id === shopId) : null;
+  state.editingShopId = shop?.id ?? null;
+
+  const titleEl = document.getElementById("shop-modal-title");
+  const nameInput = document.getElementById("shop-name-input") as HTMLInputElement | null;
+  const noteInput = document.getElementById("shop-note-input") as HTMLInputElement | null;
+
+  if (titleEl) titleEl.textContent = shop ? "编辑店铺" : "新建店铺";
+  if (nameInput) nameInput.value = shop?.name ?? "";
+  if (noteInput) noteInput.value = shop?.note ?? "";
+
+  openModal("shop-modal");
+}
+
+export function saveShopFromModal(): void {
+  const nameInput = document.getElementById("shop-name-input") as HTMLInputElement | null;
+  const noteInput = document.getElementById("shop-note-input") as HTMLInputElement | null;
+  const name = nameInput?.value.trim() ?? "";
+  if (!name) return;
+
+  if (state.editingShopId) {
+    const shop = state.shops.find((s) => s.id === state.editingShopId);
+    if (shop) {
+      shop.name = name;
+      shop.note = noteInput?.value.trim() ?? "";
+    }
+  } else {
+    const newShop: TakeoutShop = {
+      id: `shop-${Date.now()}`,
+      name,
+      note: noteInput?.value.trim() ?? "",
+      categories: ["主食", "小吃", "饮品"],
+      dishes: [],
+    };
+    state.shops.push(newShop);
+    state.manageShopId = newShop.id;
+    state.activeShopId = newShop.id;
+  }
+
+  closeModal("shop-modal");
+  saveData();
+  renderAllViews();
+  showTakeoutToast(state.editingShopId ? "店铺信息已更新" : `已新建店铺「${name}」`);
+}
+
+export function deleteManageShop(): void {
+  if (state.shops.length <= 1) {
+    showTakeoutToast("至少需要保留 1 家店铺");
+    return;
+  }
+  const shop = getManageShop();
+  openConfirmModal(
+    "删除店铺",
+    `确定删除店铺「${shop.name}」及其 ${shop.dishes.length} 道菜谱？历史已记账单不受影响。`,
+    () => {
+      state.shops = state.shops.filter((s) => s.id !== shop.id);
+      ensureSelectionsValid();
+      saveData();
+      renderAllViews();
+      showTakeoutToast(`已删除店铺「${shop.name}」`);
+    },
+  );
+}
+
+export function restoreShaxianMenu(): void {
+  const existing = state.shops.find((s) => s.id === DEFAULT_SHAXIAN_SHOP_ID);
+  const fullShaxian = createDefaultShaxianShop(existing?.dishes);
+  if (existing) {
+    // Merge missing default dishes by id
+    const fresh = createDefaultShaxianShop();
+    const existingIds = new Set(existing.dishes.map((d) => d.id));
+    for (const d of fresh.dishes) {
+      if (!existingIds.has(d.id)) existing.dishes.push(d);
+    }
+    const catSet = new Set([...existing.categories, ...fresh.categories]);
+    existing.categories = Array.from(catSet);
+  } else {
+    state.shops.unshift(fullShaxian);
+  }
+  state.manageShopId = DEFAULT_SHAXIAN_SHOP_ID;
+  saveData();
+  renderAllViews();
+  showTakeoutToast("已补齐沙县小吃默认菜谱");
+}
+
+export function openDishModal(dishId?: string): void {
+  const shop = getManageShop();
+  const dish = dishId ? shop.dishes.find((d) => d.id === dishId) : null;
+  state.editingDishId = dish?.id ?? null;
+
+  const titleEl = document.getElementById("dish-modal-title");
+  const nameInput = document.getElementById("dish-name-input") as HTMLInputElement | null;
+  const catInput = document.getElementById("dish-cat-input") as HTMLInputElement | null;
+  const specsInput = document.getElementById("dish-specs-input") as HTMLInputElement | null;
+  const pinnedCheck = document.getElementById("dish-pinned-check") as HTMLInputElement | null;
+  const datalist = document.getElementById("dish-cat-datalist");
+
+  if (datalist) {
+    datalist.innerHTML = shop.categories
+      .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+      .join("");
+  }
+
+  if (titleEl) titleEl.textContent = dish ? `编辑菜品 · ${shop.name}` : `新增菜品 · ${shop.name}`;
+  if (nameInput) nameInput.value = dish?.name ?? "";
+  if (catInput) catInput.value = dish?.category ?? shop.categories[0] ?? "特色小吃";
+  if (specsInput) {
+    specsInput.value = dish ? dish.specs.map((s) => `${s.name}:${s.price}`).join(", ") : "";
+  }
+  if (pinnedCheck) pinnedCheck.checked = Boolean(dish?.pinned);
+
+  openModal("dish-modal");
+}
+
+function parseSpecsInput(raw: string): DishSpec[] {
+  const parts = raw
+    .split(/[,，\n]/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const specs: DishSpec[] = [];
+  for (const part of parts) {
+    if (part.includes(":") || part.includes("：")) {
+      const [sName, sPrice] = part.split(/[:：]/);
+      const p = toNumericPrice(sPrice);
+      if (sName?.trim() && p >= 0) {
+        specs.push({ name: sName.trim(), price: p });
+      }
+    } else {
+      const p = toNumericPrice(part);
+      if (p >= 0 && part !== "") {
+        specs.push({ name: "标配", price: p });
+      }
+    }
+  }
+  return specs;
+}
+
+export function saveDishFromModal(): void {
+  const shop = getManageShop();
+  const nameInput = document.getElementById("dish-name-input") as HTMLInputElement | null;
+  const catInput = document.getElementById("dish-cat-input") as HTMLInputElement | null;
+  const specsInput = document.getElementById("dish-specs-input") as HTMLInputElement | null;
+  const pinnedCheck = document.getElementById("dish-pinned-check") as HTMLInputElement | null;
+
+  const name = nameInput?.value.trim() ?? "";
+  const category = catInput?.value.trim() || "其它菜品";
+  const specs = parseSpecsInput(specsInput?.value.trim() ?? "");
+
+  if (!name || specs.length === 0) {
+    showTakeoutToast("请填写菜品名称与有效价格");
+    return;
+  }
+
+  if (!shop.categories.includes(category)) {
+    shop.categories.push(category);
+  }
+
+  if (state.editingDishId) {
+    const target = shop.dishes.find((d) => d.id === state.editingDishId);
+    if (target) {
+      target.name = name;
+      target.category = category;
+      target.specs = specs;
+      target.pinned = Boolean(pinnedCheck?.checked);
+    }
+  } else {
+    const newDish: DishItem = {
+      id: `dish-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      name,
+      category,
+      specs,
+      pinned: Boolean(pinnedCheck?.checked),
+    };
+    shop.dishes.unshift(newDish);
+  }
+
+  closeModal("dish-modal");
+  saveData();
+  renderAllViews();
+  showTakeoutToast(state.editingDishId ? `已更新「${name}」` : `已添加「${name}」`);
+}
+
+export function togglePinDish(dishId: string): void {
+  const shop = getManageShop();
+  const dish = shop.dishes.find((d) => d.id === dishId);
+  if (!dish) return;
+  dish.pinned = !dish.pinned;
+  saveData();
+  renderAllViews();
+  showTakeoutToast(dish.pinned ? `已置顶「${dish.name}」` : `已取消置顶「${dish.name}」`);
+}
+
+export function deleteDishFromManage(dishId: string): void {
+  const shop = getManageShop();
+  const dish = shop.dishes.find((d) => d.id === dishId);
+  if (!dish) return;
+  openConfirmModal("删除菜品", `确定从「${shop.name}」中删除菜品「${dish.name}」？`, () => {
+    shop.dishes = shop.dishes.filter((d) => d.id !== dishId);
+    saveData();
+    renderAllViews();
+    showTakeoutToast(`已删除「${dish.name}」`);
   });
 }
 
-export function closeQuickBackupModal(): void {
-  document.getElementById("quick-backup-modal")?.classList.remove("show");
+// ---------- 人员 CRUD ----------
+export function openPersonModal(personId?: string): void {
+  const person = personId ? state.people.find((p) => p.id === personId) : null;
+  state.editingPersonId = person?.id ?? null;
+
+  const titleEl = document.getElementById("person-modal-title");
+  const nameInput = document.getElementById("person-name-input") as HTMLInputElement | null;
+  const selfCheck = document.getElementById("person-self-check") as HTMLInputElement | null;
+
+  if (titleEl) titleEl.textContent = person ? "编辑人员" : "添加订餐人员";
+  if (nameInput) nameInput.value = person?.name ?? "";
+  if (selfCheck) selfCheck.checked = Boolean(person?.isSelf);
+
+  openModal("person-modal");
+  window.setTimeout(() => nameInput?.focus(), 40);
 }
 
-export function copyAgainFromTextarea(): void {
-  const ta = document.getElementById("quick-backup-text") as HTMLTextAreaElement | null;
-  if (ta) {
-    void copyWithFeedback(ta.value, "已重新复制到剪贴板！");
+export function savePersonFromModal(): void {
+  const nameInput = document.getElementById("person-name-input") as HTMLInputElement | null;
+  const selfCheck = document.getElementById("person-self-check") as HTMLInputElement | null;
+  const name = nameInput?.value.trim() ?? "";
+  if (!name) return;
+
+  const isSelf = Boolean(selfCheck?.checked);
+  if (isSelf) {
+    for (const p of state.people) p.isSelf = false;
   }
-}
 
-export function openQuickPasteModal(): void {
-  const ta = document.getElementById("quick-paste-text") as HTMLTextAreaElement | null;
-  if (ta) ta.value = "";
-  document.getElementById("quick-paste-modal")?.classList.add("show");
-}
-
-export function closeQuickPasteModal(): void {
-  document.getElementById("quick-paste-modal")?.classList.remove("show");
-}
-
-export async function pasteFromClipboard(): Promise<void> {
-  const ta = document.getElementById("quick-paste-text") as HTMLTextAreaElement | null;
-  try {
-    if (navigator.clipboard?.readText && ta) {
-      const text = await navigator.clipboard.readText();
-      ta.value = text;
-      showTakeoutToast("已自动从剪贴板读取！");
-    } else {
-      showTakeoutToast("请直接在输入框中长按粘贴");
+  if (state.editingPersonId) {
+    const target = state.people.find((p) => p.id === state.editingPersonId);
+    if (target) {
+      const oldName = target.name;
+      target.name = name;
+      target.isSelf = isSelf || undefined;
+      if (oldName !== name || isSelf) {
+        for (const batch of state.batches) {
+          for (const it of batch.items) {
+            if (it.personId === target.id || it.personName === oldName) {
+              it.personName = name;
+              if (isSelf) it.isSettled = true;
+            }
+          }
+        }
+      }
     }
-  } catch {
-    showTakeoutToast("请手动在输入框中长按粘贴");
-  }
-}
-
-export function applyQuickPaste(mode: "merge" | "overwrite"): void {
-  const ta = document.getElementById("quick-paste-text") as HTMLTextAreaElement | null;
-  const raw = ta?.value.trim() || "";
-  if (!raw) {
-    showTakeoutToast("请先输入或粘贴备份代码");
-    return;
-  }
-
-  let data: Partial<TakeoutBackupData> | null = null;
-  let isFromCSV = false;
-
-  try {
-    data = JSON.parse(raw) as Partial<TakeoutBackupData>;
-  } catch {
-    const csvParsed = parseCSVText(raw);
-    if (csvParsed) {
-      data = csvParsed;
-      isFromCSV = true;
-    }
-  }
-
-  if (!data?.people || !data?.orders) {
-    showTakeoutToast("无法识别数据，请确认是 JSON 备份代码或 CSV 文本");
-    return;
-  }
-
-  if (mode === "overwrite") {
-    state.people = data.people;
-    state.orders = data.orders;
-    if (data.menu) state.menu = data.menu;
   } else {
-    const existPersonNames = new Set(state.people.map((p) => p.name));
-    for (const p of data.people) {
-      if (!existPersonNames.has(p.name)) {
-        state.people.push(p);
-        existPersonNames.add(p.name);
-      }
+    if (state.people.some((p) => p.name === name)) {
+      showTakeoutToast("该人员名称已存在");
+      return;
     }
-
-    const existOrderIds = new Set(state.orders.map((o) => o.id));
-    for (const o of data.orders) {
-      if (!existOrderIds.has(o.id)) {
-        state.orders.push(o);
-        existOrderIds.add(o.id);
-      }
-    }
+    const newPerson = {
+      id: `p-${Date.now()}`,
+      name,
+      isSelf: isSelf || undefined,
+    };
+    state.people.push(newPerson);
+    state.selectedPersonId = newPerson.id;
   }
 
+  closeModal("person-modal");
   saveData();
-  loadData();
   renderAllViews();
-  closeQuickPasteModal();
-  showTakeoutToast(
-    isFromCSV
-      ? `成功从粘贴的 CSV 导入 ${data.orders.length} 条记录！`
-      : mode === "overwrite"
-        ? "已全量覆盖还原！"
-        : "已成功合并导入数据！",
+  showTakeoutToast(state.editingPersonId ? "人员信息已更新" : `已添加「${name}」`);
+}
+
+export function deletePersonById(personId: string): void {
+  if (state.people.length <= 1) {
+    showTakeoutToast("至少需要保留 1 位订餐人员");
+    return;
+  }
+  const person = state.people.find((p) => p.id === personId);
+  if (!person) return;
+  openConfirmModal(
+    "删除人员",
+    `确定将「${person.name}」移出常点名单？（历史账单记录仍会保留）`,
+    () => {
+      state.people = state.people.filter((p) => p.id !== personId);
+      ensureSelectionsValid();
+      saveData();
+      renderAllViews();
+      showTakeoutToast(`已移出「${person.name}」`);
+    },
   );
-  void syncToCloud(true);
 }
 
+// ---------- 备份导入导出 ----------
 export function exportBackupJSON(): void {
-  const backup: TakeoutBackupData = {
-    version: "2.0",
-    exportDate: new Date().toISOString(),
-    menu: state.menu,
-    people: state.people,
-    orders: state.orders,
-  };
-
-  const dataStr = `data:text/json;charset=utf-8,${encodeURIComponent(JSON.stringify(backup, null, 2))}`;
-  const dlAnchor = document.createElement("a");
-  dlAnchor.setAttribute("href", dataStr);
-  dlAnchor.setAttribute("download", `沙县外卖完整备份_${state.selectedDate}.json`);
-  dlAnchor.click();
-  showTakeoutToast("已导出备份 JSON 文件");
-}
-
-export function importBackupJSON(event: Event): void {
-  const input = event.target as HTMLInputElement | null;
-  const file = input?.files?.[0];
-  if (!file) return;
-
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    try {
-      const text = typeof e.target?.result === "string" ? e.target.result : "";
-      const data = JSON.parse(text) as Partial<TakeoutBackupData>;
-      if (data.people && data.orders) {
-        state.people = data.people;
-        state.orders = data.orders;
-        if (data.menu) state.menu = data.menu;
-        saveData();
-        loadData();
-        renderAllViews();
-        showTakeoutToast("备份数据还原成功！");
-        void syncToCloud(true);
-      } else {
-        showTakeoutToast("无效的备份文件结构");
-      }
-    } catch {
-      showTakeoutToast("解析备份文件出错");
-    }
-  };
-  reader.readAsText(file);
+  const blob = new Blob([JSON.stringify(exportPayloadV2(), null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `外卖记账备份_${getTodayDateString()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showTakeoutToast("已导出 JSON 备份文件");
 }
 
 export function exportToCSV(): void {
-  if (state.orders.length === 0) {
-    showTakeoutToast("暂无点餐记录可导出");
+  const hasItems = state.batches.some((b) => b.items.length > 0);
+  if (!hasItems) {
+    showTakeoutToast("暂无账单记录可导出");
     return;
   }
-
-  const csvContent = buildCSVExportContent(state.orders);
+  const csvContent = buildCSVExportContent(state.batches, state.people);
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `沙县外卖记账流水_${state.selectedDate}.csv`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `外卖记账明细_${getTodayDateString()}.csv`;
+  a.click();
   URL.revokeObjectURL(url);
-  showTakeoutToast("已导出 Excel CSV 格式文件");
+  showTakeoutToast("已导出 CSV 表格");
 }
 
-export function importFromCSVFile(event: Event): void {
-  const input = event.target as HTMLInputElement | null;
-  const file = input?.files?.[0];
-  if (!file) return;
+export function quickCopyBackup(): void {
+  const jsonStr = JSON.stringify(exportPayloadV2());
+  const ta = document.getElementById("quick-backup-text") as HTMLTextAreaElement | null;
+  if (ta) ta.value = jsonStr;
+  openModal("quick-backup-modal");
+  void copyWithFeedback(jsonStr, "已复制备份代码到剪贴板");
+}
 
+export function applyImportedPayload(raw: unknown, mode: "merge" | "overwrite"): boolean {
+  const payload = normalizeToPayloadV2(raw);
+  if (!payload) {
+    showTakeoutToast("备份格式无效，无法解析");
+    return false;
+  }
+
+  if (mode === "overwrite") {
+    applyPayloadV2({ ...payload, revision: state.revision }, true);
+    saveData();
+    renderAllViews();
+    showTakeoutToast(`已覆盖恢复 ${payload.batches.length} 笔拼单`);
+    return true;
+  }
+
+  // Merge mode
+  const existingBatchIds = new Set(state.batches.map((b) => b.id));
+  let addedBatches = 0;
+  for (const b of payload.batches) {
+    if (!existingBatchIds.has(b.id)) {
+      state.batches.push(b);
+      existingBatchIds.add(b.id);
+      addedBatches += 1;
+    }
+  }
+  const existingPeopleNames = new Set(state.people.map((p) => p.name));
+  for (const p of payload.people) {
+    if (!existingPeopleNames.has(p.name)) {
+      state.people.push(p);
+      existingPeopleNames.add(p.name);
+    }
+  }
+  ensureSelectionsValid();
+  saveData();
+  renderAllViews();
+  showTakeoutToast(`合并完成，新增 ${addedBatches} 笔拼单`);
+  return true;
+}
+
+export function importBackupJSONFile(input: HTMLInputElement): void {
+  const file = input.files?.[0];
+  if (!file) return;
   const reader = new FileReader();
   reader.onload = (e) => {
     try {
-      const text = typeof e.target?.result === "string" ? e.target.result : "";
-      const data = parseCSVText(text);
-      if (!data || data.orders.length === 0) {
-        showTakeoutToast("未能识别出有效的 CSV 账单流水");
-        return;
-      }
-
-      showConfirmModal(
-        "导入 CSV 账单",
-        `从 CSV 文件中成功识别出 ${data.orders.length} 条账单记录、${data.people.length} 位订餐人。确定导入吗？`,
-        "确认导入并合并",
-        () => {
-          const existNames = new Set(state.people.map((p) => p.name));
-          for (const p of data.people) {
-            if (!existNames.has(p.name)) {
-              state.people.push(p);
-              existNames.add(p.name);
-            }
-          }
-
-          const nameToId = new Map<string, string>();
-          for (const p of state.people) {
-            nameToId.set(p.name, p.id);
-          }
-
-          for (const o of data.orders) {
-            const existingId = nameToId.get(o.personName);
-            if (existingId) o.personId = existingId;
-            state.orders.push(o);
-          }
-
-          saveData();
-          loadData();
-          renderAllViews();
-          showTakeoutToast(`成功从 CSV 导入 ${data.orders.length} 条账单记录！`);
-          void syncToCloud(true);
-        },
-        false,
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      showTakeoutToast(`读取 CSV 文件出错: ${msg}`);
+      const parsed = JSON.parse(String(e.target?.result ?? ""));
+      openConfirmModal("导入 JSON 备份", "是否用该备份文件全量覆盖当前账本？", () => {
+        applyImportedPayload(parsed, "overwrite");
+      });
+    } catch {
+      showTakeoutToast("JSON 文件解析失败");
     }
   };
-  reader.readAsText(file, "utf-8");
+  reader.readAsText(file);
+  input.value = "";
 }
 
-export function resetToInitialData(): void {
-  showConfirmModal(
-    "重置所有数据",
-    "确定要恢复为初始默认状态吗？注意：这会清空你录入的所有历史点单记录！",
-    "确认重置",
+export function importFromCSVFile(input: HTMLInputElement): void {
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const parsed = parseCSVText(String(e.target?.result ?? ""));
+    if (!parsed) {
+      showTakeoutToast("CSV 表格格式无法识别或无数据");
+      return;
+    }
+    openConfirmModal(
+      "导入 CSV 账单",
+      `识别到 ${parsed.batches.length} 笔拼单、${parsed.people.length} 位人员，确定合并导入？`,
+      () => {
+        for (const p of parsed.people) {
+          if (!state.people.some((cur) => cur.name === p.name)) {
+            state.people.push(p);
+          }
+        }
+        state.batches.push(...parsed.batches);
+        ensureSelectionsValid();
+        saveData();
+        renderAllViews();
+        showTakeoutToast(`成功导入 ${parsed.batches.length} 笔拼单`);
+      },
+    );
+  };
+  reader.readAsText(file, "UTF-8");
+  input.value = "";
+}
+
+export function resetAllData(): void {
+  openConfirmModal(
+    "重置全部数据",
+    "确定清空所有拼单流水、恢复默认沙县菜谱与初始名单？该操作会同步覆盖云端数据。",
     () => {
-      state.menu = [...DEFAULT_MENU];
-      state.people = [...DEFAULT_PEOPLE];
-      state.orders = [];
+      state.shops = createDefaultShops();
+      state.people = DEFAULT_PEOPLE.map((p) => ({ ...p }));
+      state.batches = [];
+      state.activeBatchId = "";
+      ensureSelectionsValid();
       saveData();
-      loadData();
       renderAllViews();
-      showTakeoutToast("已恢复为初始数据");
-      void syncToCloud(true);
+      renderManage();
+      showTakeoutToast("已重置为初始默认数据");
     },
-    true,
   );
+}
+
+export function deleteBatchById(batchId: string): void {
+  const batch = state.batches.find((b) => b.id === batchId);
+  if (!batch) return;
+  openConfirmModal(
+    "删除此拼单",
+    `确定删除 ${batch.date}「${batch.mealLabel} · ${batch.shopName}」（共 ${batch.items.length} 条记录）？`,
+    () => {
+      state.batches = state.batches.filter((b) => b.id !== batchId);
+      if (state.activeBatchId === batchId) state.activeBatchId = "";
+      saveData();
+      renderAllViews();
+      showTakeoutToast("已删除该笔拼单");
+    },
+  );
+}
+
+export function updateBatchDateWeekday(batchId: string): void {
+  const b = state.batches.find((item) => item.id === batchId);
+  if (b) b.weekday = getWeekdayString(b.date);
 }

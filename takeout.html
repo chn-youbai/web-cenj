@@ -2,435 +2,568 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#faf9f5">
   <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
-  <title>沙县外卖记账助手</title>
+  <title>外卖记账簿 · Cenj</title>
   <script>
-    (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";if(d)document.documentElement.classList.add("dark");var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
+    (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
   </script>
   <link rel="stylesheet" href="./src/styles/base.css">
   <link rel="stylesheet" href="./src/styles/shell.css">
   <link rel="stylesheet" href="./src/styles/takeout.css">
 </head>
 <body>
-
-<div class="app-shell">
-  <!-- Top Header -->
-  <header class="app-header">
-    <div class="app-title-box">
-      <div class="app-logo">沙</div>
-      <div>
-        <div class="app-title">沙县外卖记账</div>
-        <div class="app-sub">每天点餐 · 精确到日与星期 · 账单随心管</div>
-      </div>
-    </div>
-    <div class="header-actions">
-      <div class="sync-badge" id="cloud-sync-badge" title="点击立即同步云端">
-        <span>🔄</span> 检查同步
-      </div>
-      <button class="icon-btn" id="btnHeaderCopySummary" type="button">
-        <span>📋</span> 复制汇总
-      </button>
-    </div>
-  </header>
-
-  <!-- Main Scrollable Area -->
-  <main class="app-main">
-    
-    <!-- TAB 1: 今日点单 -->
-    <section id="tab-order" class="tab-content active">
-      
-      <!-- Date & Weekday Bar -->
-      <div class="date-bar">
-        <div class="date-info">
-          <div class="date-input-wrap">
-            <input type="date" id="order-date-picker">
-          </div>
-          <div class="weekday-badge" id="order-weekday-text">星期五</div>
-        </div>
-        <button class="quick-date-btn" id="btnTodayDate" type="button">回今天</button>
+  <div class="tk-page">
+    <!-- Top Header -->
+    <header class="tk-header">
+      <div class="tk-header-left">
+        <div class="tk-eyebrow">LEDGER · 外卖拼单与分账</div>
+        <h1 class="tk-title">外卖记账簿</h1>
       </div>
 
-      <!-- Person Selector -->
-      <div class="person-selector">
-        <div class="card-title">
-          <span>选择当前订餐人</span>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <button class="icon-btn" style="padding:4px 8px; font-size:11px;" id="btnOpenAddPersonTop" type="button">+ 加人</button>
-            <button class="icon-btn" style="padding:4px 8px; font-size:11px;" id="btnManagePeopleTab" type="button">管理人员</button>
-          </div>
-        </div>
-        <div class="person-list" id="person-pill-container">
-          <!-- Rendered via JS -->
-        </div>
-      </div>
+      <nav class="tk-main-tabs" role="tablist" aria-label="功能切换">
+        <button type="button" class="tk-main-tab active" role="tab" aria-selected="true" data-main-tab="order">点餐台</button>
+        <button type="button" class="tk-main-tab" role="tab" aria-selected="false" data-main-tab="history">账单与统计</button>
+        <button type="button" class="tk-main-tab" role="tab" aria-selected="false" data-main-tab="manage">店铺与名单</button>
+      </nav>
 
-      <!-- Dish Selection Section -->
-      <div class="card" style="padding: 12px;">
-        <div class="search-box">
-          <span class="search-icon">🔍</span>
-          <input type="text" id="dish-search-input" class="search-input" placeholder="搜索菜品：蒸饺、炒米粉、牛腩、炖汤...">
-        </div>
-
-        <!-- Category Horizontal Scroll -->
-        <div class="menu-filter-bar" id="category-filter-container">
-          <!-- Rendered via JS -->
-        </div>
-
-        <!-- Dish Grid -->
-        <div class="dish-grid" id="dish-grid-container">
-          <!-- Rendered via JS -->
-        </div>
-      </div>
-
-      <!-- Today's Current Order List for selected date -->
-      <div class="today-summary-bar">
-        <div class="today-summary-header">
-          <div class="today-total">
-            <span id="order-list-title-date">今日</span>账单：
-            <span class="amount" id="today-total-price">¥0.00</span>
-          </div>
-          <div style="font-size:12px; color:var(--text-muted);">
-            已点 <strong id="today-item-count" style="color:var(--text-main);">0</strong> 份
-          </div>
-        </div>
-
-        <div class="order-items-list" id="today-items-container">
-          <!-- Rendered via JS -->
-        </div>
-
-        <div class="action-btn-row">
-          <button class="btn btn-secondary" id="btnBottomCopySummary" type="button">
-            <span>📋</span> 复制群发文本
-          </button>
-          <button class="btn btn-primary" id="btnClearDate" type="button">
-            <span>🗑️</span> 清空当日
-          </button>
-        </div>
-      </div>
-
-    </section>
-
-    <!-- TAB 2: 历史与账单 -->
-    <section id="tab-history" class="tab-content">
-      
-      <!-- Unsettled Debt Overview Card -->
-      <div class="debt-stat-card">
-        <div class="debt-stat-header-row">
-          <div>
-            <div class="debt-stat-title">待收账款 / 累计未结</div>
-            <div class="debt-stat-val" id="stat-total-unpaid">¥0.00</div>
-          </div>
-          <button class="debt-copy-all-btn" id="btnCopyTotalUnpaid" title="复制所有人未结账单发微信催款" type="button">
-            <span>📋</span> 复制总待付账单
-          </button>
-        </div>
-        <div class="debt-stat-sub">
-          <span>历史总记账：<strong id="stat-total-all" style="color:white;">¥0.00</strong></span>
-          <span>未结记录：<strong id="stat-unpaid-count" style="color:#fca5a5;">0 笔</strong></span>
-        </div>
-      </div>
-
-      <!-- Sub Tabs: By Person vs By Date -->
-      <div class="history-tabs">
-        <button class="history-tab-btn active" id="btn-hist-person" type="button">按人员汇总欠款</button>
-        <button class="history-tab-btn" id="btn-hist-date" type="button">按日期流水(含星期)</button>
-      </div>
-
-      <!-- Filter Checkbox -->
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; font-size:12px; color:var(--text-muted);">
-        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-          <input type="checkbox" id="only-unpaid-check">
-          <span>仅显示未结清</span>
-        </label>
-        <button class="icon-btn" id="btnExportCsv" type="button">
-          <span>📥</span> 导出 Excel(CSV)
+      <div class="tk-header-right">
+        <button type="button" class="tk-sync-badge is-idle" id="cloud-sync-badge" title="点击立即双向同步云端">
+          云端同步中…
         </button>
       </div>
+    </header>
 
-      <!-- History List Container -->
-      <div id="history-list-container">
-        <!-- Rendered via JS -->
-      </div>
-
-    </section>
-
-    <!-- TAB 3: 设置与管理 -->
-    <section id="tab-settings" class="tab-content">
-      
-      <!-- Quick Backup & Sync Card -->
-      <div class="card">
-        <div class="card-title">
-          <span>⚡ 快捷备份与云端同步</span>
-        </div>
-        <div style="font-size:12px; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-          支持剪贴板一键复制代码发微信互传，也支持云端一键实时双向同步。
-        </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
-          <button class="btn btn-secondary" style="padding:10px; font-size:13px;" id="btnQuickCopyBackup" type="button">
-            📋 复制备份代码
-          </button>
-          <button class="btn btn-secondary" style="padding:10px; font-size:13px;" id="btnOpenQuickPaste" type="button">
-            📥 粘贴恢复代码
-          </button>
-        </div>
-        <button class="btn btn-primary" style="width:100%; padding:10px; font-size:13px;" id="btnSyncCloudManual" type="button">
-          ☁️ 一键双向同步云端
-        </button>
-      </div>
-
-      <!-- Personnel Management Card -->
-      <div class="card">
-        <div class="card-title">
-          <span>常用订餐人员管理</span>
-          <button class="icon-btn" id="btnOpenAddPersonSettings" type="button">+ 添加人员</button>
-        </div>
-        <div id="settings-people-list">
-          <!-- Rendered via JS -->
-        </div>
-      </div>
-
-      <!-- Custom Dish Card -->
-      <div class="card">
-        <div class="card-title">
-          <span>菜品库拓展</span>
-          <button class="icon-btn" id="btnOpenAddDish" type="button">+ 新增菜品</button>
-        </div>
-        <div style="font-size:12px; color:var(--text-muted); line-height:1.5;">
-          已根据沙县小吃实体菜单完整收录：特色小吃、滋补炖品、营养汤馄饨、汤面/米粉、套餐饭、卤味、现炒热卖共 45+ 款经典菜品。若店家推出新菜，可随时添加。
-        </div>
-      </div>
-
-      <!-- Traditional File Backup Card -->
-      <div class="card">
-        <div class="card-title">
-          <span>传统文件导入导出</span>
-        </div>
-        <div class="setting-item">
-          <div>
-            <div class="setting-label">导出 JSON 文件</div>
-            <div class="setting-desc">保存为本地独立 .json 备份文件</div>
+    <!-- TAB 1: 点餐台 -->
+    <section id="tab-order" class="tk-tab-panel active" aria-label="点餐台">
+      <div class="tk-order-layout">
+        <!-- 左栏：日期餐次、选人、店铺菜谱 -->
+        <div class="tk-order-left">
+          <!-- 日期与同日多餐次批次 -->
+          <div class="tk-card tk-batch-bar">
+            <div class="tk-date-row">
+              <div class="tk-date-group">
+                <input type="date" id="order-date-picker" class="tk-date-input" aria-label="选择点餐日期">
+                <span class="tk-weekday-pill" id="order-weekday-text">今天</span>
+                <button type="button" class="tk-ghost-btn" id="btnTodayDate">回今天</button>
+              </div>
+              <div class="tk-batch-actions">
+                <button type="button" class="tk-ghost-btn" id="btnOpenCopyHistory">复制历史单</button>
+                <button type="button" class="tk-accent-btn" id="btnNewBatch">+ 新开一单</button>
+              </div>
+            </div>
+            <div class="tk-batch-pills" id="batch-pills-container" aria-label="当日餐次切换"></div>
           </div>
-          <button class="icon-btn" id="btnExportBackupJson" type="button">导出文件</button>
-        </div>
-        <div class="setting-item">
-          <div>
-            <div class="setting-label">导入 JSON 文件</div>
-            <div class="setting-desc">从本地选择 .json 文件恢复</div>
-          </div>
-          <label class="icon-btn" style="cursor:pointer;">
-            选择文件
-            <input type="file" id="import-json-file" accept=".json" style="display:none;">
-          </label>
-        </div>
-        <div class="setting-item">
-          <div>
-            <div class="setting-label">导入 Excel (CSV) 表格</div>
-            <div class="setting-desc">支持直接导入恢复导出的 .csv 账单流水</div>
-          </div>
-          <label class="icon-btn" style="cursor:pointer; color:var(--primary); font-weight:700;">
-            导入 CSV
-            <input type="file" id="import-csv-file" accept=".csv,text/csv" style="display:none;">
-          </label>
-        </div>
-      </div>
 
-      <!-- Return Home Card -->
-      <div class="card">
-        <div class="setting-item" style="cursor:pointer;" id="cardReturnHome">
-          <div style="display:flex; align-items:center; gap:10px;">
-            <div style="font-size:20px;">🏠</div>
-            <div>
-              <div class="setting-label">返回主页</div>
-              <div class="setting-desc">退出外卖记账助手，返回个人主页导航</div>
+          <!-- 订餐人选择 -->
+          <div class="tk-card tk-person-card">
+            <div class="tk-section-head">
+              <span class="tk-section-label">当前订餐人</span>
+              <button type="button" class="tk-text-btn" id="btnOpenAddPersonTop">+ 加人</button>
+            </div>
+            <div class="tk-person-pills" id="person-pill-container"></div>
+          </div>
+
+          <!-- 店铺切换 + 搜索 + 自由记一笔 -->
+          <div class="tk-card tk-menu-card">
+            <div class="tk-shop-row">
+              <div class="tk-shop-pills" id="order-shop-pills" aria-label="切换店铺"></div>
+              <button type="button" class="tk-ghost-btn" id="btnToggleFreeEntry">+ 自由记一笔</button>
+            </div>
+
+            <!-- 折叠式自由记一笔表单 -->
+            <form id="quick-free-form" class="tk-free-form" hidden>
+              <input type="text" id="free-dish-name" class="tk-input" placeholder="菜名 / 饮品（如：麦当劳1+1、霸王茶姬）" required>
+              <input type="number" step="0.01" min="0" id="free-dish-price" class="tk-input tk-input-price" placeholder="金额 ¥" required>
+              <input type="text" id="free-dish-remark" class="tk-input" placeholder="备注（选填）">
+              <button type="submit" class="tk-accent-btn">记入本单</button>
+            </form>
+
+            <div class="tk-search-wrap">
+              <input type="search" id="dish-search-input" class="tk-search-input" placeholder="搜索当前店铺菜品：蒸饺、盖浇饭、炖汤、炒粉…">
+            </div>
+
+            <!-- 常点精选 -->
+            <div id="frequent-dishes-section" class="tk-frequent-wrap" hidden>
+              <div class="tk-mini-label">常点 / 置顶（单击秒加）</div>
+              <div class="tk-frequent-pills" id="frequent-dishes-container"></div>
+            </div>
+
+            <!-- 分类筛选 -->
+            <div class="tk-cat-pills" id="category-filter-container"></div>
+
+            <!-- 菜品网格 -->
+            <div class="tk-dish-grid" id="dish-grid-container"></div>
+          </div>
+        </div>
+
+        <!-- 右栏：当前批次实时账单、费用拆分、双文案复制 -->
+        <aside class="tk-order-right" id="order-bill-panel" aria-label="本单账单与分摊">
+          <div class="tk-card tk-bill-card">
+            <div class="tk-bill-head">
+              <div>
+                <div class="tk-bill-title" id="bill-batch-title">沙县小吃 · 午餐</div>
+                <div class="tk-bill-meta" id="bill-batch-meta">尚未点餐</div>
+              </div>
+              <button type="button" class="tk-text-btn danger" id="btnDeleteActiveBatch" title="删除或清空本单">清空本单</button>
+            </div>
+
+            <!-- 已点菜品列表 -->
+            <div class="tk-bill-items" id="batch-items-container"></div>
+
+            <!-- 费用与满减精细拆分器 -->
+            <div class="tk-split-panel" id="batch-split-panel">
+              <div class="tk-mini-label">费用与满减拆分（打包/配送按人数平摊 · 满减按原价占比）</div>
+              <div class="tk-fee-grid">
+                <label class="tk-fee-field">
+                  <span>打包费 ¥</span>
+                  <input type="number" step="0.1" min="0" id="fee-packaging" class="tk-fee-input" value="0">
+                </label>
+                <label class="tk-fee-field">
+                  <span>配送费 ¥</span>
+                  <input type="number" step="0.1" min="0" id="fee-delivery" class="tk-fee-input" value="0">
+                </label>
+                <label class="tk-fee-field">
+                  <span>满减优惠 ¥</span>
+                  <input type="number" step="0.1" min="0" id="fee-discount" class="tk-fee-input" value="0">
+                </label>
+                <label class="tk-fee-field is-accent">
+                  <span>整单实付 ¥</span>
+                  <input type="number" step="0.01" min="0" id="fee-actual-paid" class="tk-fee-input" placeholder="自动计算">
+                </label>
+              </div>
+              <div class="tk-split-summary" id="batch-person-split-list"></div>
+            </div>
+
+            <!-- 双复制按钮 -->
+            <div class="tk-bill-footer">
+              <div class="tk-bill-total-row">
+                <span class="tk-bill-total-label">整单实付</span>
+                <span class="tk-bill-total-val" id="bill-actual-total">¥0.00</span>
+              </div>
+              <div class="tk-copy-row">
+                <button type="button" class="tk-accent-btn" id="btnCopyMerchant">复制给店家下单</button>
+                <button type="button" class="tk-ghost-btn" id="btnCopyGroupSplit">复制群内分账单</button>
+              </div>
             </div>
           </div>
-          <button class="icon-btn" style="pointer-events:none;" type="button">← 返回主页</button>
-        </div>
+        </aside>
       </div>
 
-      <!-- Reset Card -->
-      <div class="card">
-        <div class="setting-item">
-          <div>
-            <div class="setting-label" style="color:var(--danger);">重置测试数据</div>
-            <div class="setting-desc">清空当前账单，恢复至初始默认菜单与名单</div>
-          </div>
-          <button class="icon-btn" style="color:var(--danger); border-color:#fca5a5;" id="btnResetInitial" type="button">重置</button>
+      <!-- 移动端底部悬浮账单条 -->
+      <div class="tk-mobile-bar" id="mobile-batch-bar">
+        <div class="tk-mobile-bar-info">
+          <strong id="mobile-bar-total">¥0.00</strong>
+          <span id="mobile-bar-meta">0 份</span>
         </div>
-      </div>
-
-      <div style="text-align:center; padding: 14px; font-size:11px; color:var(--text-sub);">
-        沙县小吃外卖记账助手 · 前后端模块化云端同步版
+        <div class="tk-mobile-bar-actions">
+          <button type="button" class="tk-ghost-btn" id="btnMobileJumpBill">分账明细</button>
+          <button type="button" class="tk-accent-btn" id="btnMobileCopyMerchant">下单文案</button>
+        </div>
       </div>
     </section>
 
-  </main>
+    <!-- TAB 2: 账单与统计 -->
+    <section id="tab-history" class="tk-tab-panel" hidden aria-label="账单与统计">
+      <!-- 顶部三联指标卡 -->
+      <div class="tk-kpi-grid">
+        <div class="tk-card tk-kpi-card is-debt">
+          <div class="tk-kpi-top">
+            <div>
+              <div class="tk-kpi-label">他人待收欠款（已自动排除自己）</div>
+              <div class="tk-kpi-value" id="stat-others-unpaid">¥0.00</div>
+            </div>
+            <button type="button" class="tk-accent-btn" id="btnCopyTotalUnpaid">复制总催收单</button>
+          </div>
+          <div class="tk-kpi-sub" id="stat-others-unpaid-sub">0 笔未结</div>
+        </div>
 
-  <!-- Bottom TabBar -->
-  <nav class="tab-bar">
-    <div class="tab-item active" id="tabBtnOrder">
-      <div class="tab-icon">🍜</div>
-      <div>今日点餐</div>
-    </div>
-    <div class="tab-item" id="tabBtnHistory">
-      <div class="tab-icon">📜</div>
-      <div>历史账单</div>
-    </div>
-    <div class="tab-item" id="tabBtnSettings">
-      <div class="tab-icon">⚙️</div>
-      <div>管理设置</div>
-    </div>
-  </nav>
+        <div class="tk-card tk-kpi-card">
+          <div class="tk-kpi-label" id="stat-my-month-label">本月我的消费</div>
+          <div class="tk-kpi-value" id="stat-my-month">¥0.00</div>
+          <div class="tk-kpi-sub" id="stat-my-month-sub">共 0 顿</div>
+        </div>
 
-</div>
-
-<!-- Modal: Choose Spec / Price / Remark Bottom Sheet -->
-<div class="modal-backdrop" id="spec-modal">
-  <div class="bottom-sheet">
-    <div class="sheet-header">
-      <div>
-        <div class="sheet-title" id="modal-dish-name">菜品名称</div>
-        <div style="font-size:12px; color:var(--text-muted);" id="modal-target-person">订餐人：自己</div>
+        <div class="tk-card tk-kpi-card">
+          <div class="tk-kpi-label" id="stat-all-month-label">本月全员总流水</div>
+          <div class="tk-kpi-value" id="stat-all-month">¥0.00</div>
+          <div class="tk-kpi-sub" id="stat-all-time-sub">历史累计 ¥0.00</div>
+        </div>
       </div>
-      <button class="sheet-close" id="btnCloseSpecModal" type="button">✕</button>
-    </div>
 
-    <!-- Specifications Radio Grid -->
-    <div class="spec-group-title">选择规格 / 主食 / 份量：</div>
-    <div class="spec-options-grid" id="modal-specs-container">
-      <!-- Rendered via JS -->
-    </div>
+      <!-- 子视图切换与工具条 -->
+      <div class="tk-history-toolbar">
+        <div class="tk-sub-tabs" role="tablist" aria-label="账单视图">
+          <button type="button" class="tk-sub-tab active" data-history-mode="person">按人催收</button>
+          <button type="button" class="tk-sub-tab" data-history-mode="batch">按单流水</button>
+          <button type="button" class="tk-sub-tab" data-history-mode="calendar">月度日历与统计</button>
+        </div>
+        <div class="tk-history-tools">
+          <label class="tk-check-label" id="only-unpaid-wrap">
+            <input type="checkbox" id="only-unpaid-check">
+            <span>仅看未结清</span>
+          </label>
+          <button type="button" class="tk-ghost-btn" id="btnExportCsv">导出 CSV</button>
+          <button type="button" class="tk-ghost-btn" id="btnExportBackupJsonTop">导出 JSON</button>
+        </div>
+      </div>
 
-    <!-- Custom Price Override -->
-    <div class="custom-price-row">
-      <label>实付金额 (元)：</label>
-      <input type="number" step="0.5" id="modal-custom-price" class="custom-price-input" placeholder="输入金额">
-      <span style="font-size:11px; color:var(--text-sub);">单选规格自动带出，可微调</span>
-    </div>
+      <div id="history-content-container"></div>
+    </section>
 
-    <!-- Remark -->
-    <div class="spec-group-title">口味备注 (选填)：</div>
-    <input type="text" id="modal-dish-remark" class="remark-input" placeholder="例如：加辣、少盐、不放香菜、打包等">
+    <!-- TAB 3: 店铺与名单管理 -->
+    <section id="tab-manage" class="tk-tab-panel" hidden aria-label="店铺与名单管理">
+      <div class="tk-manage-grid">
+        <!-- 店铺与菜谱管理 -->
+        <div class="tk-card tk-manage-shop-card">
+          <div class="tk-section-head">
+            <div>
+              <h2 class="tk-card-title">多店铺与菜谱管理</h2>
+              <p class="tk-card-desc">支持新增/编辑/删除店铺与菜品、修改多规格价格以及设置常点置顶</p>
+            </div>
+            <div class="tk-btn-group">
+              <button type="button" class="tk-ghost-btn" id="btnAddShop">+ 新建店铺</button>
+              <button type="button" class="tk-accent-btn" id="btnOpenAddDish">+ 新增菜品</button>
+            </div>
+          </div>
 
-    <button class="btn btn-primary" style="width:100%; padding:12px;" id="btnConfirmAddDish" type="button">
-      确认加入点单
-    </button>
+          <div class="tk-manage-shop-bar">
+            <select id="manage-shop-select" class="tk-select" aria-label="选择管理的店铺"></select>
+            <button type="button" class="tk-ghost-btn" id="btnEditShop">编辑店铺</button>
+            <button type="button" class="tk-ghost-btn danger" id="btnDeleteShop">删除店铺</button>
+            <button type="button" class="tk-text-btn" id="btnRestoreShaxian">补齐沙县默认菜谱</button>
+          </div>
+
+          <div class="tk-manage-filter-row">
+            <input type="search" id="manage-dish-search" class="tk-search-input" placeholder="筛选菜品名或分类…">
+          </div>
+
+          <div class="tk-manage-dish-list" id="manage-dish-list"></div>
+        </div>
+
+        <!-- 右侧：人员管理 + 云同步备份 -->
+        <div class="tk-manage-side">
+          <div class="tk-card">
+            <div class="tk-section-head">
+              <div>
+                <h2 class="tk-card-title">订餐人员名单</h2>
+                <p class="tk-card-desc">标记「自己」后将自动免催收，仅计入个人消费统计</p>
+              </div>
+              <button type="button" class="tk-accent-btn" id="btnOpenAddPersonManage">+ 添加人员</button>
+            </div>
+            <div class="tk-people-list" id="manage-people-list"></div>
+          </div>
+
+          <div class="tk-card">
+            <div class="tk-section-head">
+              <div>
+                <h2 class="tk-card-title">云端同步与数据备份</h2>
+                <p class="tk-card-desc">已升级至 Cloudflare D1 版本号强一致同步</p>
+              </div>
+            </div>
+            <div class="tk-backup-actions">
+              <button type="button" class="tk-accent-btn" id="btnSyncCloudManual">立即同步云端</button>
+              <button type="button" class="tk-ghost-btn" id="btnPullCloudForce">从云端强制拉取</button>
+              <button type="button" class="tk-ghost-btn" id="btnQuickCopyBackup">复制备份代码</button>
+              <button type="button" class="tk-ghost-btn" id="btnOpenQuickPaste">粘贴恢复代码</button>
+              <button type="button" class="tk-ghost-btn" id="btnExportBackupJson">导出 .json 文件</button>
+              <label class="tk-ghost-btn tk-file-label">
+                导入 .json 文件
+                <input type="file" id="import-json-file" accept=".json" hidden>
+              </label>
+              <label class="tk-ghost-btn tk-file-label">
+                导入 .csv 账单
+                <input type="file" id="import-csv-file" accept=".csv,text/csv" hidden>
+              </label>
+              <button type="button" class="tk-ghost-btn danger" id="btnResetInitial">重置全部数据</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
-</div>
 
-<!-- Modal: Add Person -->
-<div class="modal-backdrop" id="person-modal">
-  <div class="bottom-sheet">
-    <div class="sheet-header">
-      <div class="sheet-title" id="person-modal-title">添加订餐人员</div>
-      <button class="sheet-close" id="btnClosePersonModal" type="button">✕</button>
-    </div>
-    <div style="margin-bottom:12px;">
-      <label style="font-size:13px; font-weight:600; display:block; margin-bottom:6px;">人员姓名/称呼：</label>
-      <input type="text" id="person-name-input" class="input-field" placeholder="如：同事老王、李四、自己">
-    </div>
-    <button class="btn btn-primary" style="width:100%; padding:12px;" id="btnSavePerson" type="button">
-      保存人员
-    </button>
-  </div>
-</div>
+  <!-- Modal 1: 选择规格 / 价格 / 数量 / 备注 -->
+  <div class="tk-modal-backdrop" id="spec-modal" hidden>
+    <div class="tk-modal">
+      <div class="tk-modal-head">
+        <div>
+          <h3 class="tk-modal-title" id="modal-dish-name">菜品名称</h3>
+          <div class="tk-modal-sub" id="modal-target-person">订餐人：自己</div>
+        </div>
+        <button type="button" class="tk-icon-close" data-close-modal="spec-modal" aria-label="关闭">✕</button>
+      </div>
 
-<!-- Modal: Add Dish -->
-<div class="modal-backdrop" id="dish-modal">
-  <div class="bottom-sheet">
-    <div class="sheet-header">
-      <div class="sheet-title">新增自定义菜品</div>
-      <button class="sheet-close" id="btnCloseDishModal" type="button">✕</button>
-    </div>
-    <div style="margin-bottom:10px;">
-      <label style="font-size:12px; font-weight:600; display:block; margin-bottom:4px;">菜品名称：</label>
-      <input type="text" id="new-dish-name" class="input-field" placeholder="如：老鸭粉丝汤">
-    </div>
-    <div style="margin-bottom:10px;">
-      <label style="font-size:12px; font-weight:600; display:block; margin-bottom:4px;">所属分类：</label>
-      <select id="new-dish-category" class="input-field">
-        <option value="特色小吃">特色小吃</option>
-        <option value="滋补炖品">滋补炖品</option>
-        <option value="营养汤馄饨">营养汤馄饨</option>
-        <option value="营养汤面/粉">营养汤面/粉</option>
-        <option value="营养套餐饭">营养套餐饭</option>
-        <option value="盖浇饭">盖浇饭</option>
-        <option value="卤味系列">卤味系列</option>
-        <option value="现炒热卖">现炒热卖</option>
-        <option value="其它菜品">其它菜品</option>
-      </select>
-    </div>
-    <div style="margin-bottom:14px;">
-      <label style="font-size:12px; font-weight:600; display:block; margin-bottom:4px;">规格与价格 (格式: 规格名:价格，逗号隔开)：</label>
-      <input type="text" id="new-dish-specs" class="input-field" placeholder="如：小份:8, 大份:12 (若固定价直接填: 12)">
-    </div>
-    <button class="btn btn-primary" style="width:100%; padding:12px;" id="btnSaveCustomDish" type="button">
-      保存并加入菜单
-    </button>
-  </div>
-</div>
+      <div class="tk-field-label">选择规格 / 份量</div>
+      <div class="tk-spec-grid" id="modal-specs-container"></div>
 
-<!-- Modal: Custom In-App Confirmation -->
-<div class="modal-backdrop" id="confirm-modal">
-  <div class="bottom-sheet">
-    <div class="sheet-header">
-      <div class="sheet-title" id="confirm-modal-title">提示确认</div>
-      <button class="sheet-close" id="btnCloseConfirmModal" type="button">✕</button>
-    </div>
-    <p id="confirm-modal-desc" style="font-size:14px; color:var(--text-muted); line-height:1.6; margin-bottom:16px;">
-      确定执行该操作吗？
-    </p>
-    <div class="modal-action-row">
-      <button class="btn btn-secondary" id="btnCancelConfirmModal" type="button">取消</button>
-      <button class="btn btn-danger" id="confirm-modal-action-btn" type="button">确定</button>
-    </div>
-  </div>
-</div>
+      <div class="tk-field-row">
+        <label class="tk-field">
+          <span>单价 (元)</span>
+          <input type="number" step="0.5" min="0" id="modal-custom-price" class="tk-input">
+        </label>
+        <label class="tk-field">
+          <span>份数</span>
+          <input type="number" step="1" min="1" id="modal-dish-qty" class="tk-input" value="1">
+        </label>
+      </div>
 
-<!-- Modal: Quick Backup Clipboard Code -->
-<div class="modal-backdrop" id="quick-backup-modal">
-  <div class="bottom-sheet">
-    <div class="sheet-header">
-      <div class="sheet-title">📋 快捷备份代码</div>
-      <button class="sheet-close" id="btnCloseQuickBackupModal" type="button">✕</button>
-    </div>
-    <p style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">
-      数据已自动复制到剪贴板。若浏览器限制，可长按下方文本框全选复制：
-    </p>
-    <textarea id="quick-backup-text" class="backup-textarea" readonly></textarea>
-    <button class="btn btn-primary" style="width:100%; padding:12px;" id="btnCopyAgainBackup" type="button">
-      再次复制到剪贴板
-    </button>
-  </div>
-</div>
+      <label class="tk-field">
+        <span>口味备注（选填）</span>
+        <input type="text" id="modal-dish-remark" class="tk-input" placeholder="例如：加辣、少葱、免香菜、打包">
+      </label>
 
-<!-- Modal: Quick Paste Restore -->
-<div class="modal-backdrop" id="quick-paste-modal">
-  <div class="bottom-sheet">
-    <div class="sheet-header">
-      <div class="sheet-title">📥 快捷粘贴恢复</div>
-      <button class="sheet-close" id="btnCloseQuickPasteModal" type="button">✕</button>
-    </div>
-    <p style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">
-      在下方粘贴从另一台手机/微信复制的备份代码：
-    </p>
-    <textarea id="quick-paste-text" class="backup-textarea" placeholder="在此粘贴完整的 JSON 备份代码..."></textarea>
-    <div style="display:flex; justify-content:space-between; margin-bottom:12px;">
-      <button class="icon-btn" id="btnPasteClipboard" type="button">📋 从剪贴板自动填入</button>
-    </div>
-    <div class="modal-action-row">
-      <button class="btn btn-secondary" id="btnApplyPasteMerge" type="button">合并恢复 (保留现有)</button>
-      <button class="btn btn-primary" id="btnApplyPasteOverwrite" type="button">全量覆盖恢复</button>
+      <div class="tk-modal-actions">
+        <button type="button" class="tk-ghost-btn" data-close-modal="spec-modal">取消</button>
+        <button type="button" class="tk-accent-btn" id="btnConfirmAddDish">加入本单</button>
+      </div>
     </div>
   </div>
-</div>
 
-<!-- Toast Popup -->
-<div class="toast" id="toast-el">提示消息</div>
+  <!-- Modal 2: 编辑已点明细 -->
+  <div class="tk-modal-backdrop" id="edit-item-modal" hidden>
+    <div class="tk-modal">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title">编辑点餐记录</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="edit-item-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="edit-item-form" class="tk-form">
+        <label class="tk-field">
+          <span>订餐人</span>
+          <select id="edit-item-person" class="tk-select"></select>
+        </label>
+        <label class="tk-field">
+          <span>菜品名称</span>
+          <input type="text" id="edit-item-dish" class="tk-input" required>
+        </label>
+        <div class="tk-field-row">
+          <label class="tk-field">
+            <span>规格</span>
+            <input type="text" id="edit-item-spec" class="tk-input">
+          </label>
+          <label class="tk-field">
+            <span>单价 (元)</span>
+            <input type="number" step="0.01" min="0" id="edit-item-price" class="tk-input" required>
+          </label>
+          <label class="tk-field">
+            <span>份数</span>
+            <input type="number" step="1" min="1" id="edit-item-qty" class="tk-input" required>
+          </label>
+        </div>
+        <label class="tk-field">
+          <span>口味备注</span>
+          <input type="text" id="edit-item-remark" class="tk-input">
+        </label>
+        <div class="tk-modal-actions">
+          <button type="button" class="tk-ghost-btn" data-close-modal="edit-item-modal">取消</button>
+          <button type="submit" class="tk-accent-btn">保存修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-<!-- Scripts -->
-<script type="module" src="/src/pages/takeout/main.ts"></script>
+  <!-- Modal 3: 新开一单（同日多餐次） -->
+  <div class="tk-modal-backdrop" id="new-batch-modal" hidden>
+    <div class="tk-modal tk-modal-sm">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title">新开一笔拼单</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="new-batch-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="new-batch-form" class="tk-form">
+        <label class="tk-field">
+          <span>餐次名称</span>
+          <input type="text" id="new-batch-meal" class="tk-input" placeholder="如：午餐、下午茶、晚餐、夜宵" required>
+        </label>
+        <div class="tk-preset-chips" id="meal-preset-chips">
+          <button type="button" class="tk-chip-btn" data-meal-preset="早餐">早餐</button>
+          <button type="button" class="tk-chip-btn" data-meal-preset="午餐">午餐</button>
+          <button type="button" class="tk-chip-btn" data-meal-preset="下午茶">下午茶</button>
+          <button type="button" class="tk-chip-btn" data-meal-preset="晚餐">晚餐</button>
+          <button type="button" class="tk-chip-btn" data-meal-preset="夜宵">夜宵</button>
+        </div>
+        <label class="tk-field">
+          <span>选择店铺</span>
+          <select id="new-batch-shop" class="tk-select"></select>
+        </label>
+        <div class="tk-modal-actions">
+          <button type="button" class="tk-ghost-btn" data-close-modal="new-batch-modal">取消</button>
+          <button type="submit" class="tk-accent-btn">创建并开始点餐</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 4: 复制历史某单到当前日期 -->
+  <div class="tk-modal-backdrop" id="copy-history-modal" hidden>
+    <div class="tk-modal">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title">复制历史拼单到当前日期</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="copy-history-modal" aria-label="关闭">✕</button>
+      </div>
+      <p class="tk-modal-desc">选择一笔历史订单，将原封不动复制菜品与人员到当前日期（所有他人记录自动重置为未结清）。</p>
+      <div class="tk-copy-history-list" id="copy-history-list"></div>
+    </div>
+  </div>
+
+  <!-- Modal 5: 按日期范围结清 -->
+  <div class="tk-modal-backdrop" id="settle-range-modal" hidden>
+    <div class="tk-modal tk-modal-sm">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title" id="settle-range-title">按日期范围结清</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="settle-range-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="settle-range-form" class="tk-form">
+        <div class="tk-field-row">
+          <label class="tk-field">
+            <span>开始日期</span>
+            <input type="date" id="settle-range-start" class="tk-input" required>
+          </label>
+          <label class="tk-field">
+            <span>结束日期</span>
+            <input type="date" id="settle-range-end" class="tk-input" required>
+          </label>
+        </div>
+        <p class="tk-modal-desc" id="settle-range-preview"></p>
+        <div class="tk-modal-actions">
+          <button type="button" class="tk-ghost-btn" data-close-modal="settle-range-modal">取消</button>
+          <button type="submit" class="tk-accent-btn">确认结清该时段</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 6: 新增 / 编辑菜品 -->
+  <div class="tk-modal-backdrop" id="dish-modal" hidden>
+    <div class="tk-modal">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title" id="dish-modal-title">新增菜品</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="dish-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="dish-form" class="tk-form">
+        <label class="tk-field">
+          <span>菜品名称</span>
+          <input type="text" id="dish-name-input" class="tk-input" placeholder="如：老鸭粉丝汤" required>
+        </label>
+        <label class="tk-field">
+          <span>所属分类（可直接输入新分类）</span>
+          <input type="text" id="dish-cat-input" class="tk-input" list="dish-cat-datalist" placeholder="如：特色小吃、盖浇饭、奶茶" required>
+          <datalist id="dish-cat-datalist"></datalist>
+        </label>
+        <label class="tk-field">
+          <span>规格与价格（格式：规格:价格，逗号分隔；固定价直接填数字）</span>
+          <input type="text" id="dish-specs-input" class="tk-input" placeholder="如：小份:8, 大份:12 或直接填 15" required>
+        </label>
+        <label class="tk-check-label">
+          <input type="checkbox" id="dish-pinned-check">
+          <span>置顶到「常点精选」方便一键秒加</span>
+        </label>
+        <div class="tk-modal-actions">
+          <button type="button" class="tk-ghost-btn" data-close-modal="dish-modal">取消</button>
+          <button type="submit" class="tk-accent-btn">保存菜品</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 7: 新增 / 编辑店铺 -->
+  <div class="tk-modal-backdrop" id="shop-modal" hidden>
+    <div class="tk-modal tk-modal-sm">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title" id="shop-modal-title">新建店铺</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="shop-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="shop-form" class="tk-form">
+        <label class="tk-field">
+          <span>店铺名称</span>
+          <input type="text" id="shop-name-input" class="tk-input" placeholder="如：麦当劳、瑞幸咖啡、猪脚饭" required>
+        </label>
+        <label class="tk-field">
+          <span>店铺备注（选填，如订餐电话/起送费）</span>
+          <input type="text" id="shop-note-input" class="tk-input" placeholder="例如：满 20 免配送费">
+        </label>
+        <div class="tk-modal-actions">
+          <button type="button" class="tk-ghost-btn" data-close-modal="shop-modal">取消</button>
+          <button type="submit" class="tk-accent-btn">保存店铺</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 8: 新增 / 编辑人员 -->
+  <div class="tk-modal-backdrop" id="person-modal" hidden>
+    <div class="tk-modal tk-modal-sm">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title" id="person-modal-title">添加订餐人员</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="person-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="person-form" class="tk-form">
+        <label class="tk-field">
+          <span>人员姓名 / 称呼</span>
+          <input type="text" id="person-name-input" class="tk-input" placeholder="如：嘉豪、明辉" required>
+        </label>
+        <label class="tk-check-label">
+          <input type="checkbox" id="person-self-check">
+          <span>标记为「自己」（固定垫付人，自动免催收）</span>
+        </label>
+        <div class="tk-modal-actions">
+          <button type="button" class="tk-ghost-btn" data-close-modal="person-modal">取消</button>
+          <button type="submit" class="tk-accent-btn">保存人员</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 9: 确认弹窗 -->
+  <div class="tk-modal-backdrop" id="confirm-modal" hidden>
+    <div class="tk-modal tk-modal-sm">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title" id="confirm-modal-title">提示确认</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="confirm-modal" aria-label="关闭">✕</button>
+      </div>
+      <p class="tk-modal-desc" id="confirm-modal-desc">确定执行该操作吗？</p>
+      <div class="tk-modal-actions">
+        <button type="button" class="tk-ghost-btn" data-close-modal="confirm-modal">取消</button>
+        <button type="button" class="tk-accent-btn danger" id="confirm-modal-action-btn">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 10: 快捷备份代码 -->
+  <div class="tk-modal-backdrop" id="quick-backup-modal" hidden>
+    <div class="tk-modal">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title">快捷备份代码</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="quick-backup-modal" aria-label="关闭">✕</button>
+      </div>
+      <p class="tk-modal-desc">JSON 备份已复制到剪贴板，也可手动全选复制保存：</p>
+      <textarea id="quick-backup-text" class="tk-textarea" readonly></textarea>
+      <div class="tk-modal-actions">
+        <button type="button" class="tk-ghost-btn" data-close-modal="quick-backup-modal">关闭</button>
+        <button type="button" class="tk-accent-btn" id="btnCopyAgainBackup">再次复制</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 11: 粘贴恢复代码 -->
+  <div class="tk-modal-backdrop" id="quick-paste-modal" hidden>
+    <div class="tk-modal">
+      <div class="tk-modal-head">
+        <h3 class="tk-modal-title">粘贴恢复备份</h3>
+        <button type="button" class="tk-icon-close" data-close-modal="quick-paste-modal" aria-label="关闭">✕</button>
+      </div>
+      <p class="tk-modal-desc">支持粘贴新版 v2 或旧版 v1 的 JSON 备份代码：</p>
+      <textarea id="quick-paste-text" class="tk-textarea" placeholder="在此粘贴完整的 JSON 备份代码…"></textarea>
+      <div class="tk-modal-actions">
+        <button type="button" class="tk-ghost-btn" id="btnPasteClipboard">从剪贴板填入</button>
+        <button type="button" class="tk-ghost-btn" id="btnApplyPasteMerge">合并恢复</button>
+        <button type="button" class="tk-accent-btn" id="btnApplyPasteOverwrite">覆盖恢复</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tk-toast" id="toast-el" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/src/pages/takeout/main.ts"></script>
 </body>
 </html>
