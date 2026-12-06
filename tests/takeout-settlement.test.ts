@@ -247,6 +247,22 @@ describe("takeout v2 settlement, split, and migration", () => {
     // 自己 automatically settled on migration
     expect(v2?.batches[0]?.items[0]?.isSettled).toBe(true);
     expect(v2?.batches[0]?.items[1]?.isSettled).toBe(false);
+    expect(v2?.shops.some((s) => s.id === "shop-modao")).toBe(true);
+  });
+
+  it("auto-appends 馍到 shop when normalizing existing v2 ledger without it", () => {
+    const existingV2 = {
+      schemaVersion: 2,
+      revision: 2,
+      shops: [{ id: "shop-shaxian", name: "沙县小吃", categories: ["特色小吃"], dishes: [] }],
+      people: [{ id: "p-1", name: "自己", isSelf: true }],
+      batches: [],
+    };
+    const normalized = normalizeToPayloadV2(existingV2);
+    const modao = normalized?.shops.find((s) => s.id === "shop-modao");
+    expect(modao?.name).toBe("馍到 · 脆皮肉夹馍");
+    expect(modao?.dishes).toHaveLength(16);
+    expect(modao?.dishes.find((d) => d.name === "三秦套餐")?.specs).toHaveLength(2);
   });
 
   it("round-trips CSV export and import", () => {

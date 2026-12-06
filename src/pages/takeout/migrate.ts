@@ -1,7 +1,9 @@
 import {
+  DEFAULT_MODAO_SHOP_ID,
   DEFAULT_PEOPLE,
   DEFAULT_SHAXIAN_SHOP_ID,
   cloneDishes,
+  createDefaultModaoShop,
   createDefaultShaxianShop,
   createDefaultShops,
   getTodayDateString,
@@ -142,7 +144,11 @@ export function normalizeShops(rawShops: unknown): TakeoutShop[] {
     });
   }
 
-  return shops.length > 0 ? shops : createDefaultShops();
+  if (shops.length === 0) return createDefaultShops();
+  if (!shops.some((s) => s.id === DEFAULT_MODAO_SHOP_ID || s.name.includes("馍到"))) {
+    shops.push(createDefaultModaoShop());
+  }
+  return shops;
 }
 
 export function normalizeBatches(rawBatches: unknown, people: readonly PersonItem[]): OrderBatch[] {
@@ -294,7 +300,7 @@ export function normalizeToPayloadV2(raw: unknown): TakeoutLedgerPayloadV2 | nul
 
   const people = normalizePeople(legacy.people);
   const legacyMenu = Array.isArray(legacy.menu) ? normalizeDishes(legacy.menu) : undefined;
-  const shops = [createDefaultShaxianShop(legacyMenu ? cloneDishes(legacyMenu) : undefined)];
+  const shops = createDefaultShops(legacyMenu ? cloneDishes(legacyMenu) : undefined);
   const batches = migrateLegacyOrdersToBatches(
     Array.isArray(legacy.orders) ? legacy.orders : [],
     people,

@@ -1,6 +1,7 @@
 import type { DishItem, PersonItem, TakeoutShop } from "./types";
 
 export const DEFAULT_SHAXIAN_SHOP_ID = "shop-shaxian";
+export const DEFAULT_MODAO_SHOP_ID = "shop-modao";
 export const FREE_SHOP_ID = "shop-free";
 
 export const CATEGORIES = [
@@ -430,8 +431,143 @@ export function createDefaultShaxianShop(existingDishes?: DishItem[]): TakeoutSh
   };
 }
 
+export function createDefaultModaoShop(): TakeoutShop {
+  const dishes: DishItem[] = [
+    // 1. 招牌组合
+    {
+      id: "md-1",
+      name: "经典腊汁组合",
+      category: "招牌组合",
+      specs: [{ name: "腊汁肉夹馍 + 冰峰汽水", price: 12.9 }],
+      pinned: true,
+    },
+    {
+      id: "md-2",
+      name: "板烧鸡腿组合",
+      category: "招牌组合",
+      specs: [{ name: "板烧鸡腿肉夹馍 + 冰峰汽水", price: 12.9 }],
+      pinned: true,
+    },
+    {
+      id: "md-3",
+      name: "小龙虾卤肉夹馍组合",
+      category: "招牌组合",
+      specs: [{ name: "小龙虾卤肉夹馍 + 冰峰汽水", price: 19.9 }],
+    },
+
+    // 2. 招牌肉夹馍
+    {
+      id: "md-4",
+      name: "经典腊汁肉夹馍",
+      category: "招牌肉夹馍",
+      specs: [
+        { name: "标准", price: 9 },
+        { name: "加量", price: 12 },
+      ],
+      pinned: true,
+    },
+    {
+      id: "md-5",
+      name: "板烧鸡腿肉夹馍",
+      category: "招牌肉夹馍",
+      specs: [
+        { name: "标准", price: 9 },
+        { name: "加量", price: 15 },
+      ],
+      pinned: true,
+    },
+    {
+      id: "md-6",
+      name: "千岛酱烧肉夹馍",
+      category: "招牌肉夹馍",
+      specs: [{ name: "标准", price: 10 }],
+    },
+    {
+      id: "md-7",
+      name: "酱香牛腩肉夹馍",
+      category: "招牌肉夹馍",
+      specs: [
+        { name: "标准", price: 13 },
+        { name: "加量", price: 23 },
+      ],
+    },
+    {
+      id: "md-8",
+      name: "小龙虾卤肉夹馍",
+      category: "招牌肉夹馍",
+      specs: [{ name: "标准", price: 16 }],
+    },
+
+    // 3. 风味饮料
+    {
+      id: "md-9",
+      name: "冰峰汽水",
+      category: "风味饮料",
+      specs: [{ name: "330ml (冷)", price: 5 }],
+    },
+    {
+      id: "md-10",
+      name: "生椰马蹄冻",
+      category: "风味饮料",
+      specs: [
+        { name: "380ml (冷)", price: 6 },
+        { name: "550ml (冷)", price: 8 },
+      ],
+    },
+    {
+      id: "md-11",
+      name: "玉米汁",
+      category: "风味饮料",
+      specs: [{ name: "380ml (热)", price: 6 }],
+    },
+    {
+      id: "md-12",
+      name: "醇香豆浆",
+      category: "风味饮料",
+      specs: [{ name: "380ml (热)", price: 5 }],
+    },
+
+    // 4. 经典搭配
+    {
+      id: "md-13",
+      name: "油泼辣子粉皮",
+      category: "经典搭配",
+      specs: [{ name: "标准", price: 9 }],
+    },
+    {
+      id: "md-14",
+      name: "卤粉（原味）",
+      category: "经典搭配",
+      specs: [{ name: "标准", price: 12 }],
+    },
+    {
+      id: "md-15",
+      name: "香辣卤粉（微辣）",
+      category: "经典搭配",
+      specs: [{ name: "标准", price: 12 }],
+    },
+    {
+      id: "md-16",
+      name: "三秦套餐",
+      category: "经典搭配",
+      specs: [
+        { name: "腊汁馍+油泼辣子粉皮+汽水", price: 21.8 },
+        { name: "板烧馍+油泼辣子粉皮+汽水", price: 21.8 },
+      ],
+    },
+  ];
+
+  return {
+    id: DEFAULT_MODAO_SHOP_ID,
+    name: "馍到 · 脆皮肉夹馍",
+    note: "招牌肉夹馍 · 冰峰汽水 · 三秦套餐",
+    categories: ["招牌组合", "招牌肉夹馍", "风味饮料", "经典搭配"],
+    dishes,
+  };
+}
+
 export function createDefaultShops(existingShaxianDishes?: DishItem[]): TakeoutShop[] {
-  return [createDefaultShaxianShop(existingShaxianDishes)];
+  return [createDefaultShaxianShop(existingShaxianDishes), createDefaultModaoShop()];
 }
 
 export function inferMealLabel(now: Date = new Date()): string {
