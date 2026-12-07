@@ -1303,6 +1303,23 @@ body {
   min-height: 240px;
 }
 
+.vc-batch-results.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  background: var(--c-bg);
+  padding: calc(18px + var(--safe-top)) 24px calc(18px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vc-batch-results.is-fullscreen .vc-batch-table-wrap {
+  max-height: none;
+  flex: 1;
+  background: var(--c-surface);
+}
+
 .vc-batch-table {
   width: 100%;
   border-collapse: collapse;

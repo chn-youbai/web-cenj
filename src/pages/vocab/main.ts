@@ -144,8 +144,24 @@ async function copyEntryInfo(entry: VocabEntry): Promise<void> {
 
 let activeVocabMode: "lookup" | "batch" = "lookup";
 
+function toggleBatchTableFullscreen(force?: boolean): void {
+  const section = optById("batchCheckResultSection");
+  const btn = optById("toggleBatchFullscreenBtn");
+  if (!section) return;
+  const next = typeof force === "boolean" ? force : !section.classList.contains("is-fullscreen");
+  section.classList.toggle("is-fullscreen", next);
+  document.body.style.overflow = next ? "hidden" : "";
+  if (btn) {
+    btn.textContent = next ? "退出全屏" : "全屏表格";
+    btn.setAttribute("aria-pressed", next ? "true" : "false");
+  }
+}
+
 function setVocabMode(mode: "lookup" | "batch"): void {
   activeVocabMode = mode;
+  if (mode !== "batch") {
+    toggleBatchTableFullscreen(false);
+  }
   for (const btn of document.querySelectorAll<HTMLElement>("[data-vocab-mode]")) {
     const isAct = btn.dataset.vocabMode === mode;
     btn.classList.toggle("active", isAct);
@@ -991,6 +1007,9 @@ async function initApp(): Promise<void> {
     const words = extractWordsFromFreeText(raw);
     runBatchWordCheck(words, "文本批量判定");
   });
+  optById("toggleBatchFullscreenBtn")?.addEventListener("click", () => {
+    toggleBatchTableFullscreen();
+  });
 
   for (const id of ["browseUnitSelect", "browseFontSelect"]) {
     optById(id)?.addEventListener("change", () => {
@@ -1180,6 +1199,7 @@ async function initApp(): Promise<void> {
           tr.classList.remove("is-active");
         }
         parentRow?.classList.add("is-active");
+        toggleBatchTableFullscreen(false);
         const firstMatch = rItem.matches[0];
         if (rItem.isInTextbook && firstMatch) {
           openWordDetail(firstMatch, "reset", true);
@@ -1209,6 +1229,10 @@ async function initApp(): Promise<void> {
       const pane = optById("detailPane");
       if (pane?.classList.contains("is-mobile-open")) {
         closeMobileDetailSheet();
+        return;
+      }
+      if (optById("batchCheckResultSection")?.classList.contains("is-fullscreen")) {
+        toggleBatchTableFullscreen(false);
         return;
       }
       if (activeVocabMode === "lookup" && wordInput.value) {
