@@ -4,6 +4,7 @@ import { fetchFromCloud, registerSyncToast, saveData, syncToCloud } from "./clou
 import { getTodayDateString } from "./menu-data";
 import {
   addDishLineToActiveBatch,
+  adjustPersonDishDelta,
   applyImportedPayload,
   closeAllModals,
   closeModal,
@@ -53,9 +54,11 @@ import {
   renderManage,
   renderMenu,
   renderPersonPills,
+  renderPlatformMenu,
   renderShopPills,
   switchHistoryMode,
   switchMainTab,
+  syncOrderUiModeDOM,
 } from "./render";
 import {
   buildGroupSplitText,
@@ -67,8 +70,8 @@ import {
   inferDiscountFromActualPaid,
   toNumericPrice,
 } from "./settlement";
-import { getActiveBatch, getActiveShop, loadData, state } from "./store";
-import type { HistoryMode, MainTab } from "./types";
+import { getActiveBatch, getActiveShop, loadData, setOrderUiMode, state } from "./store";
+import type { HistoryMode, MainTab, OrderUiMode } from "./types";
 
 function shiftYearMonth(ym: string, deltaMonths: number): string {
   const [yStr, mStr] = ym.split("-");
@@ -120,7 +123,23 @@ function copyActiveGroupSplit(): void {
   void copyWithFeedback(text, "已复制群内分账明细");
 }
 
+let suppressScrollSpyUntil = 0;
+
 function bindEvents(): void {
+  // UI Mode Switcher ("纸感清单" vs "平台点餐")
+  document.getElementById("tkUiModeToggle")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-ui-mode]");
+    const mode = btn?.dataset.uiMode as OrderUiMode | undefined;
+    if (!mode || (mode !== "paper" && mode !== "platform")) return;
+    setOrderUiMode(mode);
+    if (state.mainTab !== "order") {
+      switchMainTab("order");
+    } else {
+      renderAllViews();
+    }
+    showTakeoutToast(mode === "platform" ? "已切换至「平台点餐」界面" : "已切换至「纸感清单」界面");
+  });
+
   // Main tab switcher
   for (const btn of document.querySelectorAll<HTMLElement>("[data-main-tab]")) {
     btn.addEventListener("click", () => {
@@ -148,6 +167,7 @@ function bindEvents(): void {
     state.activeBatchId = "";
     renderBatchBar();
     renderPersonPills();
+    renderPlatformMenu();
     renderActiveBill();
   });
 
@@ -156,6 +176,7 @@ function bindEvents(): void {
     state.activeBatchId = "";
     renderBatchBar();
     renderPersonPills();
+    renderPlatformMenu();
     renderActiveBill();
   });
 
@@ -177,6 +198,7 @@ function bindEvents(): void {
     renderFrequentDishes();
     renderCategoryFilter();
     renderMenu();
+    renderPlatformMenu();
     renderActiveBill();
   });
 
@@ -190,6 +212,7 @@ function bindEvents(): void {
     if (!id) return;
     state.selectedPersonId = id;
     renderPersonPills();
+    renderPlatformMenu();
   });
 
   // Shop pills
@@ -199,6 +222,7 @@ function bindEvents(): void {
     if (!shopId) return;
     state.activeShopId = shopId;
     state.activeCategory = "全部";
+    state.platformActiveCat = "";
     const activeBatch = getActiveBatch();
     if (activeBatch && activeBatch.items.length === 0) {
       const shop = getActiveShop();
@@ -210,6 +234,7 @@ function bindEvents(): void {
     renderFrequentDishes();
     renderCategoryFilter();
     renderMenu();
+    renderPlatformMenu();
     renderActiveBill();
   });
 
@@ -248,6 +273,7 @@ function bindEvents(): void {
   document.getElementById("dish-search-input")?.addEventListener("input", (e) => {
     state.searchQuery = (e.target as HTMLInputElement).value.trim();
     renderMenu();
+    renderPlatformMenu();
   });
 
   document.getElementById("frequent-dishes-container")?.addEventListener("click", (e) => {
@@ -281,6 +307,106 @@ function bindEvents(): void {
       handleDishClick(dishId, false);
     }
   });
+
+  // Platform mode: left category rail jump
+  document.getElementById("platform-cat-rail")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-plat-cat]");
+    const catKey = btn?.dataset.platCat;
+    if (!catKey) return;
+    state.platformActiveCat = catKey;
+    suppressScrollSpyUntil = Date.now() + 650;
+    for (const b of document.querySelectorAll<HTMLElement>("#platform-cat-rail [data-plat-cat]")) {
+      b.classList.toggle("active", b.dataset.platCat === catKey);
+    }
+    const streamEl = document.getElementById("platform-dish-stream");
+    const targetSection = Array.from(
+      document.querySelectorAll<HTMLElement>("#platform-dish-stream [data-cat-section]"),
+    ).find((el) => el.dataset.catSection === catKey);
+    if (targetSection && streamEl) {
+      if (streamEl.scrollHeight > streamEl.clientHeight + 20) {
+        streamEl.scrollTo({
+          top: Math.max(0, targetSection.offsetTop - streamEl.offsetTop - 8),
+          behavior: "smooth",
+        });
+      } else {
+        targetSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+  });
+
+  // Platform mode: in-place +/- stepper, 选规格/备注, or tap dish item
+  document.getElementById("platform-dish-stream")?.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+
+    const deltaBtn = target.closest<HTMLElement>("[data-plat-delta]");
+    if (deltaBtn?.dataset.platDishId) {
+      const delta = Number.parseInt(deltaBtn.dataset.platDelta || "0", 10);
+      if (delta !== 0) {
+        adjustPersonDishDelta(deltaBtn.dataset.platDishId, delta);
+      }
+      return;
+    }
+
+    const modalBtn = target.closest<HTMLElement>("[data-dish-modal-id]");
+    if (modalBtn?.dataset.dishModalId) {
+      handleDishClick(modalBtn.dataset.dishModalId, true);
+      return;
+    }
+
+    const itemCard = target.closest<HTMLElement>("[data-plat-item-id]");
+    const dishId = itemCard?.dataset.platItemId;
+    if (dishId) {
+      handleDishClick(dishId, false);
+    }
+  });
+
+  // Platform mode scroll-spy helper
+  let spyRaf = 0;
+  const runPlatformScrollSpy = () => {
+    spyRaf = 0;
+    if (
+      state.mainTab !== "order" ||
+      state.orderUiMode !== "platform" ||
+      Date.now() < suppressScrollSpyUntil
+    ) {
+      return;
+    }
+    const streamEl = document.getElementById("platform-dish-stream");
+    const sections = document.querySelectorAll<HTMLElement>(
+      "#platform-dish-stream [data-cat-section]",
+    );
+    if (!streamEl || sections.length === 0) return;
+
+    const streamRect = streamEl.getBoundingClientRect();
+    const useInternalScroll = streamEl.scrollHeight > streamEl.clientHeight + 20;
+    const threshold = useInternalScroll ? streamRect.top + 60 : 150;
+
+    let activeKey = sections[0]?.dataset.catSection ?? "";
+    for (const sec of sections) {
+      if (sec.getBoundingClientRect().top <= threshold) {
+        activeKey = sec.dataset.catSection ?? activeKey;
+      }
+    }
+    if (activeKey && activeKey !== state.platformActiveCat) {
+      state.platformActiveCat = activeKey;
+      for (const b of document.querySelectorAll<HTMLElement>(
+        "#platform-cat-rail [data-plat-cat]",
+      )) {
+        b.classList.toggle("active", b.dataset.platCat === activeKey);
+      }
+    }
+  };
+
+  const scheduleScrollSpy = () => {
+    if (!spyRaf) {
+      spyRaf = window.requestAnimationFrame(runPlatformScrollSpy);
+    }
+  };
+  document.getElementById("platform-dish-stream")?.addEventListener("scroll", scheduleScrollSpy, {
+    passive: true,
+  });
+  window.addEventListener("scroll", scheduleScrollSpy, { passive: true });
 
   // Right panel: bill items stepper, edit, delete
   document.getElementById("batch-items-container")?.addEventListener("click", (e) => {
@@ -390,7 +516,28 @@ function bindEvents(): void {
     .getElementById("btnMobileCopyMerchant")
     ?.addEventListener("click", copyActiveMerchantOrder);
   document.getElementById("btnMobileJumpBill")?.addEventListener("click", () => {
-    document.getElementById("order-bill-panel")?.scrollIntoView({ behavior: "smooth" });
+    if (state.orderUiMode === "platform") {
+      state.mobileCartOpen = !state.mobileCartOpen;
+      syncOrderUiModeDOM();
+    } else {
+      document.getElementById("order-bill-panel")?.scrollIntoView({ behavior: "smooth" });
+    }
+  });
+  document.getElementById("mobile-bar-trigger")?.addEventListener("click", () => {
+    if (state.orderUiMode === "platform") {
+      state.mobileCartOpen = !state.mobileCartOpen;
+      syncOrderUiModeDOM();
+    } else {
+      document.getElementById("order-bill-panel")?.scrollIntoView({ behavior: "smooth" });
+    }
+  });
+  document.getElementById("btnCloseMobileCart")?.addEventListener("click", () => {
+    state.mobileCartOpen = false;
+    syncOrderUiModeDOM();
+  });
+  document.getElementById("mobile-cart-backdrop")?.addEventListener("click", () => {
+    state.mobileCartOpen = false;
+    syncOrderUiModeDOM();
   });
 
   // TAB 2: History & Stats
@@ -710,7 +857,13 @@ function bindEvents(): void {
   }
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeAllModals();
+    if (e.key === "Escape") {
+      closeAllModals();
+      if (state.mobileCartOpen) {
+        state.mobileCartOpen = false;
+        syncOrderUiModeDOM();
+      }
+    }
   });
 
   document.addEventListener("visibilitychange", () => {

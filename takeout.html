@@ -29,6 +29,10 @@
       </nav>
 
       <div class="tk-header-right">
+        <div class="tk-ui-switch" id="tkUiModeToggle" role="group" aria-label="点餐台界面风格">
+          <button type="button" class="tk-ui-switch-btn active" data-ui-mode="paper" aria-pressed="true">纸感清单</button>
+          <button type="button" class="tk-ui-switch-btn" data-ui-mode="platform" aria-pressed="false">平台点餐</button>
+        </div>
         <button type="button" class="tk-sync-badge is-idle" id="cloud-sync-badge" title="点击立即双向同步云端">
           云端同步中…
         </button>
@@ -36,7 +40,7 @@
     </header>
 
     <!-- TAB 1: 点餐台 -->
-    <section id="tab-order" class="tk-tab-panel active" aria-label="点餐台">
+    <section id="tab-order" class="tk-tab-panel active" data-order-ui="paper" aria-label="点餐台">
       <div class="tk-order-layout">
         <!-- 左栏：日期餐次、选人、店铺菜谱 -->
         <div class="tk-order-left">
@@ -65,8 +69,26 @@
             <div class="tk-person-pills" id="person-pill-container"></div>
           </div>
 
-          <!-- 店铺切换 + 搜索 + 自由记一笔 -->
+          <!-- 店铺切换 + 搜索 + 自由记一笔 + 两套菜谱容器 -->
           <div class="tk-card tk-menu-card">
+            <!-- 平台点餐模式：店铺门头横幅 -->
+            <div class="tk-plat-banner" id="platform-shop-banner" hidden>
+              <div class="tk-plat-banner-emblem" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 9l2-4h14l2 4" />
+                  <path d="M4 9v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9" />
+                  <path d="M9 21v-6h6v6" />
+                </svg>
+              </div>
+              <div class="tk-plat-banner-info">
+                <div class="tk-plat-banner-top">
+                  <h2 class="tk-plat-banner-title" id="platform-shop-title">沙县小吃</h2>
+                  <span class="tk-plat-banner-count" id="platform-shop-count">68 道菜品</span>
+                </div>
+                <div class="tk-plat-banner-note" id="platform-shop-note">支持跨店切换、原价与满减精细分摊</div>
+              </div>
+            </div>
+
             <div class="tk-shop-row">
               <div class="tk-shop-pills" id="order-shop-pills" aria-label="切换店铺"></div>
               <button type="button" class="tk-ghost-btn" id="btnToggleFreeEntry">+ 自由记一笔</button>
@@ -84,21 +106,25 @@
               <input type="search" id="dish-search-input" class="tk-search-input" placeholder="搜索当前店铺菜品：蒸饺、盖浇饭、炖汤、炒粉…">
             </div>
 
-            <!-- 常点精选 -->
+            <!-- 常点精选（纸感清单模式展示，平台点餐在左侧导览与分组流内置展示） -->
             <div id="frequent-dishes-section" class="tk-frequent-wrap" hidden>
               <div class="tk-mini-label">常点 / 置顶（单击秒加）</div>
               <div class="tk-frequent-pills" id="frequent-dishes-container"></div>
             </div>
 
-            <!-- 分类筛选 -->
+            <!-- 第一套 UI：纸感清单（横排分类 + 双列无框菜单） -->
             <div class="tk-cat-pills" id="category-filter-container"></div>
-
-            <!-- 菜品网格 -->
             <div class="tk-dish-grid" id="dish-grid-container"></div>
+
+            <!-- 第二套 UI：平台点餐（左竖排分类导览 + 右分组滚动商品流） -->
+            <div class="tk-plat-body" id="platform-menu-body" hidden>
+              <nav class="tk-plat-rail" id="platform-cat-rail" aria-label="商品分类导航"></nav>
+              <div class="tk-plat-stream" id="platform-dish-stream"></div>
+            </div>
           </div>
         </div>
 
-        <!-- 右栏：当前批次实时账单、费用拆分、双文案复制 -->
+        <!-- 右栏：当前批次实时账单、费用拆分、双文案复制（移动端平台模式下作为上拉购物车抽屉） -->
         <aside class="tk-order-right" id="order-bill-panel" aria-label="本单账单与分摊">
           <div class="tk-card tk-bill-card">
             <div class="tk-bill-head">
@@ -106,7 +132,10 @@
                 <div class="tk-bill-title" id="bill-batch-title">沙县小吃 · 午餐</div>
                 <div class="tk-bill-meta" id="bill-batch-meta">尚未点餐</div>
               </div>
-              <button type="button" class="tk-text-btn danger" id="btnDeleteActiveBatch" title="删除或清空本单">清空本单</button>
+              <div class="tk-bill-head-actions">
+                <button type="button" class="tk-text-btn danger" id="btnDeleteActiveBatch" title="删除或清空本单">清空本单</button>
+                <button type="button" class="tk-cart-drawer-close" id="btnCloseMobileCart" aria-label="收起购物车">✕</button>
+              </div>
             </div>
 
             <!-- 已点菜品列表 -->
@@ -151,11 +180,25 @@
         </aside>
       </div>
 
-      <!-- 移动端底部悬浮账单条 -->
+      <!-- 移动端平台点餐购物车遮罩 -->
+      <div class="tk-cart-backdrop" id="mobile-cart-backdrop" hidden></div>
+
+      <!-- 移动端底部悬浮账单 / 购物车胶囊 -->
       <div class="tk-mobile-bar" id="mobile-batch-bar">
-        <div class="tk-mobile-bar-info">
-          <strong id="mobile-bar-total">¥0.00</strong>
-          <span id="mobile-bar-meta">0 份</span>
+        <div class="tk-mobile-bar-info" id="mobile-bar-trigger">
+          <div class="tk-mobile-cart-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 6h15l-1.5 9h-12z" />
+              <path d="M6 6L5 3H2" />
+              <circle cx="9" cy="20" r="1.3" />
+              <circle cx="18" cy="20" r="1.3" />
+            </svg>
+            <span class="tk-mobile-cart-badge" id="mobile-bar-badge" hidden>0</span>
+          </div>
+          <div class="tk-mobile-bar-nums">
+            <strong id="mobile-bar-total">¥0.00</strong>
+            <span id="mobile-bar-meta">0 份</span>
+          </div>
         </div>
         <div class="tk-mobile-bar-actions">
           <button type="button" class="tk-ghost-btn" id="btnMobileJumpBill">分账明细</button>

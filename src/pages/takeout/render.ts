@@ -14,8 +14,96 @@ import {
 import { getActiveBatch, getActiveShop, getBatchesForDate, getManageShop, state } from "./store";
 import type { DishItem, HistoryMode, MainTab } from "./types";
 
+export function syncOrderUiModeDOM(): void {
+  const mode = state.orderUiMode;
+  for (const btn of document.querySelectorAll<HTMLElement>("[data-ui-mode]")) {
+    const isAct = btn.dataset.uiMode === mode;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-pressed", isAct ? "true" : "false");
+  }
+
+  const tabOrder = document.getElementById("tab-order");
+  if (tabOrder) {
+    tabOrder.dataset.orderUi = mode;
+  }
+
+  const bannerEl = document.getElementById("platform-shop-banner");
+  const catFilterEl = document.getElementById("category-filter-container");
+  const gridEl = document.getElementById("dish-grid-container");
+  const platBodyEl = document.getElementById("platform-menu-body");
+  const freqEl = document.getElementById("frequent-dishes-section");
+
+  if (bannerEl) bannerEl.hidden = mode !== "platform";
+  if (platBodyEl) platBodyEl.hidden = mode !== "platform";
+  if (catFilterEl) catFilterEl.hidden = mode === "platform";
+  if (gridEl) gridEl.hidden = mode === "platform";
+  if (freqEl && mode === "platform") freqEl.hidden = true;
+
+  const billPanel = document.getElementById("order-bill-panel");
+  const cartBackdrop = document.getElementById("mobile-cart-backdrop");
+  const isDrawer = mode === "platform" && state.mobileCartOpen && state.mainTab === "order";
+  if (billPanel) billPanel.classList.toggle("is-drawer-open", isDrawer);
+  if (cartBackdrop) cartBackdrop.hidden = !isDrawer;
+}
+
+export function getDishVisualMeta(
+  category: string,
+  dishName: string,
+): { svg: string; tone: string } {
+  const text = `${category} ${dishName}`;
+  if (/饮|汽水|豆浆|玉米汁|冻|奶茶|茶|咖啡|可乐/.test(text)) {
+    return {
+      tone: "drink",
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8h10l-1.2 12a1 1 0 0 1-1 .9H9.2a1 1 0 0 1-1-.9L7 8z"/><path d="M5.5 8h13"/><path d="M13 8l2-4 2.5-.5"/></svg>',
+    };
+  }
+  if (/肉夹馍|夹馍|组合|套餐|汉堡/.test(text) && /馍|汉堡|组合/.test(text)) {
+    return {
+      tone: "bun",
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11a8 8 0 0 1 16 0H4z"/><path d="M4 14.5h16"/><path d="M5 17.5h14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z"/></svg>',
+    };
+  }
+  if (/炖|汤/.test(text) && !/面|粉|粿条|馄饨|饭/.test(text)) {
+    return {
+      tone: "soup",
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16v2a7 7 0 0 1-14 0v-2z"/><path d="M9 5c0 1.2 1 1.8 1 3M13 4c0 1.2 1 1.8 1 3M7 20h10"/></svg>',
+    };
+  }
+  if (/饺|馄饨|小笼包|包/.test(text)) {
+    return {
+      tone: "dumpling",
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15c0-4.5 3.6-8 8-8s8 3.5 8 8c0 2-1.5 3.5-8 3.5S4 17 4 15z"/><path d="M9 7.5c.8 1.4 2.2 2 3 2s2.2-.6 3-2"/></svg>',
+    };
+  }
+  if (/面|粉|粿条/.test(text)) {
+    return {
+      tone: "noodle",
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13h16a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7z"/><path d="M7 13V6M11 13V5M15 13V7M6 7l12-2"/></svg>',
+    };
+  }
+  if (/饭|盖浇/.test(text)) {
+    return {
+      tone: "rice",
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13h16a8 8 0 0 1-16 0z"/><path d="M6 13a6 6 0 0 1 12 0"/><path d="M8 20h8"/></svg>',
+    };
+  }
+  if (/卤|鸡腿|鸭腿|豆干|香肠|蛋/.test(text)) {
+    return {
+      tone: "deli",
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="13" cy="10" rx="6" ry="5" transform="rotate(-30 13 10)"/><path d="M8.5 14.5L5 18a1.5 1.5 0 0 0 2 2l3.5-3.5"/></svg>',
+    };
+  }
+  return {
+    tone: "default",
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="4"/></svg>',
+  };
+}
+
 export function switchMainTab(tab: MainTab): void {
   state.mainTab = tab;
+  if (tab !== "order") {
+    state.mobileCartOpen = false;
+  }
   for (const btn of document.querySelectorAll<HTMLElement>("[data-main-tab]")) {
     const active = btn.dataset.mainTab === tab;
     btn.classList.toggle("active", active);
@@ -32,6 +120,8 @@ export function switchMainTab(tab: MainTab): void {
     if (el) el.hidden = key !== tab;
   }
 
+  syncOrderUiModeDOM();
+
   if (tab === "history") renderHistory();
   if (tab === "manage") renderManage();
   if (tab === "order") {
@@ -41,6 +131,7 @@ export function switchMainTab(tab: MainTab): void {
     renderFrequentDishes();
     renderCategoryFilter();
     renderMenu();
+    renderPlatformMenu();
     renderActiveBill();
   }
 }
@@ -261,6 +352,207 @@ export function renderMenu(): void {
     .join("");
 }
 
+export function renderPlatformMenu(): void {
+  const bannerTitle = document.getElementById("platform-shop-title");
+  const bannerNote = document.getElementById("platform-shop-note");
+  const bannerCount = document.getElementById("platform-shop-count");
+  const railEl = document.getElementById("platform-cat-rail");
+  const streamEl = document.getElementById("platform-dish-stream");
+  if (!railEl || !streamEl) return;
+
+  const shop = getActiveShop();
+  if (bannerTitle) bannerTitle.textContent = shop.name;
+  if (bannerNote) {
+    bannerNote.textContent = shop.note?.trim() || "支持同日多餐次切换 · 打包/配送/满减精准分摊";
+  }
+  if (bannerCount) bannerCount.textContent = `${shop.dishes.length} 道菜品`;
+
+  if (state.orderUiMode !== "platform") return;
+
+  const activeBatch = getActiveBatch();
+  const currentPerson =
+    state.people.find((p) => p.id === state.selectedPersonId) ?? state.people[0];
+
+  const personQtyByDish = new Map<string, number>();
+  const batchQtyByDish = new Map<string, number>();
+  const dishCatById = new Map<string, string>();
+  const dishCatByName = new Map<string, string>();
+  for (const d of shop.dishes) {
+    dishCatById.set(d.id, d.category);
+    dishCatByName.set(d.name, d.category);
+  }
+  const catQtyMap = new Map<string, number>();
+
+  if (activeBatch) {
+    for (const it of activeBatch.items) {
+      const qty = Math.max(1, Math.round(it.quantity || 1));
+      const dKey = it.dishId || it.dishName;
+      batchQtyByDish.set(dKey, (batchQtyByDish.get(dKey) ?? 0) + qty);
+      if (currentPerson && it.personName === currentPerson.name) {
+        personQtyByDish.set(dKey, (personQtyByDish.get(dKey) ?? 0) + qty);
+      }
+      const cat =
+        (it.dishId ? dishCatById.get(it.dishId) : undefined) || dishCatByName.get(it.dishName);
+      if (cat) {
+        catQtyMap.set(cat, (catQtyMap.get(cat) ?? 0) + qty);
+      }
+    }
+  }
+
+  const query = state.searchQuery.trim().toLowerCase();
+  const matchesQuery = (d: DishItem): boolean => {
+    if (!query) return true;
+    return (
+      d.name.toLowerCase().includes(query) ||
+      d.category.toLowerCase().includes(query) ||
+      d.specs.some((s) => s.name.toLowerCase().includes(query))
+    );
+  };
+
+  interface PlatformSection {
+    key: string;
+    label: string;
+    dishes: DishItem[];
+    badgeQty: number;
+  }
+
+  const sections: PlatformSection[] = [];
+
+  if (!query) {
+    const pinned = shop.dishes.filter((d) => d.pinned);
+    const freqIds = getFrequentDishIds(state.batches, shop.id, 6);
+    const hotDishes: DishItem[] = [...pinned];
+    for (const id of freqIds) {
+      if (hotDishes.length >= 6) break;
+      if (hotDishes.some((d) => d.id === id)) continue;
+      const found = shop.dishes.find((d) => d.id === id);
+      if (found) hotDishes.push(found);
+    }
+    if (hotDishes.length > 0) {
+      sections.push({
+        key: "__hot__",
+        label: "常点精选",
+        dishes: hotDishes,
+        badgeQty: 0,
+      });
+    }
+  }
+
+  const orderedCats = [...shop.categories];
+  for (const d of shop.dishes) {
+    if (d.category && !orderedCats.includes(d.category)) orderedCats.push(d.category);
+  }
+
+  for (const cat of orderedCats) {
+    const list = shop.dishes.filter((d) => d.category === cat && matchesQuery(d));
+    if (list.length > 0) {
+      sections.push({
+        key: cat,
+        label: cat,
+        dishes: list,
+        badgeQty: catQtyMap.get(cat) ?? 0,
+      });
+    }
+  }
+
+  if (sections.length === 0) {
+    railEl.innerHTML = "";
+    streamEl.innerHTML =
+      '<div class="tk-empty">没有找到匹配的菜品，可以用上方「+ 自由记一笔」直接记入本单</div>';
+    return;
+  }
+
+  if (!state.platformActiveCat || !sections.some((s) => s.key === state.platformActiveCat)) {
+    state.platformActiveCat = sections[0]?.key ?? "";
+  }
+
+  railEl.innerHTML = sections
+    .map((sec) => {
+      const isAct = sec.key === state.platformActiveCat;
+      return `
+        <button type="button" class="tk-plat-rail-btn ${isAct ? "active" : ""}" data-plat-cat="${escapeHtml(sec.key)}">
+          <span>${escapeHtml(sec.label)}</span>
+          ${sec.badgeQty > 0 ? `<span class="tk-plat-rail-badge">${sec.badgeQty}</span>` : ""}
+        </button>
+      `;
+    })
+    .join("");
+
+  streamEl.innerHTML = sections
+    .map((sec) => {
+      const itemsHtml = sec.dishes
+        .map((dish) => {
+          const prices = dish.specs.map((s) => s.price);
+          const minP = Math.min(...prices);
+          const maxP = Math.max(...prices);
+          const priceHtml =
+            minP === maxP
+              ? `<span class="tk-plat-price">¥${minP}</span>`
+              : `<span class="tk-plat-price">¥${minP}</span><span class="tk-plat-price-unit">起</span>`;
+          const isSingleSpec = dish.specs.length === 1;
+          const subLine = isSingleSpec ? dish.category : dish.specs.map((s) => s.name).join(" / ");
+          const visual = getDishVisualMeta(dish.category, dish.name);
+          const pQty = personQtyByDish.get(dish.id) ?? 0;
+          const totalQty = batchQtyByDish.get(dish.id) ?? 0;
+          const othersNote = totalQty > pQty ? `本单全员共点 ${totalQty} 份` : "";
+
+          const ctrlHtml = isSingleSpec
+            ? pQty > 0
+              ? `
+                <div class="tk-plat-ctrl">
+                  <button type="button" class="tk-dish-opt-btn" data-dish-modal-id="${escapeHtml(dish.id)}" title="改价或加备注">备注</button>
+                  <div class="tk-plat-stepper">
+                    <button type="button" class="tk-plat-minus" data-plat-delta="-1" data-plat-dish-id="${escapeHtml(dish.id)}" aria-label="减少 1 份">−</button>
+                    <span class="tk-plat-qty">${pQty}</span>
+                    <button type="button" class="tk-plat-plus" data-plat-delta="1" data-plat-dish-id="${escapeHtml(dish.id)}" aria-label="增加 1 份">+</button>
+                  </div>
+                </div>
+              `
+              : `
+                <div class="tk-plat-ctrl">
+                  <button type="button" class="tk-dish-opt-btn" data-dish-modal-id="${escapeHtml(dish.id)}" title="改价或加备注">备注</button>
+                  <button type="button" class="tk-plat-plus" data-plat-delta="1" data-plat-dish-id="${escapeHtml(dish.id)}" aria-label="加入 1 份">+</button>
+                </div>
+              `
+            : `
+              <div class="tk-plat-ctrl">
+                <button type="button" class="tk-plat-spec-btn" data-dish-modal-id="${escapeHtml(dish.id)}">
+                  <span>选规格</span>
+                  ${pQty > 0 ? `<span class="tk-plat-spec-badge">${pQty}</span>` : ""}
+                </button>
+              </div>
+            `;
+
+          return `
+            <article class="tk-plat-item" data-plat-item-id="${escapeHtml(dish.id)}" data-single-spec="${isSingleSpec ? "1" : "0"}">
+              <div class="tk-plat-thumb is-${visual.tone}">
+                ${visual.svg}
+                ${dish.pinned ? '<span class="tk-plat-pin-tag">招牌</span>' : ""}
+              </div>
+              <div class="tk-plat-info">
+                <div class="tk-plat-name">${escapeHtml(dish.name)}</div>
+                <div class="tk-plat-desc">${escapeHtml(subLine)}</div>
+                ${othersNote ? `<div class="tk-plat-batch-hint">${escapeHtml(othersNote)}</div>` : ""}
+                <div class="tk-plat-bottom">
+                  <div class="tk-plat-price-wrap">${priceHtml}</div>
+                  ${ctrlHtml}
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      return `
+        <section class="tk-plat-section" data-cat-section="${escapeHtml(sec.key)}">
+          <h3 class="tk-plat-sec-title">${escapeHtml(sec.label)} <span class="tk-plat-sec-num">(${sec.dishes.length})</span></h3>
+          <div class="tk-plat-list">${itemsHtml}</div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
 export function renderActiveBill(): void {
   const titleEl = document.getElementById("bill-batch-title");
   const metaEl = document.getElementById("bill-batch-meta");
@@ -269,6 +561,7 @@ export function renderActiveBill(): void {
   const totalEl = document.getElementById("bill-actual-total");
   const mobileTotalEl = document.getElementById("mobile-bar-total");
   const mobileMetaEl = document.getElementById("mobile-bar-meta");
+  const mobileBadgeEl = document.getElementById("mobile-bar-badge");
 
   const pkgInput = document.getElementById("fee-packaging") as HTMLInputElement | null;
   const delInput = document.getElementById("fee-delivery") as HTMLInputElement | null;
@@ -289,6 +582,10 @@ export function renderActiveBill(): void {
     if (totalEl) totalEl.textContent = "¥0.00";
     if (mobileTotalEl) mobileTotalEl.textContent = "¥0.00";
     if (mobileMetaEl) mobileMetaEl.textContent = "0 份";
+    if (mobileBadgeEl) {
+      mobileBadgeEl.textContent = "0";
+      mobileBadgeEl.hidden = true;
+    }
     if (pkgInput && document.activeElement !== pkgInput) pkgInput.value = "0";
     if (delInput && document.activeElement !== delInput) delInput.value = "0";
     if (discInput && document.activeElement !== discInput) discInput.value = "0";
@@ -371,8 +668,13 @@ export function renderActiveBill(): void {
   const totalText = formatYuan(split.actualTotal);
   if (totalEl) totalEl.textContent = totalText;
   if (mobileTotalEl) mobileTotalEl.textContent = totalText;
-  if (mobileMetaEl)
+  if (mobileMetaEl) {
     mobileMetaEl.textContent = `${split.totalQty} 份 · ${split.participantCount} 人`;
+  }
+  if (mobileBadgeEl) {
+    mobileBadgeEl.textContent = String(split.totalQty);
+    mobileBadgeEl.hidden = split.totalQty <= 0;
+  }
 }
 
 export function renderHistory(): void {
@@ -733,12 +1035,14 @@ export function renderManage(): void {
 }
 
 export function renderAllViews(): void {
+  syncOrderUiModeDOM();
   renderBatchBar();
   renderPersonPills();
   renderShopPills();
   renderFrequentDishes();
   renderCategoryFilter();
   renderMenu();
+  renderPlatformMenu();
   renderActiveBill();
   if (state.mainTab === "history") renderHistory();
   if (state.mainTab === "manage") renderManage();

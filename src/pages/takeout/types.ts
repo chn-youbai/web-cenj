@@ -93,6 +93,7 @@ export interface LegacyTakeoutBackupData {
 
 export type MainTab = "order" | "history" | "manage";
 export type HistoryMode = "person" | "batch" | "calendar";
+export type OrderUiMode = "paper" | "platform";
 
 export interface TakeoutState {
   shops: TakeoutShop[];
@@ -104,6 +105,9 @@ export interface TakeoutState {
 
   mainTab: MainTab;
   historyMode: HistoryMode;
+  orderUiMode: OrderUiMode;
+  platformActiveCat: string;
+  mobileCartOpen: boolean;
   onlyUnpaid: boolean;
   selectedDate: string;
   activeBatchId: string;

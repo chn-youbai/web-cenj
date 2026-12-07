@@ -12,6 +12,7 @@ import { normalizeToPayloadV2 } from "./migrate";
 import type {
   DishItem,
   OrderBatch,
+  OrderUiMode,
   PersonItem,
   TakeoutLedgerPayloadV2,
   TakeoutShop,
@@ -20,6 +21,7 @@ import type {
 
 const STORAGE_KEY_V2 = "tk_ledger_v2";
 const STORAGE_KEY_DIRTY = "tk_ledger_dirty_v2";
+export const STORAGE_KEY_UI_MODE = "tk_order_ui_mode_v1";
 
 const todayStr = getTodayDateString();
 
@@ -33,6 +35,9 @@ export const state: TakeoutState = {
 
   mainTab: "order",
   historyMode: "person",
+  orderUiMode: "paper",
+  platformActiveCat: "",
+  mobileCartOpen: false,
   onlyUnpaid: false,
   selectedDate: todayStr,
   activeBatchId: "",
@@ -57,6 +62,16 @@ export const state: TakeoutState = {
   editingPersonId: null,
   settleRangePersonName: null,
 };
+
+export function loadOrderUiMode(): OrderUiMode {
+  return getStorageItem(STORAGE_KEY_UI_MODE) === "platform" ? "platform" : "paper";
+}
+
+export function setOrderUiMode(mode: OrderUiMode): void {
+  state.orderUiMode = mode;
+  state.mobileCartOpen = false;
+  setStorageItem(STORAGE_KEY_UI_MODE, mode);
+}
 
 export function exportPayloadV2(): TakeoutLedgerPayloadV2 {
   return {
@@ -190,6 +205,7 @@ export function applyPayloadV2(payload: TakeoutLedgerPayloadV2, markDirty = fals
 }
 
 export function loadData(): void {
+  state.orderUiMode = loadOrderUiMode();
   try {
     const rawV2 = getStorageItem(STORAGE_KEY_V2);
     if (rawV2) {

@@ -1,4 +1,6 @@
 import { normalizeToPayloadV2 } from "@/pages/takeout/migrate";
+import { adjustPersonDishDelta } from "@/pages/takeout/modals";
+import { getDishVisualMeta } from "@/pages/takeout/render";
 import {
   buildCSVExportContent,
   buildGroupSplitText,
@@ -15,6 +17,7 @@ import {
   parseCSVText,
   toNumericPrice,
 } from "@/pages/takeout/settlement";
+import { loadOrderUiMode, setOrderUiMode, state } from "@/pages/takeout/store";
 import type { OrderBatch, PersonItem } from "@/pages/takeout/types";
 import { describe, expect, it } from "vitest";
 
@@ -274,5 +277,33 @@ describe("takeout v2 settlement, split, and migration", () => {
     expect(parsed?.batches[0]?.items).toHaveLength(4);
     expect(parsed?.people.find((p) => p.name === "自己")?.isSelf).toBe(true);
     expect(parseCSVText("")).toBeNull();
+  });
+
+  it("persists order UI mode and adjusts person dish quantity in-place", () => {
+    window.localStorage.clear();
+    expect(loadOrderUiMode()).toBe("paper");
+
+    setOrderUiMode("platform");
+    expect(state.orderUiMode).toBe("platform");
+    expect(loadOrderUiMode()).toBe("platform");
+
+    setOrderUiMode("paper");
+    expect(loadOrderUiMode()).toBe("paper");
+
+    expect(getDishVisualMeta("风味饮料", "冰峰汽水").tone).toBe("drink");
+    expect(getDishVisualMeta("招牌肉夹馍", "经典腊汁肉夹馍").tone).toBe("bun");
+
+    state.batches = [];
+    state.activeBatchId = "";
+    state.selectedPersonId = state.people[0]?.id ?? "p-1";
+    adjustPersonDishDelta("tx-1", 1);
+    adjustPersonDishDelta("tx-1", 1);
+    expect(state.batches[0]?.items[0]?.quantity).toBe(2);
+
+    adjustPersonDishDelta("tx-1", -1);
+    expect(state.batches[0]?.items[0]?.quantity).toBe(1);
+
+    adjustPersonDishDelta("tx-1", -1);
+    expect(state.batches[0]?.items).toHaveLength(0);
   });
 });

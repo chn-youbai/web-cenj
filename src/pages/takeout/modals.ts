@@ -155,6 +155,56 @@ export function addDishLineToActiveBatch(params: {
   showTakeoutToast(`已为 ${person.name} 加入「${params.dishName}」×${qty}`);
 }
 
+/** 平台点餐模式下原地 + / - 增减当前选中人员的标准份数 */
+export function adjustPersonDishDelta(dishId: string, delta: number): void {
+  const shop = getActiveShop();
+  const dish = shop.dishes.find((d) => d.id === dishId);
+  if (!dish) return;
+  const spec = dish.specs[0];
+  if (!spec) return;
+
+  if (delta > 0) {
+    addDishLineToActiveBatch({
+      dishId: dish.id,
+      dishName: dish.name,
+      specName: spec.name === "标配" ? "" : spec.name,
+      unitPrice: spec.price,
+      quantity: delta,
+      remark: "",
+    });
+    return;
+  }
+
+  const batch = getActiveBatch();
+  const person = state.people.find((p) => p.id === state.selectedPersonId) ?? state.people[0];
+  if (!batch || !person) return;
+
+  let targetIdx = -1;
+  for (let i = batch.items.length - 1; i >= 0; i -= 1) {
+    const it = batch.items[i];
+    if (
+      it &&
+      it.personName === person.name &&
+      (it.dishId === dish.id || it.dishName === dish.name)
+    ) {
+      targetIdx = i;
+      break;
+    }
+  }
+  const target = targetIdx >= 0 ? batch.items[targetIdx] : undefined;
+  if (!target) return;
+
+  const nextQty = target.quantity + delta;
+  if (nextQty <= 0) {
+    batch.items.splice(targetIdx, 1);
+  } else {
+    target.quantity = nextQty;
+  }
+  batch.updatedAt = new Date().toISOString();
+  saveData();
+  renderAllViews();
+}
+
 export function openSpecModal(dishId: string): void {
   const shop = getActiveShop();
   const dish = shop.dishes.find((d) => d.id === dishId);
