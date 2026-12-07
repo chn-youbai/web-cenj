@@ -1232,11 +1232,75 @@ body {
   box-shadow: var(--sh-1);
 }
 
+.vc-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--r-md);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-separator);
+}
+
+.vc-mode-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--c-label-2);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+
+.vc-mode-tab:hover {
+  color: var(--c-label);
+}
+
+.vc-mode-tab.active {
+  background: var(--c-surface);
+  color: var(--c-label);
+  font-weight: 600;
+  box-shadow: var(--sh-1);
+}
+
+@media (min-width: 980px) {
+  .vc-workbench.is-batch-mode {
+    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.9fr);
+  }
+}
+
+.vc-batch-pane {
+  background: var(--c-surface);
+  border: 1px solid var(--c-separator);
+  border-radius: var(--r-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--sh-1);
+}
+
+.vc-batch-pane[hidden] {
+  display: none !important;
+}
+
+.vc-batch-pane-head h2 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--c-label);
+}
+
 .vc-batch-table-wrap {
   overflow: auto;
   border: 1px solid var(--c-separator);
   border-radius: var(--r-md);
-  max-height: 46vh;
+  max-height: calc(100vh - 340px);
+  min-height: 240px;
 }
 
 .vc-batch-table {
@@ -1268,6 +1332,10 @@ body {
 
 .vc-batch-row:hover {
   background: color-mix(in srgb, var(--c-bg-subtle) 60%, transparent);
+}
+
+.vc-batch-row.is-active {
+  background: var(--c-accent-soft);
 }
 
 .vc-batch-idx {

@@ -142,6 +142,30 @@ async function copyEntryInfo(entry: VocabEntry): Promise<void> {
   showToast(ok ? "已复制课本词条信息" : "复制失败");
 }
 
+let activeVocabMode: "lookup" | "batch" = "lookup";
+
+function setVocabMode(mode: "lookup" | "batch"): void {
+  activeVocabMode = mode;
+  for (const btn of document.querySelectorAll<HTMLElement>("[data-vocab-mode]")) {
+    const isAct = btn.dataset.vocabMode === mode;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+  }
+  const searchWrap = optById("lookupSearchWrap");
+  const lookupPane = optById("lookupLeftPane");
+  const batchPane = optById("batchLeftPane");
+  const workbench = optById("vocabWorkbench");
+
+  if (searchWrap) searchWrap.hidden = mode !== "lookup";
+  if (lookupPane) lookupPane.hidden = mode !== "lookup";
+  if (batchPane) batchPane.hidden = mode !== "batch";
+  if (workbench) workbench.classList.toggle("is-batch-mode", mode === "batch");
+
+  if (mode === "batch") {
+    optById<HTMLTextAreaElement>("batchTextInput")?.focus();
+  }
+}
+
 function openModal(id: string): void {
   const el = optById(id);
   if (el) el.hidden = false;
@@ -954,7 +978,12 @@ async function initApp(): Promise<void> {
 
   optById("mobileDetailCloseBtn")?.addEventListener("click", closeMobileDetailSheet);
 
-  optById("btnOpenBatchModal")?.addEventListener("click", () => openModal("batchModal"));
+  for (const btn of document.querySelectorAll<HTMLElement>("[data-vocab-mode]")) {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.vocabMode === "batch" ? "batch" : "lookup";
+      setVocabMode(mode);
+    });
+  }
   optById("btnOpenManagerModal")?.addEventListener("click", () => openModal("managerModal"));
 
   optById("btnRunBatchText")?.addEventListener("click", () => {
@@ -1146,7 +1175,11 @@ async function initApp(): Promise<void> {
         batchRow.getAttribute("data-batch-card-idx") ?? batchRow.getAttribute("data-batch-row-idx");
       const rItem = batchCheckResults[Number(idxStr)];
       if (rItem) {
-        closeModal("batchModal");
+        const parentRow = batchRow.closest("tr");
+        for (const tr of document.querySelectorAll<HTMLElement>("#batchTableBody tr.is-active")) {
+          tr.classList.remove("is-active");
+        }
+        parentRow?.classList.add("is-active");
         const firstMatch = rItem.matches[0];
         if (rItem.isInTextbook && firstMatch) {
           openWordDetail(firstMatch, "reset", true);
@@ -1166,14 +1199,9 @@ async function initApp(): Promise<void> {
 
   // Keyboard navigation (/, ArrowUp, ArrowDown, Enter, Escape)
   window.addEventListener("keydown", (e) => {
-    const batchOpen = !byId("batchModal").hidden;
     const managerOpen = !byId("managerModal").hidden;
 
     if (e.key === "Escape") {
-      if (batchOpen) {
-        closeModal("batchModal");
-        return;
-      }
       if (managerOpen) {
         closeModal("managerModal");
         return;
@@ -1183,7 +1211,7 @@ async function initApp(): Promise<void> {
         closeMobileDetailSheet();
         return;
       }
-      if (wordInput.value) {
+      if (activeVocabMode === "lookup" && wordInput.value) {
         wordInput.value = "";
         renderMainWorkspace("", false);
         wordInput.focus();
@@ -1191,7 +1219,7 @@ async function initApp(): Promise<void> {
       return;
     }
 
-    if (batchOpen || managerOpen) return;
+    if (managerOpen || activeVocabMode === "batch") return;
     if (document.getElementById("cmdPaletteBackdrop")?.classList.contains("open")) return;
 
     const activeTag = document.activeElement?.tagName || "";

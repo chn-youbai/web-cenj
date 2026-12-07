@@ -23,6 +23,11 @@
         <p class="vc-stats-line" id="headerStats">正在加载词库 (11,160+ 词)...</p>
       </div>
 
+      <nav class="vc-mode-tabs" id="vocabModeTabs" role="tablist" aria-label="功能模式">
+        <button type="button" class="vc-mode-tab active" role="tab" aria-selected="true" data-vocab-mode="lookup">查词典</button>
+        <button type="button" class="vc-mode-tab" role="tab" aria-selected="false" data-vocab-mode="batch">批量判词</button>
+      </nav>
+
       <div class="vc-header-actions">
         <button type="button" class="vc-btn vc-btn-ghost" id="btnAccentToggle" title="切换美音 / 英音发音">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -34,9 +39,6 @@
         <button type="button" class="vc-btn vc-btn-ghost" id="randomWordBtn" title="随机抽词查看详情">
           <span>随机一词</span>
         </button>
-        <button type="button" class="vc-btn vc-btn-ghost" id="btnOpenBatchModal">
-          <span>批量判词</span>
-        </button>
         <button type="button" class="vc-btn vc-btn-ghost" id="btnOpenManagerModal">
           <span>词库管理</span>
         </button>
@@ -44,7 +46,7 @@
     </header>
 
     <!-- 主搜索与词库范围栏 -->
-    <section class="vc-search-bar-wrap" aria-label="查词与范围筛选">
+    <section class="vc-search-bar-wrap" id="lookupSearchWrap" aria-label="查词与范围筛选">
       <form id="searchForm" class="vc-search-form" autocomplete="off">
         <div class="vc-search-box">
           <svg class="vc-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -86,56 +88,110 @@
       </div>
     </section>
 
-    <!-- 主双栏工作台：左侧精简列表 + 右侧实时详情 -->
-    <main class="vc-workbench">
-      <section class="vc-list-pane" aria-label="词条匹配列表">
-        <!-- 变形识别提示条 -->
-        <div class="vc-lemma-banner" id="lemmaBanner" hidden>
-          <div class="vc-lemma-text" id="lemmaBannerText"></div>
-          <button type="button" class="vc-btn-mini" id="btnOpenDirectFromBanner">拓展词卡 ›</button>
-        </div>
-
-        <!-- 空闲态：最近查询 + 快速试一试 -->
-        <div class="vc-idle-panel" id="idleHelperPanel">
-          <div class="vc-idle-block" id="historySection" hidden>
-            <div class="vc-idle-head">
-              <span>最近查询</span>
-              <button type="button" class="vc-text-btn" id="clearHistoryBtn">清空</button>
-            </div>
-            <div class="vc-chip-wrap" id="historyChips"></div>
+    <!-- 主双栏工作台：左侧精简列表 / 批量判词 + 右侧实时详情 -->
+    <main class="vc-workbench" id="vocabWorkbench">
+      <section class="vc-list-pane" aria-label="词条列表与批量判词">
+        <div id="lookupLeftPane">
+          <!-- 变形识别提示条 -->
+          <div class="vc-lemma-banner" id="lemmaBanner" hidden>
+            <div class="vc-lemma-text" id="lemmaBannerText"></div>
+            <button type="button" class="vc-btn-mini" id="btnOpenDirectFromBanner">拓展词卡 ›</button>
           </div>
 
-          <div class="vc-idle-block">
-            <div class="vc-idle-head">
-              <span>快速体验</span>
-              <span class="vc-idle-tip">支持英文原词、变形还原、片段及中文反查</span>
+          <!-- 空闲态：最近查询 + 快速试一试 -->
+          <div class="vc-idle-panel" id="idleHelperPanel">
+            <div class="vc-idle-block" id="historySection" hidden>
+              <div class="vc-idle-head">
+                <span>最近查询</span>
+                <button type="button" class="vc-text-btn" id="clearHistoryBtn">清空</button>
+              </div>
+              <div class="vc-chip-wrap" id="historyChips"></div>
             </div>
-            <div class="vc-chip-wrap">
-              <button type="button" data-quick-word="applied" class="quick-word-chip vc-quick-chip">applied <span>变形 → apply</span></button>
-              <button type="button" data-quick-word="adapt" class="quick-word-chip vc-quick-chip">adapt <span>多册聚合</span></button>
-              <button type="button" data-quick-word="sign" class="quick-word-chip vc-quick-chip">sign <span>短语匹配</span></button>
-              <button type="button" data-quick-word="recognise" class="quick-word-chip vc-quick-chip">recognise <span>英美拼写</span></button>
-              <button type="button" data-quick-word="放弃" class="quick-word-chip vc-quick-chip">放弃 <span>中文反查</span></button>
-              <button type="button" data-quick-word="serendipity" class="quick-word-chip vc-quick-chip is-miss">serendipity <span>未收录测试</span></button>
+
+            <div class="vc-idle-block">
+              <div class="vc-idle-head">
+                <span>快速体验</span>
+                <span class="vc-idle-tip">支持英文原词、变形还原、片段及中文反查</span>
+              </div>
+              <div class="vc-chip-wrap">
+                <button type="button" data-quick-word="applied" class="quick-word-chip vc-quick-chip">applied <span>变形 → apply</span></button>
+                <button type="button" data-quick-word="adapt" class="quick-word-chip vc-quick-chip">adapt <span>多册聚合</span></button>
+                <button type="button" data-quick-word="sign" class="quick-word-chip vc-quick-chip">sign <span>短语匹配</span></button>
+                <button type="button" data-quick-word="recognise" class="quick-word-chip vc-quick-chip">recognise <span>英美拼写</span></button>
+                <button type="button" data-quick-word="放弃" class="quick-word-chip vc-quick-chip">放弃 <span>中文反查</span></button>
+                <button type="button" data-quick-word="serendipity" class="quick-word-chip vc-quick-chip is-miss">serendipity <span>未收录测试</span></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 列表统计条 -->
+          <div class="vc-list-meta" id="listMetaBar" hidden>
+            <span id="listMetaText"></span>
+          </div>
+
+          <!-- 紧凑词条单行列表 -->
+          <div class="vc-word-list" id="wordListContainer" role="listbox" aria-label="匹配词条"></div>
+
+          <!-- 加载更多 -->
+          <div class="vc-load-more-wrap" id="listLoadMoreWrap" hidden>
+            <button type="button" id="listLoadMoreBtn" class="vc-btn vc-btn-ghost vc-btn-full">加载更多词条</button>
+          </div>
+
+          <!-- 无结果 / 纠错提示 -->
+          <div class="vc-empty-box" id="emptyResultBox" hidden></div>
+        </div>
+
+        <!-- 批量判词全页左栏工作区（与右侧详情面板实时联动） -->
+        <div id="batchLeftPane" class="vc-batch-pane" hidden>
+          <div class="vc-batch-pane-head">
+            <h2>批量单词课本判定</h2>
+            <p class="vc-modal-sub">直接粘贴英文文本/单词表，或导入 CSV/TXT 文件，自动还原变形并检测所属课本与单元；点击任意行可在右侧实时查看词典详情。</p>
+          </div>
+
+          <div class="vc-batch-input-bar">
+            <textarea id="batchTextInput" class="vc-textarea" rows="4" placeholder="粘贴英文段落或每行一个单词（如：applied, resilience, took care of, serendipity）..."></textarea>
+            <div class="vc-batch-input-actions">
+              <button type="button" class="vc-btn vc-btn-primary" id="btnRunBatchText">开始判定</button>
+              <input id="batchWordCsvInput" type="file" accept=".csv,.txt,text/csv,text/plain" multiple hidden />
+              <button type="button" class="vc-btn vc-btn-ghost" id="importBatchWordCsvBtn">导入 CSV/TXT</button>
+              <button type="button" class="vc-btn vc-btn-ghost" id="demoBatchWordCsvBtn">示例词表</button>
+            </div>
+          </div>
+
+          <div class="vc-batch-results" id="batchCheckResultSection" hidden>
+            <div class="vc-batch-toolbar">
+              <div class="vc-batch-stats-col">
+                <span class="vc-batch-file-badge" id="batchFileNameBadge"></span>
+                <span class="vc-batch-summary" id="batchSummaryStats"></span>
+              </div>
+              <div class="vc-batch-export-actions">
+                <div class="vc-seg-group" id="batchStatusFilterBar">
+                  <button type="button" data-batch-filter="ALL" class="batch-filter-pill vc-seg-btn active">全部</button>
+                  <button type="button" data-batch-filter="YES" class="batch-filter-pill vc-seg-btn">收录</button>
+                  <button type="button" data-batch-filter="NO" class="batch-filter-pill vc-seg-btn">未收录</button>
+                </div>
+                <button type="button" class="vc-btn vc-btn-ghost" id="copyBatchTableBtn">复制表格</button>
+                <button type="button" class="vc-btn vc-btn-ghost" id="exportBatchCsvBtn">导出 CSV</button>
+              </div>
+            </div>
+
+            <div class="vc-batch-table-wrap">
+              <table class="vc-batch-table">
+                <thead>
+                  <tr>
+                    <th style="width:36px;">#</th>
+                    <th>输入单词</th>
+                    <th>判定结果</th>
+                    <th>匹配词条与释义</th>
+                    <th>课本与单元</th>
+                    <th style="width:68px;">详情</th>
+                  </tr>
+                </thead>
+                <tbody id="batchTableBody"></tbody>
+              </table>
             </div>
           </div>
         </div>
-
-        <!-- 列表统计条 -->
-        <div class="vc-list-meta" id="listMetaBar" hidden>
-          <span id="listMetaText"></span>
-        </div>
-
-        <!-- 紧凑词条单行列表 -->
-        <div class="vc-word-list" id="wordListContainer" role="listbox" aria-label="匹配词条"></div>
-
-        <!-- 加载更多 -->
-        <div class="vc-load-more-wrap" id="listLoadMoreWrap" hidden>
-          <button type="button" id="listLoadMoreBtn" class="vc-btn vc-btn-ghost vc-btn-full">加载更多词条</button>
-        </div>
-
-        <!-- 无结果 / 纠错提示 -->
-        <div class="vc-empty-box" id="emptyResultBox" hidden></div>
       </section>
 
       <!-- 右侧固定词典详情面板（移动端为滑出抽屉） -->
@@ -185,64 +241,7 @@
     </main>
   </div>
 
-  <!-- 模态窗 1：批量单词课本判定（支持粘贴文本或上传 CSV） -->
-  <div class="vc-modal-backdrop" id="batchModal" hidden role="dialog" aria-modal="true" aria-labelledby="batchModalTitle">
-    <div class="vc-modal vc-modal-lg">
-      <div class="vc-modal-head">
-        <div>
-          <h3 id="batchModalTitle">批量单词课本判定</h3>
-          <p class="vc-modal-sub">直接粘贴英文文本/单词表，或导入 CSV/TXT 文件，自动还原变形并检测所属课本与单元</p>
-        </div>
-        <button type="button" class="vc-icon-close" data-close-modal="batchModal" aria-label="关闭">✕</button>
-      </div>
-
-      <div class="vc-batch-input-bar">
-        <textarea id="batchTextInput" class="vc-textarea" rows="3" placeholder="粘贴英文段落或每行一个单词（如：applied, resilience, took care of, serendipity）..."></textarea>
-        <div class="vc-batch-input-actions">
-          <button type="button" class="vc-btn vc-btn-primary" id="btnRunBatchText">开始判定</button>
-          <input id="batchWordCsvInput" type="file" accept=".csv,.txt,text/csv,text/plain" multiple hidden />
-          <button type="button" class="vc-btn vc-btn-ghost" id="importBatchWordCsvBtn">导入 CSV/TXT</button>
-          <button type="button" class="vc-btn vc-btn-ghost" id="demoBatchWordCsvBtn">示例词表</button>
-        </div>
-      </div>
-
-      <div class="vc-batch-results" id="batchCheckResultSection" hidden>
-        <div class="vc-batch-toolbar">
-          <div class="vc-batch-stats-col">
-            <span class="vc-batch-file-badge" id="batchFileNameBadge"></span>
-            <span class="vc-batch-summary" id="batchSummaryStats"></span>
-          </div>
-          <div class="vc-batch-export-actions">
-            <div class="vc-seg-group" id="batchStatusFilterBar">
-              <button type="button" data-batch-filter="ALL" class="batch-filter-pill vc-seg-btn active">全部</button>
-              <button type="button" data-batch-filter="YES" class="batch-filter-pill vc-seg-btn">收录</button>
-              <button type="button" data-batch-filter="NO" class="batch-filter-pill vc-seg-btn">未收录</button>
-            </div>
-            <button type="button" class="vc-btn vc-btn-ghost" id="copyBatchTableBtn">复制表格</button>
-            <button type="button" class="vc-btn vc-btn-ghost" id="exportBatchCsvBtn">导出 CSV</button>
-          </div>
-        </div>
-
-        <div class="vc-batch-table-wrap">
-          <table class="vc-batch-table">
-            <thead>
-              <tr>
-                <th style="width:36px;">#</th>
-                <th>输入单词</th>
-                <th>判定结果</th>
-                <th>匹配词条与释义</th>
-                <th>课本与单元</th>
-                <th style="width:68px;">详情</th>
-              </tr>
-            </thead>
-            <tbody id="batchTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 模态窗 2：词库管理（导入 CSV / 同步 D1 / 分册总览） -->
+  <!-- 模态窗：词库管理（导入 CSV / 同步 D1 / 分册总览） -->
   <div class="vc-modal-backdrop" id="managerModal" hidden role="dialog" aria-modal="true" aria-labelledby="managerModalTitle">
     <div class="vc-modal">
       <div class="vc-modal-head">
