@@ -1601,25 +1601,32 @@
 }
 
 #tab-order .tk-dish-card {
+  width: 100%;
+  min-width: 0;
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   background: transparent;
   border: 0;
   border-bottom: 1px solid var(--c-separator);
   border-radius: 0;
-  padding: 11px 6px;
+  padding: 11px 4px;
 }
 
 #tab-order .tk-dish-card > div:first-child {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 0;
+  overflow: hidden;
 }
 
 #tab-order .tk-dish-card:hover {
   background: var(--c-fill);
   transform: none;
+}
+
+#tab-order .tk-dish-name {
+  overflow-wrap: break-word;
 }
 
 #tab-order .tk-dish-specs {
@@ -1632,6 +1639,10 @@
 #tab-order .tk-dish-bottom {
   flex-shrink: 0;
   gap: 8px;
+}
+
+#tab-order .tk-dish-price {
+  white-space: nowrap;
 }
 
 /* 右栏已点明细与分摊行同样去框拍平 */
@@ -1667,8 +1678,12 @@
 }
 
 @media (max-width: 979px) {
+  .tk-page {
+    overflow-x: clip;
+  }
+
   #tab-order .tk-order-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 20px;
   }
 
@@ -1680,6 +1695,6 @@
   }
 
   #tab-order .tk-dish-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
