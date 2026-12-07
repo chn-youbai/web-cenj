@@ -1543,3 +1543,143 @@
     gap: 6px;
   }
 }
+
+/* ==========================================================================
+   点餐台 (#tab-order) 扁平纸感画布：去卡片框/阴影，1px 细线分区 + 餐厅菜单式双列无框清单
+   ========================================================================== */
+#tab-order .tk-order-layout {
+  grid-template-columns: minmax(0, 1fr) 380px;
+  gap: 28px;
+}
+
+#tab-order .tk-order-left {
+  gap: 0;
+}
+
+#tab-order .tk-card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+#tab-order .tk-batch-bar,
+#tab-order .tk-person-card {
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--c-separator);
+}
+
+#tab-order .tk-order-right {
+  border-left: 1px solid var(--c-separator);
+  padding-left: 24px;
+}
+
+#tab-order .tk-search-input,
+#tab-order .tk-date-input,
+#tab-order .tk-fee-input,
+#tab-order .tk-input {
+  background: var(--c-surface);
+}
+
+#tab-order .tk-free-form {
+  background: transparent;
+  border: 0;
+  border-top: 1px dashed var(--c-border-strong);
+  border-bottom: 1px dashed var(--c-border-strong);
+  border-radius: 0;
+  padding: 12px 0;
+}
+
+/* 餐厅菜单式无框 2 列清单 */
+#tab-order .tk-dish-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 28px;
+  row-gap: 0;
+  border-top: 1px solid var(--c-separator);
+}
+
+#tab-order .tk-dish-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--c-separator);
+  border-radius: 0;
+  padding: 11px 6px;
+}
+
+#tab-order .tk-dish-card > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+#tab-order .tk-dish-card:hover {
+  background: var(--c-fill);
+  transform: none;
+}
+
+#tab-order .tk-dish-specs {
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#tab-order .tk-dish-bottom {
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+/* 右栏已点明细与分摊行同样去框拍平 */
+#tab-order .tk-bill-items {
+  gap: 0;
+}
+
+#tab-order .tk-bill-row {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--c-separator);
+  border-radius: 0;
+  padding: 9px 2px;
+}
+
+#tab-order .tk-bill-row:last-child {
+  border-bottom: 0;
+}
+
+#tab-order .tk-split-summary {
+  gap: 0;
+}
+
+#tab-order .tk-split-person-row {
+  background: transparent;
+  border-radius: 0;
+  border-bottom: 1px solid var(--c-separator);
+  padding: 6px 2px;
+}
+
+#tab-order .tk-split-person-row:last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 979px) {
+  #tab-order .tk-order-layout {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  #tab-order .tk-order-right {
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid var(--c-separator);
+    padding-top: 18px;
+  }
+
+  #tab-order .tk-dish-grid {
+    grid-template-columns: 1fr;
+  }
+}
