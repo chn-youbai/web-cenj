@@ -507,3 +507,70 @@ export async function ensureTakeoutTable(db: D1Database): Promise<void> {
   takeoutReadyDbs.set(db, initPromise);
   return initPromise;
 }
+
+export const DEFAULT_VOXEL_WORLD_ID = "public-oasis";
+export const DEFAULT_VOXEL_WORLD_NAME = "公共绿洲";
+export const DEFAULT_VOXEL_WORLD_SEED = 20260412;
+
+const voxelReadyDbs = new WeakMap<object, Promise<void>>();
+
+export async function ensureVoxelTables(db: D1Database): Promise<void> {
+  const existing = voxelReadyDbs.get(db);
+  if (existing) {
+    return existing;
+  }
+  const initPromise = initVoxelTablesOnce(db).catch((err) => {
+    voxelReadyDbs.delete(db);
+    throw err;
+  });
+  voxelReadyDbs.set(db, initPromise);
+  return initPromise;
+}
+
+async function initVoxelTablesOnce(db: D1Database): Promise<void> {
+  await Promise.all([
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS voxel_worlds (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        seed INTEGER NOT NULL,
+        is_locked INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 0,
+        epoch INTEGER NOT NULL DEFAULT 1,
+        block_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+      .run(),
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS voxel_blocks (
+        world_id TEXT NOT NULL,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        z INTEGER NOT NULL,
+        block_id INTEGER NOT NULL,
+        rev INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (world_id, x, y, z)
+      )
+    `)
+      .run(),
+  ]);
+
+  await db
+    .prepare("CREATE INDEX IF NOT EXISTS idx_voxel_blocks_world_rev ON voxel_blocks(world_id, rev)")
+    .run();
+
+  const now = Date.now();
+  await db
+    .prepare(`
+      INSERT OR IGNORE INTO voxel_worlds
+        (id, name, seed, is_locked, revision, epoch, block_count, created_at, updated_at)
+      VALUES (?, ?, ?, 0, 0, 1, 0, ?, ?)
+    `)
+    .bind(DEFAULT_VOXEL_WORLD_ID, DEFAULT_VOXEL_WORLD_NAME, DEFAULT_VOXEL_WORLD_SEED, now, now)
+    .run();
+}

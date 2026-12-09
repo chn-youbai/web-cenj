@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#faf9f5">
+  <meta name="description" content="方块世界 · 多人共创体素沙盒：第一人称自由建造、程序化丘陵树木湖泊、昼夜光影与 Cloudflare D1 云端实时同步。">
+  <title>方块世界 · Cenj</title>
+  <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
+  <script>
+    (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
+  </script>
+  <link rel="stylesheet" href="./src/styles/base.css">
+  <link rel="stylesheet" href="./src/styles/shell.css">
+  <link rel="stylesheet" href="./src/styles/voxel.css">
+</head>
+<body>
+  <main class="voxel-stage">
+    <header class="voxel-header">
+      <div class="voxel-header-left">
+        <div class="voxel-eyebrow">VOXEL SANDBOX · PUBLIC CLOUD WORLD</div>
+        <div class="voxel-title-row">
+          <h1 class="voxel-title">方块世界</h1>
+          <span class="voxel-sync-pill" id="voxelSyncPill" data-state="loading">
+            <span class="voxel-sync-dot" aria-hidden="true"></span>
+            <span id="voxelSyncText">连接云端…</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="voxel-toolbar">
+        <label class="voxel-world-picker" aria-label="切换世界">
+          <select id="voxelWorldSelect" class="voxel-select"></select>
+        </label>
+        <div class="voxel-actions">
+          <button type="button" class="voxel-act-btn" id="btnVoxelNewWorld">新建世界</button>
+          <button type="button" class="voxel-act-btn" id="btnVoxelShare">分享链接</button>
+          <button type="button" class="voxel-act-btn" id="btnVoxelSettings">设置 / 管理</button>
+          <button type="button" class="voxel-act-btn primary" id="btnVoxelFullscreen">全屏沉浸</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="voxel-viewport" id="voxelViewport" aria-label="3D 方块世界画布">
+      <!-- Three.js canvas 将注入到此处 -->
+
+      <!-- 准星 -->
+      <div class="voxel-crosshair" id="voxelCrosshair" aria-hidden="true"></div>
+
+      <!-- 左上角轻量化遥测胶囊 -->
+      <div class="voxel-hud-top-left">
+        <div class="voxel-hud-chip" id="hudCoords">XYZ 0, 24, 0</div>
+        <div class="voxel-hud-chip" id="hudTime">白昼 10:00</div>
+        <div class="voxel-hud-chip" id="hudMode" hidden>飞行中</div>
+        <div class="voxel-hud-chip muted" id="hudFps">60 FPS</div>
+      </div>
+
+      <!-- 右上角快捷画布操作 -->
+      <div class="voxel-hud-top-right">
+        <button type="button" class="voxel-mini-btn" id="btnHudRespawn" title="回到出生点">回出生点</button>
+        <button type="button" class="voxel-mini-btn" id="btnHudTimeCycle" title="快速切换清晨/正午/黄昏/夜晚">切昼夜</button>
+        <button type="button" class="voxel-mini-btn" id="btnHudExitFs" hidden>退出全屏</button>
+      </div>
+
+      <!-- 桌面端暂停/进入浮层 -->
+      <div class="voxel-overlay" id="voxelStartOverlay">
+        <div class="voxel-overlay-card">
+          <div class="voxel-overlay-badge">公共沙盒 · 实时云端共创</div>
+          <h2 class="voxel-overlay-title" id="overlayWorldName">公共绿洲</h2>
+          <p class="voxel-overlay-desc" id="overlayWorldMeta">点击下方按钮锁定鼠标进入第一人称创造世界，你的每次放置与破坏都会自动同步给所有访客。</p>
+          <div class="voxel-keygrid">
+            <div><kbd>W A S D</kbd><span>前后左右移动</span></div>
+            <div><kbd>空格 / 双击</kbd><span>跳跃 / 自由飞行</span></div>
+            <div><kbd>左键 / 右键</kbd><span>破坏 / 放置方块</span></div>
+            <div><kbd>滚轮 / 1-9</kbd><span>切换快捷栏方块</span></div>
+            <div><kbd>E</kbd><span>打开全部 14 种方块库</span></div>
+            <div><kbd>中键 / Q</kbd><span>吸取准星指向方块</span></div>
+          </div>
+          <div class="voxel-overlay-actions">
+            <button type="button" class="voxel-enter-btn" id="btnVoxelResume">进入方块世界</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部 9 格快捷栏 + 方块库入口 -->
+      <div class="voxel-hotbar-wrap">
+        <div class="voxel-block-caption" id="voxelBlockCaption">草方块</div>
+        <div class="voxel-hotbar-row">
+          <div class="voxel-hotbar" id="voxelHotbar" role="listbox" aria-label="快捷栏方块"></div>
+          <button type="button" class="voxel-inv-trigger" id="btnVoxelInventory" title="打开全部方块库 (E)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+              <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            </svg>
+            <span>方块</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 移动端触屏操控浮层 -->
+      <div class="voxel-touch-hud" id="voxelTouchHud" hidden>
+        <div class="voxel-joystick-zone" id="touchJoystickZone" aria-label="虚拟方向摇杆">
+          <div class="voxel-joystick-ring">
+            <div class="voxel-joystick-knob" id="touchJoystickKnob"></div>
+          </div>
+        </div>
+        <div class="voxel-touch-actions">
+          <div class="voxel-touch-row">
+            <button type="button" class="voxel-touch-btn" id="touchBtnFly">飞行</button>
+            <button type="button" class="voxel-touch-btn" id="touchBtnDescend" hidden>下降</button>
+            <button type="button" class="voxel-touch-btn" id="touchBtnJump">跳跃</button>
+          </div>
+          <div class="voxel-touch-row">
+            <button type="button" class="voxel-touch-btn danger" id="touchBtnBreak">破坏</button>
+            <button type="button" class="voxel-touch-btn accent" id="touchBtnPlace">放置</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 14 种方块库浮窗（置于 viewport 内部以兼容全屏模式） -->
+      <div class="voxel-modal-backdrop" id="voxelInventoryModal" hidden>
+        <div class="voxel-modal-card" role="dialog" aria-modal="true" aria-label="方块库">
+          <div class="voxel-modal-head">
+            <div>
+              <h3>全部建造方块</h3>
+              <p>点击任意方块装备到当前快捷栏槽位（按 E 或 Esc 关闭）</p>
+            </div>
+            <button type="button" class="voxel-modal-close" id="btnCloseInventory" aria-label="关闭">×</button>
+          </div>
+          <div class="voxel-inv-grid" id="voxelInventoryGrid"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 新建公共世界弹窗 -->
+  <div class="voxel-modal-backdrop global" id="voxelCreateModal" hidden>
+    <div class="voxel-modal-card compact" role="dialog" aria-modal="true" aria-label="新建公共世界">
+      <div class="voxel-modal-head">
+        <div>
+          <h3>新建公共世界</h3>
+          <p>创建后自动生成专属分享链接，邀请朋友一起建造</p>
+        </div>
+        <button type="button" class="voxel-modal-close" id="btnCloseCreateModal" aria-label="关闭">×</button>
+      </div>
+      <form id="voxelCreateForm" class="voxel-form">
+        <label class="voxel-field">
+          <span>世界名称</span>
+          <input type="text" id="inputNewWorldName" maxlength="32" placeholder="例如：海边木屋、天空之城" required>
+        </label>
+        <label class="voxel-field">
+          <span>地形种子（留空则随机生成）</span>
+          <input type="text" id="inputNewWorldSeed" maxlength="32" placeholder="数字或任意词语，如 2026">
+        </label>
+        <div class="voxel-form-actions">
+          <button type="button" class="voxel-act-btn" id="btnCancelCreate">取消</button>
+          <button type="submit" class="voxel-act-btn primary" id="btnSubmitCreate">创建并进入</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 设置、昼夜、蓝图导出与管理员锁世界弹窗 -->
+  <div class="voxel-modal-backdrop global" id="voxelSettingsModal" hidden>
+    <div class="voxel-modal-card" role="dialog" aria-modal="true" aria-label="世界设置与管理">
+      <div class="voxel-modal-head">
+        <div>
+          <h3>世界设置与管理</h3>
+          <p id="settingsWorldMeta">当前世界：公共绿洲</p>
+        </div>
+        <button type="button" class="voxel-modal-close" id="btnCloseSettingsModal" aria-label="关闭">×</button>
+      </div>
+
+      <div class="voxel-settings-section">
+        <div class="voxel-section-label">画面与视距</div>
+        <label class="voxel-range-row">
+          <span>渲染视距：<strong id="renderRadiusVal">4</strong> 区块</span>
+          <input type="range" id="inputRenderRadius" min="2" max="6" step="1" value="4">
+        </label>
+      </div>
+
+      <div class="voxel-settings-section">
+        <div class="voxel-section-label">昼夜时间</div>
+        <div class="voxel-preset-row">
+          <button type="button" class="voxel-act-btn" data-time-preset="morning">清晨</button>
+          <button type="button" class="voxel-act-btn" data-time-preset="noon">正午</button>
+          <button type="button" class="voxel-act-btn" data-time-preset="sunset">黄昏</button>
+          <button type="button" class="voxel-act-btn" data-time-preset="night">夜晚</button>
+          <button type="button" class="voxel-act-btn" id="btnToggleTimePause">暂停流动</button>
+        </div>
+      </div>
+
+      <div class="voxel-settings-section">
+        <div class="voxel-section-label">备份与蓝图</div>
+        <div class="voxel-preset-row">
+          <button type="button" class="voxel-act-btn" id="btnExportWorldJson">导出当前世界 JSON 备份</button>
+        </div>
+      </div>
+
+      <div class="voxel-settings-section">
+        <div class="voxel-section-label">管理员世界保护（防熊孩子）</div>
+        <div id="adminUnlockBox" class="voxel-admin-row">
+          <input type="password" id="inputAdminPwd" class="voxel-input" placeholder="输入管理员密码解锁保护功能" autocomplete="current-password">
+          <button type="button" class="voxel-act-btn primary" id="btnAdminUnlock">解锁</button>
+        </div>
+        <div id="adminControlsBox" class="voxel-admin-panel" hidden>
+          <div class="voxel-admin-status">已验证管理员身份 · 可锁定展览、重置或删除世界</div>
+          <div class="voxel-preset-row">
+            <button type="button" class="voxel-act-btn" id="btnAdminToggleLock">锁定为只读展览</button>
+            <button type="button" class="voxel-act-btn" id="btnAdminResetSameSeed">清空方块（保留地形）</button>
+            <button type="button" class="voxel-act-btn" id="btnAdminResetNewSeed">换新种子重开</button>
+            <button type="button" class="voxel-act-btn danger" id="btnAdminDeleteWorld">删除该世界</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./src/pages/voxel/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,616 @@
+/**
+ * 方块世界页面入口（/voxel.html）
+ * 集成统一侧边栏 Shell、Three.js 体素渲染引擎、双端操控与 Cloudflare D1 公共沙盒云同步
+ */
+
+import "@/core/fonts";
+import { postJson } from "@/core/api";
+import { byId, escapeHtml, optById } from "@/core/dom";
+import { initAppShell } from "@/core/shell";
+import { showToast } from "@/core/toast";
+import type { VoxelWorldSummary } from "@shared/types";
+import { BUILDABLE_BLOCKS, type BlockId, DEFAULT_HOTBAR, getBlockDef } from "./blocks";
+import { type TouchControlElements, VoxelControls } from "./controls";
+import { VoxelEngine } from "./renderer";
+import { DEFAULT_WORLD_ID, DEFAULT_WORLD_SEED, type SyncStatus, VoxelCloudSync } from "./sync";
+
+initAppShell({ activePage: "voxel" });
+
+const viewport = byId<HTMLElement>("voxelViewport");
+const worldSelect = byId<HTMLSelectElement>("voxelWorldSelect");
+const syncPill = byId<HTMLElement>("voxelSyncPill");
+const syncText = byId<HTMLElement>("voxelSyncText");
+
+const hudCoords = byId<HTMLElement>("hudCoords");
+const hudTime = byId<HTMLElement>("hudTime");
+const hudMode = byId<HTMLElement>("hudMode");
+const hudFps = byId<HTMLElement>("hudFps");
+
+const startOverlay = byId<HTMLElement>("voxelStartOverlay");
+const overlayWorldName = byId<HTMLElement>("overlayWorldName");
+const overlayWorldMeta = byId<HTMLElement>("overlayWorldMeta");
+
+const hotbarEl = byId<HTMLElement>("voxelHotbar");
+const blockCaptionEl = byId<HTMLElement>("voxelBlockCaption");
+const touchHudEl = byId<HTMLElement>("voxelTouchHud");
+const touchBtnFly = byId<HTMLButtonElement>("touchBtnFly");
+const touchBtnDescend = byId<HTMLButtonElement>("touchBtnDescend");
+const btnHudExitFs = byId<HTMLButtonElement>("btnHudExitFs");
+
+const inventoryModal = byId<HTMLElement>("voxelInventoryModal");
+const inventoryGrid = byId<HTMLElement>("voxelInventoryGrid");
+const createModal = byId<HTMLElement>("voxelCreateModal");
+const settingsModal = byId<HTMLElement>("voxelSettingsModal");
+const settingsWorldMeta = byId<HTMLElement>("settingsWorldMeta");
+
+const hotbarSlots: BlockId[] = [...DEFAULT_HOTBAR];
+let selectedSlot = 0;
+let captionTimer: number | undefined;
+let touchModeActive = false;
+
+const initialWorldId = new URLSearchParams(window.location.search).get("world") || DEFAULT_WORLD_ID;
+
+const touchEls: TouchControlElements = {
+  joystickZone: byId<HTMLElement>("touchJoystickZone"),
+  joystickKnob: byId<HTMLElement>("touchJoystickKnob"),
+  btnBreak: byId<HTMLButtonElement>("touchBtnBreak"),
+  btnPlace: byId<HTMLButtonElement>("touchBtnPlace"),
+  btnJump: byId<HTMLButtonElement>("touchBtnJump"),
+  btnFly: touchBtnFly,
+  btnDescend: touchBtnDescend,
+};
+
+function getSelectedBlockId(): BlockId {
+  return hotbarSlots[selectedSlot] ?? DEFAULT_HOTBAR[0]!;
+}
+
+function updateUrlWorldParam(worldId: string): void {
+  const url = new URL(window.location.href);
+  if (worldId === DEFAULT_WORLD_ID) {
+    url.searchParams.delete("world");
+  } else {
+    url.searchParams.set("world", worldId);
+  }
+  window.history.replaceState(null, "", url.toString());
+}
+
+function updateSyncBadge(status: SyncStatus, detail?: string): void {
+  syncPill.dataset.state = status;
+  syncText.textContent = detail || status;
+}
+
+function isAnyModalOpen(): boolean {
+  return !inventoryModal.hidden || !createModal.hidden || !settingsModal.hidden;
+}
+
+function syncModalBlockState(): void {
+  const blocked = isAnyModalOpen();
+  controls.setUiBlocked(blocked);
+  if (blocked) {
+    controls.exitPointerLock();
+  }
+}
+
+function showBlockCaption(text: string): void {
+  blockCaptionEl.textContent = text;
+  blockCaptionEl.style.opacity = "1";
+  if (captionTimer !== undefined) {
+    window.clearTimeout(captionTimer);
+  }
+  captionTimer = window.setTimeout(() => {
+    blockCaptionEl.style.opacity = "0.78";
+  }, 1600);
+}
+
+function renderHotbar(): void {
+  hotbarEl.innerHTML = hotbarSlots
+    .map((blockId, index) => {
+      const def = getBlockDef(blockId);
+      const active = index === selectedSlot;
+      const iconUrl = engine.atlas.getIconDataUrl(blockId);
+      return `<button type="button" class="voxel-slot ${active ? "active" : ""}" role="option" aria-selected="${active ? "true" : "false"}" data-slot-index="${index}" title="${escapeHtml(def.name)} (${index + 1})"><span class="voxel-slot-num">${index + 1}</span><img src="${iconUrl}" alt="${escapeHtml(def.name)}"></button>`;
+    })
+    .join("");
+  showBlockCaption(getBlockDef(getSelectedBlockId()).name);
+}
+
+function renderInventoryGrid(): void {
+  const currentId = getSelectedBlockId();
+  inventoryGrid.innerHTML = BUILDABLE_BLOCKS.map((blockId) => {
+    const def = getBlockDef(blockId);
+    const equipped = blockId === currentId;
+    const iconUrl = engine.atlas.getIconDataUrl(blockId);
+    return `<button type="button" class="voxel-inv-item ${equipped ? "equipped" : ""}" data-block-id="${blockId}"><img src="${iconUrl}" alt="${escapeHtml(def.name)}"><span>${escapeHtml(def.name)}</span></button>`;
+  }).join("");
+}
+
+function selectSlot(index: number): void {
+  const next = ((index % hotbarSlots.length) + hotbarSlots.length) % hotbarSlots.length;
+  selectedSlot = next;
+  renderHotbar();
+}
+
+function openInventoryModal(): void {
+  renderInventoryGrid();
+  inventoryModal.hidden = false;
+  syncModalBlockState();
+}
+
+function closeInventoryModal(): void {
+  inventoryModal.hidden = true;
+  syncModalBlockState();
+}
+
+function updateWorldMetaDisplay(world: VoxelWorldSummary): void {
+  overlayWorldName.textContent = world.name;
+  const lockText = world.is_locked ? " · 已锁定只读展览" : " · 公共可建造";
+  overlayWorldMeta.textContent = `种子 ${world.seed} · 云端已保存 ${world.block_count} 处方块改造${lockText}`;
+  settingsWorldMeta.textContent = `当前世界：${world.name}（种子 ${world.seed}，${world.block_count} 块已改动）`;
+
+  const lockBtn = optById<HTMLButtonElement>("btnAdminToggleLock");
+  if (lockBtn) {
+    lockBtn.textContent = world.is_locked ? "解除只读锁定" : "锁定为只读展览";
+  }
+  const delBtn = optById<HTMLButtonElement>("btnAdminDeleteWorld");
+  if (delBtn) {
+    delBtn.disabled = world.id === DEFAULT_WORLD_ID;
+  }
+}
+
+function renderWorldSelector(worlds: VoxelWorldSummary[]): void {
+  const currentId = cloudSync.getWorld()?.id || initialWorldId;
+  worldSelect.innerHTML = worlds
+    .map((w) => {
+      const lockMark = w.is_locked ? " [只读]" : "";
+      const selected = w.id === currentId ? " selected" : "";
+      return `<option value="${escapeHtml(w.id)}"${selected}>${escapeHtml(w.name)}${lockMark}</option>`;
+    })
+    .join("");
+}
+
+function refreshAdminUi(isAdmin: boolean): void {
+  const unlockBox = optById("adminUnlockBox");
+  const controlsBox = optById("adminControlsBox");
+  if (unlockBox) unlockBox.hidden = isAdmin;
+  if (controlsBox) controlsBox.hidden = !isAdmin;
+}
+
+const cloudSync = new VoxelCloudSync({
+  onStatusChange(status, detail) {
+    updateSyncBadge(status, detail);
+  },
+  onWorldLoaded(world, blocks) {
+    updateUrlWorldParam(world.id);
+    engine.reloadWorld(world.seed, blocks, true);
+    updateWorldMetaDisplay(world);
+    renderWorldSelector(cloudSync.getWorlds().length ? cloudSync.getWorlds() : [world]);
+  },
+  onRemoteDeltas(world, blocks, fullSync) {
+    updateWorldMetaDisplay(world);
+    if (fullSync) {
+      engine.reloadWorld(world.seed, blocks, false);
+      showToast("管理员已重置当前世界，画面已同步更新");
+    } else if (blocks.length > 0) {
+      engine.applyRemoteBlocks(blocks);
+    }
+  },
+  onWorldListChange(worlds, isAdmin) {
+    renderWorldSelector(worlds);
+    refreshAdminUi(isAdmin);
+  },
+  onWriteRejected(message) {
+    showToast(message);
+    void cloudSync.loadWorld(cloudSync.getWorld()?.id || DEFAULT_WORLD_ID);
+  },
+});
+
+const isMobileViewport = window.matchMedia("(max-width: 768px)").matches;
+const initialRadius = isMobileViewport ? 3 : 4;
+const radiusInput = optById<HTMLInputElement>("inputRenderRadius");
+const radiusValEl = optById("renderRadiusVal");
+if (radiusInput) radiusInput.value = String(initialRadius);
+if (radiusValEl) radiusValEl.textContent = String(initialRadius);
+
+const engine: VoxelEngine = new VoxelEngine({
+  container: viewport,
+  seed: DEFAULT_WORLD_SEED,
+  renderRadius: initialRadius,
+  getMoveInput: () => controls.getMoveInput(),
+  onTelemetry(t) {
+    const targetSuffix = t.targetName ? ` · ${t.targetName}` : "";
+    hudCoords.textContent = `XYZ ${t.x}, ${t.y}, ${t.z}${targetSuffix}`;
+    hudTime.textContent = t.timeLabel;
+    hudFps.textContent = `${t.fps} FPS`;
+
+    if (t.flying) {
+      hudMode.hidden = false;
+      hudMode.textContent = "自由飞行";
+    } else if (t.inWater) {
+      hudMode.hidden = false;
+      hudMode.textContent = "游泳中";
+    } else {
+      hudMode.hidden = true;
+    }
+
+    touchBtnFly.classList.toggle("active", t.flying);
+    touchBtnDescend.hidden = !t.flying;
+  },
+});
+
+function handleBreakBlock(): void {
+  if (cloudSync.isReadOnlyForCurrentUser()) {
+    showToast("当前世界已锁定为只读展览模式");
+    return;
+  }
+  const op = engine.tryBreakTargetedBlock();
+  if (op) {
+    cloudSync.queueBlockOp(op, engine.world.deltas);
+  }
+}
+
+function handlePlaceBlock(): void {
+  if (cloudSync.isReadOnlyForCurrentUser()) {
+    showToast("当前世界已锁定为只读展览模式");
+    return;
+  }
+  const op = engine.tryPlaceBlock(getSelectedBlockId());
+  if (op) {
+    cloudSync.queueBlockOp(op, engine.world.deltas);
+  }
+}
+
+function handlePickBlock(): void {
+  const hit = engine.getCurrentHit();
+  if (!hit) return;
+  const def = getBlockDef(hit.blockId);
+  if (!BUILDABLE_BLOCKS.includes(hit.blockId)) return;
+  const existingIdx = hotbarSlots.indexOf(hit.blockId);
+  if (existingIdx >= 0) {
+    selectSlot(existingIdx);
+  } else {
+    hotbarSlots[selectedSlot] = hit.blockId;
+    renderHotbar();
+  }
+  showBlockCaption(`已吸取：${def.name}`);
+}
+
+const controls: VoxelControls = new VoxelControls(
+  engine.canvas,
+  {
+    onLookDelta(dx, dy) {
+      engine.applyLookDelta(dx, dy);
+    },
+    onBreakBlock: handleBreakBlock,
+    onPlaceBlock: handlePlaceBlock,
+    onPickBlock: handlePickBlock,
+    onToggleFly() {
+      const flying = engine.toggleFlight();
+      showToast(flying ? "已开启自由飞行（空格上升 / Shift 下降）" : "已切换为步行模式", 1800);
+    },
+    onSelectSlot(idx) {
+      selectSlot(idx);
+    },
+    onStepSlot(delta) {
+      selectSlot(selectedSlot + delta);
+    },
+    onToggleInventory() {
+      if (inventoryModal.hidden) {
+        openInventoryModal();
+      } else {
+        closeInventoryModal();
+      }
+    },
+    onPointerLockChange(locked) {
+      if (!touchModeActive) {
+        startOverlay.hidden = locked || isAnyModalOpen();
+      }
+    },
+    onTouchModeDetected(isTouch) {
+      touchModeActive = isTouch;
+      touchHudEl.hidden = !isTouch;
+      if (isTouch) {
+        startOverlay.hidden = true;
+      }
+    },
+  },
+  touchEls,
+);
+
+// 初始渲染快捷栏并启动循环
+renderHotbar();
+engine.start();
+void cloudSync.loadWorld(initialWorldId);
+
+/* ---------- 页面交互事件绑定 ---------- */
+
+byId("btnVoxelResume").addEventListener("click", () => {
+  startOverlay.hidden = true;
+  if (!touchModeActive) {
+    controls.requestPointerLock();
+  }
+});
+
+hotbarEl.addEventListener("click", (e) => {
+  const slotBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-slot-index]");
+  if (!slotBtn) return;
+  const idx = Number(slotBtn.dataset.slotIndex);
+  if (Number.isInteger(idx)) {
+    selectSlot(idx);
+  }
+});
+
+byId("btnVoxelInventory").addEventListener("click", () => {
+  if (inventoryModal.hidden) openInventoryModal();
+  else closeInventoryModal();
+});
+
+byId("btnCloseInventory").addEventListener("click", closeInventoryModal);
+inventoryModal.addEventListener("click", (e) => {
+  if (e.target === inventoryModal) closeInventoryModal();
+});
+
+inventoryGrid.addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-block-id]");
+  if (!btn) return;
+  const blockId = Number(btn.dataset.blockId) as BlockId;
+  hotbarSlots[selectedSlot] = blockId;
+  renderHotbar();
+  closeInventoryModal();
+});
+
+// 世界切换
+worldSelect.addEventListener("change", () => {
+  const targetId = worldSelect.value;
+  if (targetId) {
+    void cloudSync.loadWorld(targetId);
+  }
+});
+
+// 分享链接
+byId("btnVoxelShare").addEventListener("click", async () => {
+  const world = cloudSync.getWorld();
+  const url = new URL(window.location.href);
+  if (world && world.id !== DEFAULT_WORLD_ID) {
+    url.searchParams.set("world", world.id);
+  } else {
+    url.searchParams.delete("world");
+  }
+  try {
+    await navigator.clipboard.writeText(url.toString());
+    showToast("已复制当前世界链接，发给朋友即可同图共建");
+  } catch {
+    showToast(`链接：${url.toString()}`);
+  }
+});
+
+// 全屏切换
+function toggleFullscreen(): void {
+  if (document.fullscreenElement) {
+    void document.exitFullscreen();
+  } else {
+    void viewport.requestFullscreen?.();
+  }
+}
+
+byId("btnVoxelFullscreen").addEventListener("click", toggleFullscreen);
+btnHudExitFs.addEventListener("click", toggleFullscreen);
+document.addEventListener("fullscreenchange", () => {
+  const isFs = document.fullscreenElement === viewport;
+  btnHudExitFs.hidden = !isFs;
+  engine.resize();
+});
+
+// 画布快捷按钮：回出生点、循环切昼夜
+byId("btnHudRespawn").addEventListener("click", () => {
+  engine.respawnAtOrigin();
+  showToast("已传送回出生点", 1600);
+});
+
+const TIME_CYCLE: ReadonlyArray<"morning" | "noon" | "sunset" | "night"> = [
+  "morning",
+  "noon",
+  "sunset",
+  "night",
+];
+let timeCycleIdx = 1;
+byId("btnHudTimeCycle").addEventListener("click", () => {
+  timeCycleIdx = (timeCycleIdx + 1) % TIME_CYCLE.length;
+  const preset = TIME_CYCLE[timeCycleIdx]!;
+  engine.sky.setPreset(preset);
+  showToast(`时间已切换：${engine.sky.getTimeLabel()}`, 1500);
+});
+
+// 新建世界弹窗
+function openCreateModal(): void {
+  createModal.hidden = false;
+  syncModalBlockState();
+  optById<HTMLInputElement>("inputNewWorldName")?.focus();
+}
+
+function closeCreateModal(): void {
+  createModal.hidden = true;
+  syncModalBlockState();
+}
+
+byId("btnVoxelNewWorld").addEventListener("click", openCreateModal);
+byId("btnCloseCreateModal").addEventListener("click", closeCreateModal);
+byId("btnCancelCreate").addEventListener("click", closeCreateModal);
+createModal.addEventListener("click", (e) => {
+  if (e.target === createModal) closeCreateModal();
+});
+
+byId<HTMLFormElement>("voxelCreateForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nameInput = byId<HTMLInputElement>("inputNewWorldName");
+  const seedInput = byId<HTMLInputElement>("inputNewWorldSeed");
+  const submitBtn = byId<HTMLButtonElement>("btnSubmitCreate");
+  const name = nameInput.value.trim();
+  if (!name) return;
+
+  submitBtn.disabled = true;
+  try {
+    const created = await cloudSync.createWorld(name, seedInput.value);
+    nameInput.value = "";
+    seedInput.value = "";
+    closeCreateModal();
+    await cloudSync.loadWorld(created.id);
+    showToast(`已创建新世界「${created.name}」`);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "创建世界失败");
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+
+// 设置与管理员弹窗
+function openSettingsModal(): void {
+  const world = cloudSync.getWorld();
+  if (world) updateWorldMetaDisplay(world);
+  refreshAdminUi(cloudSync.getIsAdmin());
+  settingsModal.hidden = false;
+  syncModalBlockState();
+}
+
+function closeSettingsModal(): void {
+  settingsModal.hidden = true;
+  syncModalBlockState();
+}
+
+byId("btnVoxelSettings").addEventListener("click", openSettingsModal);
+byId("btnCloseSettingsModal").addEventListener("click", closeSettingsModal);
+settingsModal.addEventListener("click", (e) => {
+  if (e.target === settingsModal) closeSettingsModal();
+});
+
+radiusInput?.addEventListener("input", () => {
+  const val = Number(radiusInput.value);
+  engine.setRenderRadius(val);
+  if (radiusValEl) radiusValEl.textContent = String(val);
+});
+
+settingsModal.addEventListener("click", (e) => {
+  const presetBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-time-preset]");
+  if (!presetBtn) return;
+  const preset = presetBtn.dataset.timePreset as "morning" | "noon" | "sunset" | "night";
+  engine.sky.setPreset(preset);
+  showToast(`已切换至 ${engine.sky.getTimeLabel()}`, 1500);
+});
+
+const btnToggleTimePause = byId<HTMLButtonElement>("btnToggleTimePause");
+btnToggleTimePause.addEventListener("click", () => {
+  engine.sky.paused = !engine.sky.paused;
+  btnToggleTimePause.textContent = engine.sky.paused ? "恢复流动" : "暂停流动";
+});
+
+// 导出当前世界 JSON 蓝图
+byId("btnExportWorldJson").addEventListener("click", () => {
+  const world = cloudSync.getWorld();
+  const blocks: Array<{ x: number; y: number; z: number; blockId: number }> = [];
+  for (const [k, blockId] of engine.world.deltas) {
+    const parts = k.split(",");
+    blocks.push({
+      x: Number(parts[0]),
+      y: Number(parts[1]),
+      z: Number(parts[2]),
+      blockId,
+    });
+  }
+  const payload = {
+    schema: "cenj-voxel-world-v1",
+    exportedAt: new Date().toISOString(),
+    world: world ?? { id: DEFAULT_WORLD_ID, name: "公共绿洲", seed: engine.world.seed },
+    blocks,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `voxel-${world?.id || "world"}-${Date.now()}.json`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+  showToast(`已导出 ${blocks.length} 个改造方块备份`);
+});
+
+// 管理员解锁
+byId("btnAdminUnlock").addEventListener("click", async () => {
+  const pwdInput = byId<HTMLInputElement>("inputAdminPwd");
+  const pwd = pwdInput.value.trim();
+  if (!pwd) {
+    showToast("请输入管理员密码");
+    return;
+  }
+  try {
+    await postJson("/api/auth", { password: pwd });
+    cloudSync.setAdminPassword(pwd);
+    pwdInput.value = "";
+    await cloudSync.refreshWorldList();
+    refreshAdminUi(true);
+    showToast("管理员权限已解锁");
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "密码校验失败");
+  }
+});
+
+byId("btnAdminToggleLock").addEventListener("click", async () => {
+  const world = cloudSync.getWorld();
+  if (!world) return;
+  try {
+    const updated = await cloudSync.toggleLock(!world.is_locked);
+    updateWorldMetaDisplay(updated);
+    showToast(updated.is_locked ? "已锁定为只读展览模式" : "已重新开放公共建造");
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "操作失败");
+  }
+});
+
+byId("btnAdminResetSameSeed").addEventListener("click", async () => {
+  if (!window.confirm("确定清空当前世界的所有玩家改造方块（保留原地形）？")) return;
+  try {
+    await cloudSync.resetCurrentWorld();
+    closeSettingsModal();
+    showToast("已重置世界方块");
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "重置失败");
+  }
+});
+
+byId("btnAdminResetNewSeed").addEventListener("click", async () => {
+  const seedInput = window.prompt("输入新种子（留空将随机生成新地形）：", "");
+  if (seedInput === null) return;
+  const randomSeed = seedInput.trim() || String(Math.floor(Math.random() * 900000000) + 100000);
+  try {
+    await cloudSync.resetCurrentWorld(randomSeed);
+    closeSettingsModal();
+    showToast(`已使用新种子 ${randomSeed} 重开世界`);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "重开失败");
+  }
+});
+
+byId("btnAdminDeleteWorld").addEventListener("click", async () => {
+  const world = cloudSync.getWorld();
+  if (!world || world.id === DEFAULT_WORLD_ID) return;
+  if (!window.confirm(`确定永久删除世界「${world.name}」吗？此操作不可撤销。`)) return;
+  try {
+    await cloudSync.deleteWorld(world.id);
+    closeSettingsModal();
+    await cloudSync.loadWorld(DEFAULT_WORLD_ID);
+    showToast("世界已删除，已回到公共绿洲");
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "删除失败");
+  }
+});
+
+// Esc 关闭弹窗
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (!inventoryModal.hidden) closeInventoryModal();
+    else if (!createModal.hidden) closeCreateModal();
+    else if (!settingsModal.hidden) closeSettingsModal();
+  }
+});
+
+window.addEventListener("beforeunload", () => {
+  controls.destroy();
+  cloudSync.destroy();
+  engine.dispose();
+});

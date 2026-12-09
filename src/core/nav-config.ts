@@ -15,6 +15,7 @@ export type PageId =
   | "game-puzzle"
   | "game-memory"
   | "models"
+  | "voxel"
   | "takeout"
   | "board"
   | "clash"
@@ -169,6 +170,30 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
     keywords: ["3d", "three", "threejs", "model", "models", "3d展厅", "展厅", "模型", "webgl"],
     iconSvg:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l8.5 4.8v10.4L12 22l-8.5-4.8V6.8L12 2z"/><path d="M12 22V12M20.5 6.8L12 12 3.5 6.8"/></svg>',
+  },
+  {
+    id: "voxel",
+    label: "方块世界",
+    shortLabel: "方块",
+    subtitle: "多人共创体素沙盒 · 昼夜光影",
+    href: "./voxel.html",
+    group: "playground",
+    keywords: [
+      "voxel",
+      "minecraft",
+      "mc",
+      "sandbox",
+      "block",
+      "cube",
+      "方块",
+      "方块世界",
+      "我的世界",
+      "沙盒",
+      "建造",
+      "游乐场",
+    ],
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/><path d="M8 5.25l8 4.5M16 5.25l-8 4.5"/></svg>',
   },
 ] as const;
 

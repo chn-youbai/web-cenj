@@ -514,3 +514,65 @@ export interface PanClipConsumeResponse {
   message?: string;
   error?: string;
 }
+
+/* ---------- 游乐场方块世界公共沙盒 (/api/voxel) ---------- */
+export interface VoxelBlockOp {
+  x: number;
+  y: number;
+  z: number;
+  blockId: number;
+}
+
+export interface VoxelBlockDelta extends VoxelBlockOp {
+  rev: number;
+}
+
+export interface VoxelWorldSummary {
+  id: string;
+  name: string;
+  seed: number;
+  is_locked: boolean;
+  revision: number;
+  epoch: number;
+  block_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VoxelWorldsListResponse {
+  status: "ok" | "local_only" | "error";
+  isAdmin: boolean;
+  worlds: VoxelWorldSummary[];
+  message?: string;
+  error?: string;
+}
+
+export interface VoxelWorldStateResponse {
+  status: "ok" | "local_only" | "error";
+  isAdmin: boolean;
+  world?: VoxelWorldSummary;
+  blocks: VoxelBlockDelta[];
+  fullSync: boolean;
+  revision: number;
+  epoch: number;
+  message?: string;
+  error?: string;
+}
+
+export interface VoxelOpsResponse {
+  status: "ok" | "local_only" | "error";
+  revision: number;
+  epoch: number;
+  applied: number;
+  blockCount?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface VoxelWorldMutateResponse {
+  status: "ok" | "error";
+  world?: VoxelWorldSummary;
+  deletedId?: string;
+  message?: string;
+  error?: string;
+}
