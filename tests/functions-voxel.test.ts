@@ -202,6 +202,20 @@ describe("Cloudflare Pages Function: /api/voxel (Public Sandbox D1 Sync)", () =>
     expect(listJson.worlds).toHaveLength(1);
     expect(listJson.worlds[0]?.id).toBe(DEFAULT_VOXEL_WORLD_ID);
 
+    // 新世界 revision=0 时携带 since=0&epoch=1 增量轮询不应触发 fullSync 重置
+    const idlePollResp = await onRequestGet(
+      makeCtx(
+        new Request(
+          `https://example.com/api/voxel?world=${DEFAULT_VOXEL_WORLD_ID}&since=0&epoch=1`,
+        ),
+        env,
+      ),
+    );
+    const idlePollJson = (await idlePollResp.json()) as VoxelWorldStateResponse;
+    expect(idlePollJson.fullSync).toBe(false);
+    expect(idlePollJson.revision).toBe(0);
+    expect(idlePollJson.blocks).toHaveLength(0);
+
     // 游客提交 3 条操作（其中同一坐标覆写应自动去重为 2 条）
     const post1 = await onRequestPost(
       makeCtx(

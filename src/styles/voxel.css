@@ -195,11 +195,62 @@
   touch-action: none;
 }
 
-.voxel-viewport:fullscreen {
+.voxel-viewport:fullscreen,
+.voxel-viewport:-webkit-full-screen {
   border-radius: 0;
   border: 0;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-height: none;
+  min-height: 0;
+}
+
+.voxel-viewport.is-fullscreen {
+  position: fixed;
+  inset: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  min-height: 0;
+  border-radius: 0;
+  border: 0;
+  z-index: 1500;
+}
+
+html.voxel-fs-lock,
+body.voxel-fs-lock {
+  overflow: hidden !important;
+}
+
+.voxel-viewport.is-fullscreen .voxel-hud-top-left,
+.voxel-viewport:fullscreen .voxel-hud-top-left,
+.voxel-viewport:-webkit-full-screen .voxel-hud-top-left {
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+}
+
+.voxel-viewport.is-fullscreen .voxel-hud-top-right,
+.voxel-viewport:fullscreen .voxel-hud-top-right,
+.voxel-viewport:-webkit-full-screen .voxel-hud-top-right {
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+}
+
+.voxel-viewport.is-fullscreen .voxel-hotbar-wrap,
+.voxel-viewport:fullscreen .voxel-hotbar-wrap,
+.voxel-viewport:-webkit-full-screen .voxel-hotbar-wrap {
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+.voxel-mini-btn[hidden],
+.voxel-hud-chip[hidden],
+.voxel-touch-btn[hidden] {
+  display: none !important;
+}
+
+.voxel-viewport .toast {
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
 }
 
 .voxel-canvas {

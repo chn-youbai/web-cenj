@@ -383,21 +383,111 @@ byId("btnVoxelShare").addEventListener("click", async () => {
   }
 });
 
-// 全屏切换
-function toggleFullscreen(): void {
-  if (document.fullscreenElement) {
-    void document.exitFullscreen();
-  } else {
-    void viewport.requestFullscreen?.();
+// 跨端全屏切换（优先原生 Fullscreen / WebKit Fullscreen，iOS Safari 或受限环境自动降级为 CSS 沉浸全屏）
+type WebkitDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+type WebkitElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+const btnVoxelFullscreen = byId<HTMLButtonElement>("btnVoxelFullscreen");
+let cssFullscreen = false;
+
+function getNativeFullscreenEl(): Element | null {
+  const doc = document as WebkitDocument;
+  return document.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+function isViewportFullscreen(): boolean {
+  return cssFullscreen || getNativeFullscreenEl() === viewport;
+}
+
+function syncFullscreenUi(): void {
+  const nativeFs = getNativeFullscreenEl() === viewport;
+  const active = cssFullscreen || nativeFs;
+  viewport.classList.toggle("is-fullscreen", cssFullscreen && !nativeFs);
+  document.body.classList.toggle("voxel-fs-lock", cssFullscreen && !nativeFs);
+  document.documentElement.classList.toggle("voxel-fs-lock", cssFullscreen && !nativeFs);
+  btnHudExitFs.hidden = !active;
+  btnVoxelFullscreen.textContent = active ? "退出全屏" : "全屏沉浸";
+  engine.resize();
+  window.requestAnimationFrame(() => engine.resize());
+  window.setTimeout(() => engine.resize(), 140);
+}
+
+function enterCssFullscreen(): void {
+  cssFullscreen = true;
+  syncFullscreenUi();
+}
+
+async function enterFullscreen(): Promise<void> {
+  const el = viewport as WebkitElement;
+  const req = el.requestFullscreen ?? el.webkitRequestFullscreen;
+  if (!req) {
+    enterCssFullscreen();
+    return;
+  }
+  try {
+    const result = req.call(el);
+    if (result && typeof (result as Promise<void>).then === "function") {
+      await result;
+    }
+    // 兼容同步版 webkitRequestFullscreen 或被系统静默忽略的场景
+    window.setTimeout(() => {
+      if (getNativeFullscreenEl() !== viewport && !cssFullscreen) {
+        enterCssFullscreen();
+      } else {
+        syncFullscreenUi();
+      }
+    }, 160);
+  } catch {
+    enterCssFullscreen();
   }
 }
 
-byId("btnVoxelFullscreen").addEventListener("click", toggleFullscreen);
+async function exitFullscreen(): Promise<void> {
+  const doc = document as WebkitDocument;
+  if (getNativeFullscreenEl()) {
+    try {
+      const exitFn = document.exitFullscreen ?? doc.webkitExitFullscreen;
+      const result = exitFn?.call(document);
+      if (result && typeof (result as Promise<void>).then === "function") {
+        await result;
+      }
+    } catch {
+      // ignore exit errors and continue clearing CSS fallback
+    }
+  }
+  cssFullscreen = false;
+  syncFullscreenUi();
+}
+
+function toggleFullscreen(): void {
+  if (isViewportFullscreen()) {
+    void exitFullscreen();
+  } else {
+    void enterFullscreen();
+  }
+}
+
+btnVoxelFullscreen.addEventListener("click", toggleFullscreen);
 btnHudExitFs.addEventListener("click", toggleFullscreen);
 document.addEventListener("fullscreenchange", () => {
-  const isFs = document.fullscreenElement === viewport;
-  btnHudExitFs.hidden = !isFs;
-  engine.resize();
+  if (getNativeFullscreenEl() === viewport) {
+    cssFullscreen = false;
+  }
+  syncFullscreenUi();
+});
+document.addEventListener("webkitfullscreenchange", () => {
+  if (getNativeFullscreenEl() === viewport) {
+    cssFullscreen = false;
+  }
+  syncFullscreenUi();
+});
+window.addEventListener("orientationchange", () => {
+  window.setTimeout(() => engine.resize(), 180);
 });
 
 // 画布快捷按钮：回出生点、循环切昼夜
@@ -600,12 +690,15 @@ byId("btnAdminDeleteWorld").addEventListener("click", async () => {
   }
 });
 
-// Esc 关闭弹窗
+// Esc 关闭弹窗或退出 CSS 沉浸全屏
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (!inventoryModal.hidden) closeInventoryModal();
     else if (!createModal.hidden) closeCreateModal();
     else if (!settingsModal.hidden) closeSettingsModal();
+    else if (cssFullscreen && !controls.isPointerLocked()) {
+      void exitFullscreen();
+    }
   }
 });
 

@@ -320,10 +320,13 @@ export class VoxelCloudSync {
       this.currentWorld = resp.world;
 
       const epochChanged = resp.epoch !== this.epoch;
-      if (epochChanged || resp.fullSync || resp.blocks.length > 0) {
+      if (epochChanged) {
         this.epoch = resp.epoch;
         this.revision = resp.revision;
-        this.callbacks.onRemoteDeltas(resp.world, resp.blocks, resp.fullSync || epochChanged);
+        this.callbacks.onRemoteDeltas(resp.world, resp.blocks, true);
+      } else if (resp.blocks.length > 0) {
+        this.revision = Math.max(this.revision, resp.revision);
+        this.callbacks.onRemoteDeltas(resp.world, resp.blocks, false);
       } else {
         this.revision = Math.max(this.revision, resp.revision);
       }

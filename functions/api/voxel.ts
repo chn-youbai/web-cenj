@@ -253,11 +253,14 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     }
 
     const world = toWorldSummary(row);
-    const sinceRaw = Number.parseInt(url.searchParams.get("since") || "0", 10);
+    const hasSince = url.searchParams.has("since");
+    const sinceRaw = hasSince
+      ? Number.parseInt(url.searchParams.get("since") || "", 10)
+      : Number.NaN;
     const clientEpochRaw = Number.parseInt(url.searchParams.get("epoch") || "0", 10);
-    const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
+    const since = Number.isFinite(sinceRaw) && sinceRaw >= 0 ? sinceRaw : -1;
     const epochMatches = clientEpochRaw > 0 && clientEpochRaw === world.epoch;
-    const incremental = since > 0 && epochMatches;
+    const incremental = since >= 0 && epochMatches;
 
     let blocks: VoxelBlockDelta[] = [];
     if (incremental) {
