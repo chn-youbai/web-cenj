@@ -576,3 +576,30 @@ export interface VoxelWorldMutateResponse {
   message?: string;
   error?: string;
 }
+
+/* ---------- 游乐场小游戏云端纪录 (/api/game-records) ---------- */
+export type PlaygroundGameRecordId = "2048" | "puzzle" | "memory";
+
+export interface GameRecordEntry {
+  game_id: PlaygroundGameRecordId;
+  best_value: number;
+  updated_at: number;
+}
+
+export type GameRecordsMap = Record<PlaygroundGameRecordId, GameRecordEntry | null>;
+
+export interface GameRecordsResponse {
+  status: "ok" | "local_only" | "error";
+  records: GameRecordsMap;
+  message?: string;
+  error?: string;
+}
+
+export interface GameRecordSubmitResponse {
+  status: "ok" | "local_only" | "error";
+  updated: boolean;
+  record: GameRecordEntry | null;
+  records: GameRecordsMap;
+  message?: string;
+  error?: string;
+}

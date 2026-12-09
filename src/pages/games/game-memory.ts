@@ -1,5 +1,13 @@
-import { getStorageItem, setStorageItem } from "@/core/storage";
 import { EMBEDDED_IMAGES, getImageUrl } from "../gallery/photos";
+import {
+  formatRecordValue,
+  getCloudRecordValue,
+  getLocalRecord,
+  isCloudLoaded,
+  submitCloudRecord,
+  subscribeCloudRecords,
+  updateLocalRecord,
+} from "./records";
 
 export interface MemoryCard {
   id: number;
@@ -7,8 +15,6 @@ export interface MemoryCard {
   imageUrl: string;
   matched: boolean;
 }
-
-const BEST_MEMORY_KEY = "cenj_game_memory_best_v1";
 
 export function createMemoryDeck(pairCount: number): MemoryCard[] {
   const pool = [...EMBEDDED_IMAGES];
@@ -81,13 +87,14 @@ export function mountMemoryGame(container: HTMLElement): void {
   let roundId = 0;
   let mismatchTimer: number | null = null;
   let cardButtons: HTMLButtonElement[] = [];
-  let bestMoves = Number.parseInt(getStorageItem(BEST_MEMORY_KEY) || "0", 10) || 0;
+  let localBest = getLocalRecord("memory");
 
   container.innerHTML = `
     <div class="game-head">
       <div class="game-stats">
         <div class="stat-pill"><span>翻牌步数</span><strong id="memMoves">0</strong></div>
-        <div class="stat-pill"><span>最佳纪录</span><strong id="memBest">${bestMoves > 0 ? `${bestMoves} 步` : "--"}</strong></div>
+        <div class="stat-pill"><span>本地纪录</span><strong id="memBest">${formatRecordValue("memory", localBest)}</strong></div>
+        <div class="stat-pill cloud"><span>云端纪录</span><strong id="memCloudBest">${isCloudLoaded() ? formatRecordValue("memory", getCloudRecordValue("memory")) : "…"}</strong></div>
       </div>
       <div class="game-actions">
         <button type="button" class="game-btn" id="memModeBtn">4×4 (8对)</button>
@@ -116,6 +123,7 @@ export function mountMemoryGame(container: HTMLElement): void {
   const gridEl = container.querySelector<HTMLElement>("#memoryGrid");
   const movesEl = container.querySelector<HTMLElement>("#memMoves");
   const bestEl = container.querySelector<HTMLElement>("#memBest");
+  const cloudBestEl = container.querySelector<HTMLElement>("#memCloudBest");
   const modeBtn = container.querySelector<HTMLButtonElement>("#memModeBtn");
   const winOverlay = container.querySelector<HTMLElement>("#memWinOverlay");
   const winSummary = container.querySelector<HTMLElement>("#memWinSummary");
@@ -123,10 +131,17 @@ export function mountMemoryGame(container: HTMLElement): void {
   const preloadText = container.querySelector<HTMLElement>("#memPreloadText");
   const preloadFill = container.querySelector<HTMLElement>("#memPreloadFill");
 
+  subscribeCloudRecords((records, loaded) => {
+    if (!cloudBestEl) return;
+    cloudBestEl.textContent = loaded
+      ? formatRecordValue("memory", records.memory?.best_value ?? null)
+      : "…";
+  });
+
   function syncMeta(): void {
     const allMatched = deck.every((c) => c.matched);
     if (movesEl) movesEl.textContent = String(moves);
-    if (bestEl) bestEl.textContent = bestMoves > 0 ? `${bestMoves} 步` : "--";
+    if (bestEl) bestEl.textContent = formatRecordValue("memory", localBest);
     if (modeBtn) modeBtn.textContent = pairCount === 8 ? "4×4 (8对)" : "4×5 (10对)";
     if (winOverlay) winOverlay.hidden = !allMatched;
     if (winSummary && allMatched) {
@@ -239,9 +254,10 @@ export function mountMemoryGame(container: HTMLElement): void {
         second.matched = true;
         flippedIndices = [];
         locked = false;
-        if (deck.every((c) => c.matched) && (bestMoves === 0 || moves < bestMoves)) {
-          bestMoves = moves;
-          setStorageItem(BEST_MEMORY_KEY, String(bestMoves));
+        if (deck.every((c) => c.matched)) {
+          const localRes = updateLocalRecord("memory", moves);
+          localBest = localRes.best;
+          void submitCloudRecord("memory", moves);
         }
         syncCardsDOM();
         syncMeta();

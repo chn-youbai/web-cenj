@@ -1,9 +1,16 @@
-import { getStorageItem, setStorageItem } from "@/core/storage";
+import {
+  flushScheduledCloudSubmit,
+  formatRecordValue,
+  getCloudRecordValue,
+  getLocalRecord,
+  isCloudLoaded,
+  scheduleCloudRecordSubmit,
+  subscribeCloudRecords,
+  updateLocalRecord,
+} from "./records";
 
 export type Direction2048 = "up" | "down" | "left" | "right";
 export type Grid2048 = number[][];
-
-const BEST_SCORE_KEY = "cenj_game_2048_best_v1";
 
 export function createEmptyGrid(): Grid2048 {
   return Array.from({ length: 4 }, () => [0, 0, 0, 0]);
@@ -109,7 +116,7 @@ export function mount2048Game(container: HTMLElement): void {
   let prevGrid: Grid2048 | null = null;
   let score = 0;
   let prevScore = 0;
-  let bestScore = Number.parseInt(getStorageItem(BEST_SCORE_KEY) || "0", 10) || 0;
+  let localBest = getLocalRecord("2048") ?? 0;
 
   spawnRandomTile(grid);
   spawnRandomTile(grid);
@@ -118,7 +125,8 @@ export function mount2048Game(container: HTMLElement): void {
     <div class="game-head">
       <div class="game-stats">
         <div class="stat-pill"><span>当前得分</span><strong id="g2048Score">0</strong></div>
-        <div class="stat-pill"><span>最高纪录</span><strong id="g2048Best">${bestScore}</strong></div>
+        <div class="stat-pill"><span>本地纪录</span><strong id="g2048Best">${localBest}</strong></div>
+        <div class="stat-pill cloud"><span>云端纪录</span><strong id="g2048CloudBest">${isCloudLoaded() ? formatRecordValue("2048", getCloudRecordValue("2048")) : "…"}</strong></div>
       </div>
       <div class="game-actions">
         <button type="button" class="game-btn" id="g2048UndoBtn" disabled>撤回</button>
@@ -138,8 +146,16 @@ export function mount2048Game(container: HTMLElement): void {
   const boardEl = container.querySelector<HTMLElement>("#g2048Board");
   const scoreEl = container.querySelector<HTMLElement>("#g2048Score");
   const bestEl = container.querySelector<HTMLElement>("#g2048Best");
+  const cloudBestEl = container.querySelector<HTMLElement>("#g2048CloudBest");
   const undoBtn = container.querySelector<HTMLButtonElement>("#g2048UndoBtn");
   const overOverlay = container.querySelector<HTMLElement>("#g2048OverOverlay");
+
+  subscribeCloudRecords((records, loaded) => {
+    if (!cloudBestEl) return;
+    cloudBestEl.textContent = loaded
+      ? formatRecordValue("2048", records["2048"]?.best_value ?? null)
+      : "…";
+  });
 
   function render(): void {
     if (!boardEl) return;
@@ -156,7 +172,7 @@ export function mount2048Game(container: HTMLElement): void {
     boardEl.innerHTML = cells.join("");
 
     if (scoreEl) scoreEl.textContent = String(score);
-    if (bestEl) bestEl.textContent = String(bestScore);
+    if (bestEl) bestEl.textContent = String(localBest);
     if (undoBtn) undoBtn.disabled = prevGrid === null;
     if (overOverlay) overOverlay.hidden = hasAvailableMoves(grid);
   }
@@ -171,14 +187,22 @@ export function mount2048Game(container: HTMLElement): void {
     score += res.gained;
     spawnRandomTile(grid);
 
-    if (score > bestScore) {
-      bestScore = score;
-      setStorageItem(BEST_SCORE_KEY, String(bestScore));
+    const localRes = updateLocalRecord("2048", score);
+    localBest = localRes.best ?? localBest;
+
+    const gameOver = !hasAvailableMoves(grid);
+    if (gameOver) {
+      flushScheduledCloudSubmit("2048", score);
+    } else if (score > 0) {
+      scheduleCloudRecordSubmit("2048", score);
     }
     render();
   }
 
   function restart(): void {
+    if (score > 0) {
+      flushScheduledCloudSubmit("2048", score);
+    }
     grid = createEmptyGrid();
     prevGrid = null;
     score = 0;

@@ -1,4 +1,13 @@
 import { EMBEDDED_IMAGES, getImageUrl } from "../gallery/photos";
+import {
+  formatRecordValue,
+  getCloudRecordValue,
+  getLocalRecord,
+  isCloudLoaded,
+  submitCloudRecord,
+  subscribeCloudRecords,
+  updateLocalRecord,
+} from "./records";
 
 export function createSolvedPuzzle(size: number): number[] {
   const total = size * size;
@@ -299,6 +308,7 @@ export function mountAerialPuzzleGame(container: HTMLElement): void {
   let hintTileIdx: number | null = null;
   let cachedSolution: number[] | null = null;
   let autoSolveTimer: number | null = null;
+  let localBest = getLocalRecord("puzzle");
 
   function currentImageUrl(): string {
     const name = EMBEDDED_IMAGES[imageIndex] ?? EMBEDDED_IMAGES[0] ?? "100.jpg";
@@ -310,6 +320,8 @@ export function mountAerialPuzzleGame(container: HTMLElement): void {
       <div class="game-stats">
         <div class="stat-pill"><span>步数</span><strong id="puzzleMoves">0</strong></div>
         <div class="stat-pill"><span>图号</span><strong id="puzzleImgIdx">#1</strong></div>
+        <div class="stat-pill"><span>本地纪录</span><strong id="puzzleBest">${formatRecordValue("puzzle", localBest)}</strong></div>
+        <div class="stat-pill cloud"><span>云端纪录</span><strong id="puzzleCloudBest">${isCloudLoaded() ? formatRecordValue("puzzle", getCloudRecordValue("puzzle")) : "…"}</strong></div>
       </div>
       <div class="game-actions">
         <button type="button" class="game-btn" id="puzzleSizeBtn">3×3 休闲</button>
@@ -337,6 +349,8 @@ export function mountAerialPuzzleGame(container: HTMLElement): void {
   const boardEl = container.querySelector<HTMLElement>("#puzzleBoard");
   const movesEl = container.querySelector<HTMLElement>("#puzzleMoves");
   const idxEl = container.querySelector<HTMLElement>("#puzzleImgIdx");
+  const bestEl = container.querySelector<HTMLElement>("#puzzleBest");
+  const cloudBestEl = container.querySelector<HTMLElement>("#puzzleCloudBest");
   const sizeBtn = container.querySelector<HTMLButtonElement>("#puzzleSizeBtn");
   const previewBtn = container.querySelector<HTMLButtonElement>("#puzzlePreviewBtn");
   const numBtn = container.querySelector<HTMLButtonElement>("#puzzleNumBtn");
@@ -347,6 +361,13 @@ export function mountAerialPuzzleGame(container: HTMLElement): void {
   const winOverlay = container.querySelector<HTMLElement>("#puzzleWinOverlay");
   const winSummary = container.querySelector<HTMLElement>("#puzzleWinSummary");
   const tipEl = container.querySelector<HTMLElement>("#puzzleTip");
+
+  subscribeCloudRecords((records, loaded) => {
+    if (!cloudBestEl) return;
+    cloudBestEl.textContent = loaded
+      ? formatRecordValue("puzzle", records.puzzle?.best_value ?? null)
+      : "…";
+  });
 
   function stopAutoSolve(): void {
     if (autoSolveTimer !== null) {
@@ -413,6 +434,11 @@ export function mountAerialPuzzleGame(container: HTMLElement): void {
         hintTileIdx = null;
         moves += 1;
         won = isPuzzleSolved(board);
+        if (won) {
+          const localRes = updateLocalRecord("puzzle", moves);
+          localBest = localRes.best;
+          void submitCloudRecord("puzzle", moves);
+        }
         render();
       });
     }
@@ -420,6 +446,7 @@ export function mountAerialPuzzleGame(container: HTMLElement): void {
     const isAutoSolving = autoSolveTimer !== null;
     if (movesEl) movesEl.textContent = String(moves);
     if (idxEl) idxEl.textContent = `#${imageIndex + 1}`;
+    if (bestEl) bestEl.textContent = formatRecordValue("puzzle", localBest);
     if (sizeBtn) sizeBtn.textContent = size === 3 ? "3×3 休闲" : "4×4 挑战";
     if (previewBtn) {
       previewBtn.textContent = showPreview ? "收起原图" : "看原图";

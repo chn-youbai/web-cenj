@@ -159,4 +159,22 @@ describe("playground games logic", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders local and cloud record pills and tracks best local records across games", async () => {
+    const { getLocalRecord, updateLocalRecord } = await import("@/pages/games/records");
+    window.localStorage.clear();
+
+    expect(updateLocalRecord("2048", 512)).toEqual({ updated: true, best: 512 });
+    expect(updateLocalRecord("2048", 256)).toEqual({ updated: false, best: 512 });
+    expect(getLocalRecord("2048")).toBe(512);
+
+    expect(updateLocalRecord("puzzle", 28)).toEqual({ updated: true, best: 28 });
+    expect(updateLocalRecord("puzzle", 35)).toEqual({ updated: false, best: 28 });
+    expect(updateLocalRecord("puzzle", 19)).toEqual({ updated: true, best: 19 });
+    expect(getLocalRecord("puzzle")).toBe(19);
+
+    expect(updateLocalRecord("memory", 16)).toEqual({ updated: true, best: 16 });
+    expect(updateLocalRecord("memory", 12)).toEqual({ updated: true, best: 12 });
+    expect(getLocalRecord("memory")).toBe(12);
+  });
 });

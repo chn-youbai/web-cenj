@@ -574,3 +574,28 @@ async function initVoxelTablesOnce(db: D1Database): Promise<void> {
     .bind(DEFAULT_VOXEL_WORLD_ID, DEFAULT_VOXEL_WORLD_NAME, DEFAULT_VOXEL_WORLD_SEED, now, now)
     .run();
 }
+
+const gameRecordsReadyDbs = new WeakMap<object, Promise<void>>();
+
+export async function ensureGameRecordsTable(db: D1Database): Promise<void> {
+  const existing = gameRecordsReadyDbs.get(db);
+  if (existing) {
+    return existing;
+  }
+  const initPromise = db
+    .prepare(`
+      CREATE TABLE IF NOT EXISTS game_records (
+        game_id TEXT PRIMARY KEY,
+        best_value INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+    .run()
+    .then(() => undefined)
+    .catch((err) => {
+      gameRecordsReadyDbs.delete(db);
+      throw err;
+    });
+  gameRecordsReadyDbs.set(db, initPromise);
+  return initPromise;
+}

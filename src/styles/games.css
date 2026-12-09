@@ -120,6 +120,7 @@ body {
 .game-stats {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -141,6 +142,15 @@ body {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--c-label);
+}
+
+.stat-pill.cloud {
+  border-color: rgba(217, 119, 87, 0.28);
+  background: var(--c-accent-soft);
+}
+
+.stat-pill.cloud strong {
+  color: var(--c-accent);
 }
 
 .game-actions {

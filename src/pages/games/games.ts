@@ -2,6 +2,7 @@ import { getStorageItem, setStorageItem } from "@/core/storage";
 import { mount2048Game } from "./game-2048";
 import { mountMemoryGame } from "./game-memory";
 import { mountAerialPuzzleGame } from "./game-puzzle";
+import { initCloudRecords } from "./records";
 
 export type PlaygroundGameId = "2048" | "puzzle" | "memory";
 
@@ -10,6 +11,8 @@ const GAME_TAB_KEY = "cenj_home_game_tab_v1";
 export function initPlayground(): void {
   const root = document.getElementById("playgroundSection");
   if (!root) return;
+
+  void initCloudRecords();
 
   const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-game-tab]"));
   const panels: Record<PlaygroundGameId, HTMLElement | null> = {
