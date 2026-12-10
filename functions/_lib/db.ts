@@ -599,3 +599,69 @@ export async function ensureGameRecordsTable(db: D1Database): Promise<void> {
   gameRecordsReadyDbs.set(db, initPromise);
   return initPromise;
 }
+
+export const DEFAULT_SIGN_BOARD_ID = "main";
+
+const signReadyDbs = new WeakMap<object, Promise<void>>();
+
+export async function ensureSignTables(db: D1Database): Promise<void> {
+  const existing = signReadyDbs.get(db);
+  if (existing) {
+    return existing;
+  }
+  const initPromise = initSignTablesOnce(db).catch((err) => {
+    signReadyDbs.delete(db);
+    throw err;
+  });
+  signReadyDbs.set(db, initPromise);
+  return initPromise;
+}
+
+async function initSignTablesOnce(db: D1Database): Promise<void> {
+  await Promise.all([
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS sign_board_meta (
+        id TEXT PRIMARY KEY,
+        is_locked INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 0,
+        epoch INTEGER NOT NULL DEFAULT 1,
+        active_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+      .run(),
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS sign_strokes (
+        id TEXT PRIMARY KEY,
+        brush TEXT NOT NULL,
+        color TEXT NOT NULL,
+        size REAL NOT NULL,
+        points_json TEXT NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        rev INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+      .run(),
+  ]);
+
+  await Promise.all([
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_sign_strokes_rev ON sign_strokes(rev)").run(),
+    db
+      .prepare("CREATE INDEX IF NOT EXISTS idx_sign_strokes_del_rev ON sign_strokes(deleted, rev)")
+      .run(),
+  ]);
+
+  const now = Date.now();
+  await db
+    .prepare(`
+      INSERT OR IGNORE INTO sign_board_meta
+        (id, is_locked, revision, epoch, active_count, updated_at)
+      VALUES (?, 0, 0, 1, 0, ?)
+    `)
+    .bind(DEFAULT_SIGN_BOARD_ID, now)
+    .run();
+}

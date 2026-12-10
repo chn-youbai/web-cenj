@@ -603,3 +603,57 @@ export interface GameRecordSubmitResponse {
   message?: string;
   error?: string;
 }
+
+/* ---------- 游乐场无限画布签名展板 (/api/sign) ---------- */
+export type SignBrushType = "fountain" | "marker" | "highlighter";
+
+export interface SignStroke {
+  id: string;
+  brush: SignBrushType;
+  color: string;
+  size: number;
+  points: number[];
+  created_at: number;
+  rev?: number;
+}
+
+export type SignOp = { type: "put"; stroke: SignStroke } | { type: "delete"; id: string };
+
+export interface SignBoardSummary {
+  id: string;
+  is_locked: boolean;
+  revision: number;
+  epoch: number;
+  active_count: number;
+  updated_at: number;
+}
+
+export interface SignBoardStateResponse {
+  status: "ok" | "local_only" | "error";
+  isAdmin: boolean;
+  board: SignBoardSummary;
+  strokes: SignStroke[];
+  deletedIds: string[];
+  fullSync: boolean;
+  revision: number;
+  epoch: number;
+  message?: string;
+  error?: string;
+}
+
+export interface SignOpsResponse {
+  status: "ok" | "local_only" | "error";
+  revision: number;
+  epoch: number;
+  applied: number;
+  activeCount: number;
+  message?: string;
+  error?: string;
+}
+
+export interface SignBoardMutateResponse {
+  status: "ok" | "error";
+  board?: SignBoardSummary;
+  message?: string;
+  error?: string;
+}

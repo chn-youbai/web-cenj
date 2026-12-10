@@ -27,7 +27,7 @@
 1. **页面初始化流**：每个 `*.html` 在 `<head>` 先通过一段内联脚本读取 `localStorage["cenj_theme_v1"]` 与 `prefers-color-scheme` 预设 `data-theme="light|dark"` 防白屏闪烁；随后加载页面入口 `src/pages/<page>/main.ts` → 调用 `initAppShell({ activePage })` → 挂载侧边栏 / 移动顶栏 / 主题监听（[`src/core/theme.ts`](./src/core/theme.ts)）/ 命令面板（[`src/core/command-palette.ts`](./src/core/command-palette.ts)）。
 2. **认证鉴权流（Fail-Closed）**：所有受保护接口（`/api/auth`、`/api/subscription`、`/api/videos` 写操作、`/api/board` 删除、`/api/takeout` 与 `/api/clash`）均通过 [`functions/_lib/auth.ts`](./functions/_lib/auth.ts) 执行常量时间字符串比对（`safeEqual`）。若 Cloudflare Pages 环境变量未注入对应密钥，服务端直接返回 `503` 拒绝访问，前端无任何默认兜底密码。
 3. **搜索与隐藏入口流**：
-   - 可见导航（[`NAV_ITEMS`](./src/core/nav-config.ts)）共包含 **5 组 10 项**：首页、英语查词、智能过词、视界画廊、资源网盘、2048、航拍拼图、记忆翻卡、3D 展厅、方块世界（原「投递视频」已合并入视界画廊，`upload.html` 保留跳转兼容）。
+   - 可见导航（[`NAV_ITEMS`](./src/core/nav-config.ts)）共包含 **5 组 11 项**：首页、英语查词、智能过词、视界画廊、资源网盘、2048、航拍拼图、记忆翻卡、3D 展厅、方块世界、签名展板（原「投递视频」已合并入视界画廊，`upload.html` 保留跳转兼容）。
    - **4 个隐藏工具**（[`takeout.html`](./takeout.html)、[`board.html`](./board.html)、[`clash.html`](./clash.html)、[`key.html`](./key.html)）不在任何菜单或提示文案中暴露，仅当用户在首页 Omnibox 或全局命令面板**精确完整输入** `/bill`、`/msg`、`/clash`、`/key` 时，由 `matchSlashCommands()` 匹配触发跳转。
 
 ---
@@ -45,10 +45,11 @@ web-cenj/
 ├── games.html                    # 7. 独立摸鱼游乐场（2048 / 航拍拼图 / 记忆翻卡，支持 ?tab=）
 ├── models.html                   # 8. 3D 展厅（Three.js 多文件模型独立展台，?model= 切换 + 一键全屏）
 ├── voxel.html                    # 9. 方块世界（Three.js 第一人称多人共创体素沙盒，D1 增量云同步 + 昼夜光影）
-├── takeout.html                  # 10. [隐藏] 沙县外卖多人记账助手（/bill）
-├── board.html                    # 11. [隐藏] 秘密留言板（/msg）
-├── clash.html                    # 12. [隐藏] Windows PC Clash Verge 远程控台（/clash）
-├── key.html                      # 13. [隐藏] 私人订阅（永久+临时）与美区 Apple ID 中枢（/key）
+├── sign.html                     # 10. 签名展板（全站共享无限矢量画布签名墙，D1 增量同步 + 开放整笔橡皮擦）
+├── takeout.html                  # 11. [隐藏] 沙县外卖多人记账助手（/bill）
+├── board.html                    # 12. [隐藏] 秘密留言板（/msg）
+├── clash.html                    # 13. [隐藏] Windows PC Clash Verge 远程控台（/clash）
+├── key.html                      # 14. [隐藏] 私人订阅（永久+临时）与美区 Apple ID 中枢（/key）
 │
 ├── public/
 │   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
@@ -75,6 +76,7 @@ web-cenj/
 │   │   ├── games/                # main.ts, games.ts（Tab 与侧栏同步）, records.ts（本地+云端纪录）, game-2048.ts, game-puzzle.ts, game-memory.ts
 │   │   ├── models/               # main.ts, manifest.ts（3D 展厅模型清单与切换/全屏控制）
 │   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, controls.ts, renderer.ts, sync.ts
+│   │   ├── sign/                 # main.ts, stroke-math.ts, canvas-renderer.ts, sync.ts（无限画布签名展板与 D1 增量同步）
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
@@ -84,14 +86,14 @@ web-cenj/
 │   │   ├── board/                # main.ts, identity.ts, messages.ts
 │   │   └── clash/                # main.ts, api.ts, auth.ts, renderers.ts
 │   │
-│   └── styles/                   # base.css + shell.css + 各页面独立 CSS（含 voxel.css）
+│   └── styles/                   # base.css + shell.css + 各页面独立 CSS（含 voxel.css、sign.css）
 │
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
 │   ├── _lib/                     # auth.ts, db.ts, env.ts, http.ts, pan-auth.ts, pan-storage.ts
 │   ├── dav/                      # [[path]].ts（标准 WebDAV 服务端 /dav/public/ & /dav/private/）
 │   └── api/                      # auth, board, clash, click, derivatives, download, media, media-file, pan, pan-clips,
-│                                 # pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sub, sub-links,
+│                                 # pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sign, sub, sub-links,
 │                                 # subscription, takeout, upload-asset, video, videos, vocab, voxel, [[catchall]]
 │
 ├── data/
@@ -102,9 +104,9 @@ web-cenj/
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
 ├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具
-├── tests/                        # Vitest 单元测试（含 voxel-engine.test.ts、functions-voxel.test.ts 等）
+├── tests/                        # Vitest 单元测试（含 sign-math.test.ts、functions-sign.test.ts、voxel-engine.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
-├── vite.config.ts                # 13 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
+├── vite.config.ts                # 14 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
 ├── wrangler.jsonc                # Pages 构建目录 dist + D1 (web-vocab-db) + KV (CLICKS_KV) 绑定配置
 ├── biome.json                    # Biome 规则（注意忽略了 *.html、scripts、data、public）
 └── .env.example                  # Cloudflare 环境变量清单模板
@@ -177,10 +179,11 @@ npm run format && npm run check
 | `/api/sub-links` | `GET`, `POST`, `PATCH`, `DELETE` | `ADMIN_PASSWORD` | 临时私人订阅链接生成、状态查询、吊销与删除 |
 | `/api/voxel` | `GET`, `POST`, `PATCH`, `DELETE` | 浏览/建造/新建世界公开；锁定/重置/删除需 `ADMIN_PASSWORD` | 方块世界公共沙盒 D1 增量方块同步（单次 ≤ 100 块、单调 `revision` + `epoch` 重置检测、自动预置 `public-oasis`） |
 | `/api/game-records` | `GET`, `POST` | 公开（匿名静默刷新） | 游乐场小游戏（`2048` 最高分、`puzzle` / `memory` 最少步数）全站共享 D1 云端纪录读写 |
+| `/api/sign` | `GET`, `POST`, `PATCH` | 全站浏览/书写/擦除公开；锁定/清空需 `ADMIN_PASSWORD` | 签名展板共享无限矢量画布 D1 增量同步（单次 ≤ 50 笔 `put/delete`、墓碑 `deletedIds` 同步、只读锁定与 `epoch` 清空重置） |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
 ### D1 数据库初始化与词库脚本（[`data/schema.sql`](./data/schema.sql)）
-D1 核心表：`textbook_words`、`word_derivatives`、`site_stats`、`videos`、`clash_control`、`recite_sync`、`guestbook_messages`，以及按需幂等自动创建的网盘表（`pan_files`、`pan_blobs`、`pan_meta`、`pan_clips` via [`ensurePanTables`](./functions/_lib/db.ts) & [`ensurePanClipsTable`](./functions/_lib/db.ts)）、画廊媒体表（`media_items`、`media_blobs`、`media_thumbs`、`media_meta` via [`ensureGalleryTables`](./functions/_lib/db.ts)）、临时订阅链接表 `sub_temp_links`（[`ensureSubLinksTable`](./functions/_lib/db.ts)）、外卖账本表 `takeout_ledger`（[`ensureTakeoutTable`](./functions/_lib/db.ts)）、方块世界公共沙盒表 `voxel_worlds` / `voxel_blocks`（[`ensureVoxelTables`](./functions/_lib/db.ts)）与游乐场小游戏纪录表 `game_records`（[`ensureGameRecordsTable`](./functions/_lib/db.ts)）。初始化与词库维护命令：
+D1 核心表：`textbook_words`、`word_derivatives`、`site_stats`、`videos`、`clash_control`、`recite_sync`、`guestbook_messages`，以及按需幂等自动创建的网盘表（`pan_files`、`pan_blobs`、`pan_meta`、`pan_clips` via [`ensurePanTables`](./functions/_lib/db.ts) & [`ensurePanClipsTable`](./functions/_lib/db.ts)）、画廊媒体表（`media_items`、`media_blobs`、`media_thumbs`、`media_meta` via [`ensureGalleryTables`](./functions/_lib/db.ts)）、临时订阅链接表 `sub_temp_links`（[`ensureSubLinksTable`](./functions/_lib/db.ts)）、外卖账本表 `takeout_ledger`（[`ensureTakeoutTable`](./functions/_lib/db.ts)）、方块世界公共沙盒表 `voxel_worlds` / `voxel_blocks`（[`ensureVoxelTables`](./functions/_lib/db.ts)）、游乐场小游戏纪录表 `game_records`（[`ensureGameRecordsTable`](./functions/_lib/db.ts)）与签名展板表 `sign_board_meta` / `sign_strokes`（[`ensureSignTables`](./functions/_lib/db.ts)）。初始化与词库维护命令：
 ```bash
 npx wrangler d1 execute web-vocab-db --remote --file=data/schema.sql
 python scripts/seed_d1.py
@@ -215,6 +218,7 @@ python scripts/verify_vocab.py
   - **3D 展厅独立展示页（[`models.html`](./models.html) / [`src/pages/models/manifest.ts`](./src/pages/models/manifest.ts) / `public/models/`）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增「3D 展厅」入口，支持将多文件 HTML + Three.js + `.glb`/`.gltf` 模型原样放入 `public/models/<slug>/` 并在 `MODELS` 清单注册，提供模型切换栏（`?model=` 路由）、重新加载、新窗口打开与一键全屏查看；已接入首个展品 `signature-pen`（零伍 · 直液式精密签字笔）。
   - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式），点餐台支持页头一键切换「**纸感清单**（默认无卡片 1px 细线双列清单）」与「**平台点餐**（店铺门头 + 左竖排分类滚动联动 + 右分组餐品卡片 + 原地 `−/+` 步进器与选规格角标 + 移动端黑金/赤陶悬浮购物车胶囊与上拉抽屉）」两套 UI；内置「沙县小吃」与「馍到 · 脆皮肉夹馍」完整菜单并支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、双微信文案（给店家合并下单 vs 给群友分账）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 版本号（`revision`）强一致同步并自动从旧 KV 无损迁移。
   - **方块世界多人共创体素沙盒（[`voxel.html`](./voxel.html) / `src/pages/voxel/*` / [`functions/api/voxel.ts`](./functions/api/voxel.ts)）**：在侧边栏「04 游乐场」新增独立全屏页面（`three` 经 Vite Rollup 自动独立拆包，不影响全站其他页面体积）；实现 `16×64×16` Chunk 分块管理、Face Culling 邻面剔除 + Per-Vertex AO 角落光影 + 三通道材质（不透明 / 镂空树叶 / 半透明水与玻璃）、零外部图片依赖的程序化 16×16 像素贴图图集与 3D 等轴测方块缩略图（16 种方块）、确定性 2D Perlin 梯度噪声地形（丘陵、湖泊、跨区块无缝树木与飘浮云层）、动态昼夜光影循环、3D DDA 精确射线拾取、AABB 碰撞行走/游泳/双击空格自由飞行；视口内采用经典 Minecraft 像素立体 UI（第一人称右下角手持 3D 方块 [`hand.ts`](./src/pages/voxel/hand.ts) 含走路晃动/切块下沉/挥手动画、反色十字准星、水下蓝雾滤镜、基岩版坐标条 + `F3` Java 调试屏、经典灰石纹理游戏菜单与跳动黄色标语、厚白 3D 选框 9 格快捷栏 + `···` 入口、`#c6c6c6` 灰石创造模式物品栏 + 快捷栏编排 + 黑紫悬浮提示条，以及 MCPE 像素十字方向盘与方块触屏键，兼容原生/WebKit 与 CSS 沉浸全屏）；后端通过 Cloudflare D1 `voxel_worlds` + `voxel_blocks` 实现公共沙盒增量同步（500ms 防抖批量提交 ≤ 100 块、3.5 秒周期增量轮询多人共创、`?world=` 分享链接、管理员一键锁定只读展览/重置世界/删除世界，以及无 D1 时的 `localStorage` 离线自动降级）。
+  - **签名展板无限画布（[`sign.html`](./sign.html) / `src/pages/sign/*` / [`functions/api/sign.ts`](./functions/api/sign.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增全站共享单画布无限矢量签名墙；支持钢笔（速度+压感动态出锋）/ 马克笔 / 荧光笔三笔刷、自适应明暗主题反色主墨与 5 组色板+自选色、点阵/方格/纯白三底纹、视锥包围盒裁剪渲染与高 DPR 自适应、指针为中心滚轮缩放 + 空格/中键/右键拖移 + 移动端单指书写/双指缩放防误触撤点、可折叠交互式雷达缩略图、一键回原点/全览墨迹/`?x=&y=&z=` 分享视角链接/PNG 导出与跨端沉浸全屏；完全开放公共整笔橡皮擦与本地撤销/重做（可跨云端恢复被擦笔迹），并通过 Cloudflare D1 `sign_board_meta` + `sign_strokes` 实现 400ms 防抖批量 `put/delete` 与 3.5 秒 `deletedIds` 墓碑增量同步（支持管理员一键锁定只读展览、清空并递增 `epoch` 通知全端重置、导出完整 JSON 备份及无 D1 离线降级）。
 - **待收尾 / 可选清理事项**：
   1. **仓库内历史遗留冗余资产（非功能阻塞，但可择机清理）**：
      - [`src/styles/index.css`](./src/styles/index.css#L974-L1229) 末尾仍残留约 250 行旧版游乐场（`.g2048-*`、`.puzzle-*`、`.memory-*`）CSS 样式；游乐场已独立使用 [`src/styles/games.css`](./src/styles/games.css)。

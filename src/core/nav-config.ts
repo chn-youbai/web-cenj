@@ -16,6 +16,7 @@ export type PageId =
   | "game-memory"
   | "models"
   | "voxel"
+  | "sign"
   | "takeout"
   | "board"
   | "clash"
@@ -194,6 +195,31 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
     ],
     iconSvg:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/><path d="M8 5.25l8 4.5M16 5.25l-8 4.5"/></svg>',
+  },
+  {
+    id: "sign",
+    label: "签名展板",
+    shortLabel: "签名",
+    subtitle: "无限画布 · 多人手写涂鸦墙",
+    href: "./sign.html",
+    group: "playground",
+    keywords: [
+      "sign",
+      "signature",
+      "board",
+      "draw",
+      "canvas",
+      "whiteboard",
+      "签名",
+      "签名板",
+      "签名展板",
+      "涂鸦",
+      "画板",
+      "手写",
+      "游乐场",
+    ],
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>',
   },
 ] as const;
 

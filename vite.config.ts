@@ -57,6 +57,7 @@ export default defineConfig({
         games: resolve(__dirname, "games.html"),
         models: resolve(__dirname, "models.html"),
         voxel: resolve(__dirname, "voxel.html"),
+        sign: resolve(__dirname, "sign.html"),
         takeout: resolve(__dirname, "takeout.html"),
         recite: resolve(__dirname, "recite.html"),
         vocab: resolve(__dirname, "vocab.html"),

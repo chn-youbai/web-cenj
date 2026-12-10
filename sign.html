@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#faf9f5">
+  <meta name="description" content="签名展板 · 全站共享无限矢量画布，支持锋芒钢笔/马克笔/荧光笔、滚轮与双指缩放漫游、开放橡皮擦与 Cloudflare D1 云端同步。">
+  <title>签名展板 · Cenj</title>
+  <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
+  <script>
+    (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
+  </script>
+  <link rel="stylesheet" href="./src/styles/base.css">
+  <link rel="stylesheet" href="./src/styles/shell.css">
+  <link rel="stylesheet" href="./src/styles/sign.css">
+</head>
+<body>
+  <main class="sign-stage">
+    <header class="sign-header">
+      <div class="sign-header-left">
+        <div class="sign-eyebrow">INFINITE SIGNATURE CANVAS · PUBLIC WHITEBOARD</div>
+        <div class="sign-title-row">
+          <h1 class="sign-title">签名展板</h1>
+          <span class="sign-sync-pill" id="signSyncPill" data-state="loading">
+            <span class="sign-sync-dot" aria-hidden="true"></span>
+            <span id="signSyncText">连接云端…</span>
+          </span>
+          <span class="sign-count-pill" id="signCountChip">0 笔墨迹</span>
+        </div>
+      </div>
+
+      <div class="sign-actions">
+        <button type="button" class="sign-act-btn" id="btnSignOrigin" title="回到世界原点 (0, 0)">回原点</button>
+        <button type="button" class="sign-act-btn" id="btnSignFitAll" title="缩放并居中查看全部墨迹">全览墨迹</button>
+        <button type="button" class="sign-act-btn" id="btnSignShare" title="复制带当前坐标视角的链接">分享视角</button>
+        <button type="button" class="sign-act-btn" id="btnSignExportPng" title="将当前画布视野导出为高清 PNG">导出 PNG</button>
+        <button type="button" class="sign-act-btn" id="btnSignSettings">管理 / 设置</button>
+        <button type="button" class="sign-act-btn primary" id="btnSignFullscreen">全屏沉浸</button>
+      </div>
+    </header>
+
+    <section class="sign-viewport" id="signViewport" data-tool="pen" aria-label="无限签名画布">
+      <canvas id="signCanvas" class="sign-canvas"></canvas>
+
+      <!-- 左上角坐标与只读提示 -->
+      <div class="sign-hud-top-left">
+        <div class="sign-hud-chip" id="signCoordChip">XY 0, 0 · 100%</div>
+        <div class="sign-hud-chip readonly" id="signReadonlyBanner" hidden>只读展览模式（管理员已锁定）</div>
+      </div>
+
+      <!-- 右上角全屏退出钮与快捷键提示 -->
+      <div class="sign-hud-top-right">
+        <button type="button" class="sign-hud-btn" id="btnHudZoomOut" title="缩小 (-)">−</button>
+        <button type="button" class="sign-hud-btn" id="btnHudZoomReset" title="重置 100% 缩放">100%</button>
+        <button type="button" class="sign-hud-btn" id="btnHudZoomIn" title="放大 (+)">+</button>
+        <button type="button" class="sign-hud-btn accent" id="btnHudExitFs" hidden>退出全屏</button>
+      </div>
+
+      <!-- 右下角雷达小地图 -->
+      <div class="sign-minimap-card" id="signMinimapCard">
+        <div class="sign-minimap-head">
+          <span>墨迹地图</span>
+          <button type="button" class="sign-minimap-toggle" id="btnToggleMinimap" title="折叠/展开小地图">—</button>
+        </div>
+        <canvas id="signMinimap" class="sign-minimap-canvas" width="168" height="112" aria-label="画布墨迹缩略图，点击或拖拽可瞬移视角"></canvas>
+      </div>
+
+      <!-- 底部悬浮工具坞 -->
+      <div class="sign-dock-wrap">
+        <div class="sign-dock" id="signDock" role="toolbar" aria-label="签名画笔工具栏">
+          <!-- 交互模式 -->
+          <div class="sign-dock-group" role="group" aria-label="交互模式">
+            <button type="button" class="sign-tool-btn active" data-tool="pen" title="落笔书写 (P)">落笔</button>
+            <button type="button" class="sign-tool-btn" data-tool="pan" title="抓手拖拽漫游 (H / 按住空格)">漫游</button>
+            <button type="button" class="sign-tool-btn" data-tool="eraser" title="整笔橡皮擦 (E)">橡皮擦</button>
+          </div>
+
+          <span class="sign-dock-sep" aria-hidden="true"></span>
+
+          <!-- 笔刷类型 -->
+          <div class="sign-dock-group" role="group" aria-label="笔刷类型">
+            <button type="button" class="sign-brush-btn active" data-brush="fountain" title="随速度与压感出锋的钢笔">钢笔</button>
+            <button type="button" class="sign-brush-btn" data-brush="marker" title="均匀饱满圆头马克笔">马克笔</button>
+            <button type="button" class="sign-brush-btn" data-brush="highlighter" title="半透明荧光标注笔">荧光笔</button>
+          </div>
+
+          <span class="sign-dock-sep" aria-hidden="true"></span>
+
+          <!-- 墨色 -->
+          <div class="sign-dock-group sign-colors" role="group" aria-label="墨水颜色">
+            <button type="button" class="sign-color-dot active" data-color="ink" title="主题墨色（浅色曜黑 / 深色粉笔白）"><span class="swatch ink"></span></button>
+            <button type="button" class="sign-color-dot" data-color="#d97757" title="赤陶朱砂"><span class="swatch" style="background:#d97757"></span></button>
+            <button type="button" class="sign-color-dot" data-color="#2e6b9e" title="黛青蓝"><span class="swatch" style="background:#2e6b9e"></span></button>
+            <button type="button" class="sign-color-dot" data-color="#2e7d52" title="松柏绿"><span class="swatch" style="background:#2e7d52"></span></button>
+            <button type="button" class="sign-color-dot" data-color="#c58b2a" title="泥金黄"><span class="swatch" style="background:#c58b2a"></span></button>
+            <button type="button" class="sign-color-dot" data-color="#845695" title="梅子紫"><span class="swatch" style="background:#845695"></span></button>
+            <label class="sign-color-picker" title="自定义取色">
+              <input type="color" id="inputCustomColor" value="#d97757" aria-label="自定义墨水颜色">
+              <span class="sign-color-wheel" aria-hidden="true"></span>
+            </label>
+          </div>
+
+          <span class="sign-dock-sep" aria-hidden="true"></span>
+
+          <!-- 笔触粗细 -->
+          <label class="sign-size-control" title="调整笔触粗细">
+            <span>粗细</span>
+            <input type="range" id="inputBrushSize" min="2" max="28" step="1" value="5">
+            <strong id="brushSizeVal">5</strong>
+          </label>
+
+          <span class="sign-dock-sep" aria-hidden="true"></span>
+
+          <!-- 撤销 / 重做 -->
+          <div class="sign-dock-group">
+            <button type="button" class="sign-tool-btn" id="btnSignUndo" disabled title="撤销上一步 (Ctrl+Z)">撤销</button>
+            <button type="button" class="sign-tool-btn" id="btnSignRedo" disabled title="重做 (Ctrl+Shift+Z)">重做</button>
+          </div>
+
+          <span class="sign-dock-sep" aria-hidden="true"></span>
+
+          <!-- 纸张底纹 -->
+          <div class="sign-dock-group" role="group" aria-label="纸张底纹">
+            <button type="button" class="sign-paper-btn active" data-paper="dots">点阵</button>
+            <button type="button" class="sign-paper-btn" data-paper="grid">方格</button>
+            <button type="button" class="sign-paper-btn" data-paper="blank">纯纸</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <!-- 设置、备份与管理员管理弹窗 -->
+  <div class="sign-modal-backdrop" id="signSettingsModal" hidden>
+    <div class="sign-modal-card" role="dialog" aria-modal="true" aria-label="签名展板管理与设置">
+      <div class="sign-modal-head">
+        <div>
+          <h3>展板设置与管理</h3>
+          <p id="settingsBoardMeta">公共无限画布 · 当前 0 笔墨迹</p>
+        </div>
+        <button type="button" class="sign-modal-close" id="btnCloseSettingsModal" aria-label="关闭">×</button>
+      </div>
+
+      <div class="sign-settings-section">
+        <div class="sign-section-label">操作指南</div>
+        <p class="sign-help-text">
+          桌面端：滚轮以光标为中心缩放，<strong>空格 + 拖拽</strong>或鼠标中/右键随时漫游，<strong>Ctrl/Cmd + Z</strong> 撤销。<br>
+          手机/平板：单指落笔或擦除，<strong>双指捏合</strong>直接缩放与拖动漫游。任何人都可以使用橡皮擦擦除画布笔迹。
+        </p>
+      </div>
+
+      <div class="sign-settings-section">
+        <div class="sign-section-label">数据备份</div>
+        <div class="sign-btn-row">
+          <button type="button" class="sign-act-btn" id="btnExportSignJson">导出全量笔迹 JSON 备份</button>
+        </div>
+      </div>
+
+      <div class="sign-settings-section">
+        <div class="sign-section-label">管理员控制（需验证 ADMIN_PASSWORD）</div>
+        <div id="adminUnlockBox" class="sign-admin-row">
+          <input type="password" id="inputAdminPwd" class="sign-input" placeholder="输入管理员密码解锁锁定与清屏权限" autocomplete="current-password">
+          <button type="button" class="sign-act-btn primary" id="btnAdminUnlock">解锁</button>
+        </div>
+        <div id="adminControlsBox" class="sign-admin-panel" hidden>
+          <div class="sign-admin-status">已验证管理员身份 · 可锁定只读展览或清空整张画布</div>
+          <div class="sign-btn-row">
+            <button type="button" class="sign-act-btn" id="btnAdminToggleLock">锁定为只读展览</button>
+            <button type="button" class="sign-act-btn danger" id="btnAdminClearBoard">清空整张画布</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/pages/sign/main.ts"></script>
+</body>
+</html>
