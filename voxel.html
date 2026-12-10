@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#faf9f5">
-  <meta name="description" content="方块世界 · 多人共创体素沙盒：第一人称自由建造、程序化丘陵树木湖泊、昼夜光影与 Cloudflare D1 云端实时同步。">
+  <meta name="description" content="方块世界 · 多人共创体素沙盒：经典 Minecraft 风格 UI、第一人称手持方块、昼夜光影与 Cloudflare D1 云端实时同步。">
   <title>方块世界 · Cenj</title>
   <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
   <script>
@@ -18,7 +18,7 @@
   <main class="voxel-stage">
     <header class="voxel-header">
       <div class="voxel-header-left">
-        <div class="voxel-eyebrow">VOXEL SANDBOX · PUBLIC CLOUD WORLD</div>
+        <div class="voxel-eyebrow">CENJCRAFT · PUBLIC CLOUD SANDBOX</div>
         <div class="voxel-title-row">
           <h1 class="voxel-title">方块世界</h1>
           <span class="voxel-sync-pill" id="voxelSyncPill" data-state="loading">
@@ -44,92 +44,126 @@
     <section class="voxel-viewport" id="voxelViewport" aria-label="3D 方块世界画布">
       <!-- Three.js canvas 将注入到此处 -->
 
-      <!-- 准星 -->
-      <div class="voxel-crosshair" id="voxelCrosshair" aria-hidden="true"></div>
+      <!-- 水下蓝雾滤镜 -->
+      <div class="mc-water-overlay" id="voxelWaterOverlay" hidden aria-hidden="true"></div>
 
-      <!-- 左上角轻量化遥测胶囊 -->
-      <div class="voxel-hud-top-left">
-        <div class="voxel-hud-chip" id="hudCoords">XYZ 0, 24, 0</div>
-        <div class="voxel-hud-chip" id="hudTime">白昼 10:00</div>
-        <div class="voxel-hud-chip" id="hudMode" hidden>飞行中</div>
-        <div class="voxel-hud-chip muted" id="hudFps">60 FPS</div>
+      <!-- 经典反色准星 -->
+      <div class="mc-crosshair" id="voxelCrosshair" aria-hidden="true"></div>
+
+      <!-- 左上角：默认基岩版简洁坐标栏 + 按 F3 切换 Java 版调试屏 -->
+      <div class="mc-hud-top-left">
+        <div class="mc-pos-bar" id="hudPosBar">
+          <span id="hudCoords">位置: 0, 24, 0</span>
+          <span class="mc-mode-tag" id="hudMode" hidden>飞行中</span>
+        </div>
+        <div class="mc-f3-panel" id="hudDebugPanel" hidden>
+          <div class="mc-f3-line" id="f3LineVersion">CenjCraft 1.21 (Public Sandbox / WebGL)</div>
+          <div class="mc-f3-line" id="f3LinePerf">60 fps · Chunks: 0</div>
+          <div class="mc-f3-line" id="f3LinePos">XYZ: 0 / 24 / 0 · 朝向: 北 (-Z)</div>
+          <div class="mc-f3-line" id="f3LineWorld">时间: 白昼 10:00 · 目标: 无</div>
+        </div>
       </div>
 
-      <!-- 右上角快捷画布操作 -->
-      <div class="voxel-hud-top-right">
-        <button type="button" class="voxel-mini-btn" id="btnHudRespawn" title="回到出生点">回出生点</button>
-        <button type="button" class="voxel-mini-btn" id="btnHudTimeCycle" title="快速切换清晨/正午/黄昏/夜晚">切昼夜</button>
-        <button type="button" class="voxel-mini-btn" id="btnHudExitFs" hidden>退出全屏</button>
+      <!-- 右上角：基岩版像素风格快捷功能钮 -->
+      <div class="mc-hud-top-right">
+        <button type="button" class="mc-hud-btn" id="btnHudDebug" title="切换调试信息 (F3)">F3</button>
+        <button type="button" class="mc-hud-btn" id="btnHudTimeCycle" title="切换清晨/正午/黄昏/夜晚">昼夜</button>
+        <button type="button" class="mc-hud-btn" id="btnHudRespawn" title="回到出生点">出生点</button>
+        <button type="button" class="mc-hud-btn" id="btnHudPause" title="打开游戏菜单">菜单</button>
+        <button type="button" class="mc-hud-btn accent" id="btnHudExitFs" hidden>退出全屏</button>
       </div>
 
-      <!-- 桌面端暂停/进入浮层 -->
-      <div class="voxel-overlay" id="voxelStartOverlay">
-        <div class="voxel-overlay-card">
-          <div class="voxel-overlay-badge">公共沙盒 · 实时云端共创</div>
-          <h2 class="voxel-overlay-title" id="overlayWorldName">公共绿洲</h2>
-          <p class="voxel-overlay-desc" id="overlayWorldMeta">点击下方按钮锁定鼠标进入第一人称创造世界，你的每次放置与破坏都会自动同步给所有访客。</p>
-          <div class="voxel-keygrid">
-            <div><kbd>W A S D</kbd><span>前后左右移动</span></div>
-            <div><kbd>空格 / 双击</kbd><span>跳跃 / 自由飞行</span></div>
-            <div><kbd>左键 / 右键</kbd><span>破坏 / 放置方块</span></div>
-            <div><kbd>滚轮 / 1-9</kbd><span>切换快捷栏方块</span></div>
-            <div><kbd>E</kbd><span>打开全部 14 种方块库</span></div>
-            <div><kbd>中键 / Q</kbd><span>吸取准星指向方块</span></div>
+      <!-- 经典 Minecraft 游戏菜单（暂停 / 开始浮层） -->
+      <div class="mc-pause-overlay" id="voxelStartOverlay">
+        <div class="mc-menu-panel">
+          <div class="mc-menu-head">
+            <h2 class="mc-menu-title" id="overlayWorldName">公共绿洲</h2>
+            <span class="mc-splash" id="mcSplashText">多人云端共创!</span>
           </div>
-          <div class="voxel-overlay-actions">
-            <button type="button" class="voxel-enter-btn" id="btnVoxelResume">进入方块世界</button>
+          <p class="mc-menu-subtitle" id="overlayWorldMeta">创造模式 · 公共沙盒</p>
+
+          <div class="mc-menu-buttons">
+            <button type="button" class="mc-stone-btn full primary" id="btnVoxelResume">回到游戏</button>
+            <div class="mc-menu-row">
+              <button type="button" class="mc-stone-btn" id="btnMenuInventory">物品栏 (E)</button>
+              <button type="button" class="mc-stone-btn" id="btnMenuSettings">选项与管理...</button>
+            </div>
+            <div class="mc-menu-row">
+              <button type="button" class="mc-stone-btn" id="btnMenuNewWorld">新建世界</button>
+              <button type="button" class="mc-stone-btn" id="btnMenuShare">复制分享链接</button>
+            </div>
+            <div class="mc-menu-row">
+              <button type="button" class="mc-stone-btn" id="btnMenuRespawn">回到出生点</button>
+              <button type="button" class="mc-stone-btn" id="btnMenuFullscreen">全屏显示</button>
+            </div>
+          </div>
+
+          <div class="mc-keyhints">
+            <span><kbd>WASD</kbd> 移动</span>
+            <span><kbd>双击空格</kbd> 飞行</span>
+            <span><kbd>左键 / 右键</kbd> 挖掘 / 放置</span>
+            <span><kbd>滚轮 / 1-9</kbd> 切块</span>
+            <span><kbd>中键 / Q</kbd> 吸块</span>
+            <span><kbd>F3</kbd> 调试</span>
           </div>
         </div>
       </div>
 
-      <!-- 底部 9 格快捷栏 + 方块库入口 -->
-      <div class="voxel-hotbar-wrap">
-        <div class="voxel-block-caption" id="voxelBlockCaption">草方块</div>
-        <div class="voxel-hotbar-row">
-          <div class="voxel-hotbar" id="voxelHotbar" role="listbox" aria-label="快捷栏方块"></div>
-          <button type="button" class="voxel-inv-trigger" id="btnVoxelInventory" title="打开全部方块库 (E)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="7" height="7" rx="1.5"/>
-              <rect x="14" y="3" width="7" height="7" rx="1.5"/>
-              <rect x="3" y="14" width="7" height="7" rx="1.5"/>
-              <rect x="14" y="14" width="7" height="7" rx="1.5"/>
-            </svg>
-            <span>方块</span>
+      <!-- 底部经典 Minecraft 9 格快捷栏 + 右侧 ··· 背包钮 -->
+      <div class="mc-hotbar-wrap">
+        <div class="mc-item-caption" id="voxelBlockCaption">草方块</div>
+        <div class="mc-hotbar-frame">
+          <div class="mc-hotbar" id="voxelHotbar" role="listbox" aria-label="快捷栏方块"></div>
+          <button type="button" class="mc-hotbar-more" id="btnVoxelInventory" title="创造模式物品栏 (E)" aria-label="打开物品栏">
+            <span class="mc-dots" aria-hidden="true"><span></span><span></span><span></span></span>
           </button>
         </div>
       </div>
 
-      <!-- 移动端触屏操控浮层 -->
+      <!-- 移动端基岩版（MCPE）像素风触屏操控浮层 -->
       <div class="voxel-touch-hud" id="voxelTouchHud" hidden>
-        <div class="voxel-joystick-zone" id="touchJoystickZone" aria-label="虚拟方向摇杆">
-          <div class="voxel-joystick-ring">
-            <div class="voxel-joystick-knob" id="touchJoystickKnob"></div>
+        <div class="mc-dpad-zone" id="touchJoystickZone" aria-label="方向控制盘">
+          <div class="mc-dpad-cross" aria-hidden="true">
+            <span class="mc-dpad-arm up">▲</span>
+            <span class="mc-dpad-arm down">▼</span>
+            <span class="mc-dpad-arm left">◀</span>
+            <span class="mc-dpad-arm right">▶</span>
+            <span class="mc-dpad-center"></span>
           </div>
+          <div class="mc-dpad-knob" id="touchJoystickKnob"></div>
         </div>
         <div class="voxel-touch-actions">
           <div class="voxel-touch-row">
-            <button type="button" class="voxel-touch-btn" id="touchBtnFly">飞行</button>
-            <button type="button" class="voxel-touch-btn" id="touchBtnDescend" hidden>下降</button>
-            <button type="button" class="voxel-touch-btn" id="touchBtnJump">跳跃</button>
+            <button type="button" class="mc-touch-btn" id="touchBtnFly">飞行</button>
+            <button type="button" class="mc-touch-btn" id="touchBtnDescend" hidden>下降</button>
+            <button type="button" class="mc-touch-btn" id="touchBtnJump">跳跃</button>
           </div>
           <div class="voxel-touch-row">
-            <button type="button" class="voxel-touch-btn danger" id="touchBtnBreak">破坏</button>
-            <button type="button" class="voxel-touch-btn accent" id="touchBtnPlace">放置</button>
+            <button type="button" class="mc-touch-btn break" id="touchBtnBreak">挖掘</button>
+            <button type="button" class="mc-touch-btn place" id="touchBtnPlace">放置</button>
           </div>
         </div>
       </div>
 
-      <!-- 14 种方块库浮窗（置于 viewport 内部以兼容全屏模式） -->
-      <div class="voxel-modal-backdrop" id="voxelInventoryModal" hidden>
-        <div class="voxel-modal-card" role="dialog" aria-modal="true" aria-label="方块库">
-          <div class="voxel-modal-head">
-            <div>
-              <h3>全部建造方块</h3>
-              <p>点击任意方块装备到当前快捷栏槽位（按 E 或 Esc 关闭）</p>
+      <!-- 经典 Minecraft 灰石创造模式物品栏（#c6c6c6 GUI） -->
+      <div class="mc-gui-backdrop" id="voxelInventoryModal" hidden>
+        <div class="mc-gui-window" role="dialog" aria-modal="true" aria-label="创造模式物品栏">
+          <div class="mc-gui-header">
+            <div class="mc-gui-title-wrap">
+              <span class="mc-gui-tab active">建筑方块</span>
+              <span class="mc-gui-subtitle">点选方块放入下方高亮快捷栏槽位</span>
             </div>
-            <button type="button" class="voxel-modal-close" id="btnCloseInventory" aria-label="关闭">×</button>
+            <button type="button" class="mc-gui-close" id="btnCloseInventory" aria-label="关闭">×</button>
           </div>
-          <div class="voxel-inv-grid" id="voxelInventoryGrid"></div>
+
+          <div class="mc-gui-section-label">全部方块（14 种）</div>
+          <div class="mc-inv-grid" id="voxelInventoryGrid"></div>
+
+          <div class="mc-gui-divider"></div>
+          <div class="mc-gui-section-label">快捷栏槽位（点击槽位切换装备位置）</div>
+          <div class="mc-inv-hotbar" id="voxelInvHotbar"></div>
+
+          <div class="mc-inv-tooltip" id="mcInvTooltip">草方块 · 点击装备至 1 号槽</div>
         </div>
       </div>
 

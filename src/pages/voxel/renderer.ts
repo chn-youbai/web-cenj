@@ -8,6 +8,7 @@
 import * as THREE from "three";
 import { type VoxelAtlasBundle, createVoxelAtlas } from "./atlas";
 import { BLOCK, type BlockId, getBlockDef } from "./blocks";
+import { HeldBlockView } from "./hand";
 import { buildChunkGeometry } from "./mesher";
 import { BreakParticleSystem } from "./particles";
 import {
@@ -35,6 +36,7 @@ export interface EngineTelemetry {
   fps: number;
   flying: boolean;
   inWater: boolean;
+  facing: string;
   timeLabel: string;
   loadedChunks: number;
   targetName: string | null;
@@ -49,6 +51,15 @@ export interface VoxelEngineOptions {
 }
 
 const REACH_DISTANCE = 6.5;
+
+function getCompassFacing(yaw: number): string {
+  // yaw=0 朝向 -Z（正北）
+  const deg = ((((-yaw * 180) / Math.PI) % 360) + 360) % 360;
+  if (deg >= 315 || deg < 45) return "北 (-Z)";
+  if (deg < 135) return "东 (+X)";
+  if (deg < 225) return "南 (+Z)";
+  return "西 (-X)";
+}
 
 export class VoxelEngine {
   readonly renderer: THREE.WebGLRenderer;
@@ -70,6 +81,7 @@ export class VoxelEngine {
   private readonly chunkMeshes = new Map<string, ChunkVisuals>();
   private readonly highlightBox: THREE.LineSegments;
   private readonly particles: BreakParticleSystem;
+  private readonly handView: HeldBlockView;
   private readonly resizeObserver: ResizeObserver;
 
   private renderRadius: number;
@@ -94,6 +106,7 @@ export class VoxelEngine {
       antialias: false,
       powerPreference: "high-performance",
     });
+    this.renderer.autoClear = false;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.domElement.className = "voxel-canvas";
@@ -107,6 +120,7 @@ export class VoxelEngine {
     this.atlas = createVoxelAtlas();
     this.sky = createSkySystem(this.scene);
     this.particles = new BreakParticleSystem(this.scene);
+    this.handView = new HeldBlockView(this.atlas.texture, BLOCK.GRASS);
 
     this.opaqueMat = new THREE.MeshLambertMaterial({
       map: this.atlas.texture,
@@ -127,12 +141,12 @@ export class VoxelEngine {
       side: THREE.DoubleSide,
     });
 
-    // 目标方块高亮线框
-    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.006, 1.006, 1.006));
+    // 目标方块高亮线框（经典 MC 细黑描边）
+    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.005, 1.005, 1.005));
     const lineMat = new THREE.LineBasicMaterial({
-      color: 0x181817,
+      color: 0x000000,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.62,
     });
     this.highlightBox = new THREE.LineSegments(edges, lineMat);
     this.highlightBox.visible = false;
@@ -223,8 +237,13 @@ export class VoxelEngine {
     }
   }
 
+  setHeldBlock(blockId: BlockId): void {
+    this.handView.setBlock(blockId, true);
+  }
+
   /** 破坏当前准星指向方块 */
   tryBreakTargetedBlock(): { x: number; y: number; z: number; blockId: BlockId } | null {
+    this.handView.triggerSwing();
     const hit = this.currentHit;
     if (!hit) return null;
     if (hit.y <= 0) return null;
@@ -255,6 +274,7 @@ export class VoxelEngine {
 
     const changed = this.world.setBlock(tx, ty, tz, blockId, true);
     if (!changed) return null;
+    this.handView.triggerSwing();
     this.rebuildDirtyChunks(4);
     return { x: tx, y: ty, z: tz, blockId };
   }
@@ -270,7 +290,10 @@ export class VoxelEngine {
       this.lastFrameAt = now;
 
       this.step(dt);
+      this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
+      this.renderer.clearDepth();
+      this.renderer.render(this.handView.scene, this.handView.camera);
     };
     this.rafId = window.requestAnimationFrame(tick);
   }
@@ -284,6 +307,10 @@ export class VoxelEngine {
     this.camera.position.set(this.player.x, this.player.y + PLAYER_EYE_HEIGHT, this.player.z);
     this.camera.rotation.y = this.player.yaw;
     this.camera.rotation.x = this.player.pitch;
+
+    // 更新第一人称右下角手持方块动画
+    const horizSpeed = Math.hypot(this.player.vx, this.player.vz);
+    this.handView.update(dt, horizSpeed, this.player.onGround && !this.player.flying);
 
     // 3D DDA 射线检测准星指向方块
     this.camera.getWorldDirection(this.lookDir);
@@ -337,6 +364,7 @@ export class VoxelEngine {
         fps: this.currentFps,
         flying: this.player.flying,
         inWater: this.player.inWater,
+        facing: getCompassFacing(this.player.yaw),
         timeLabel: this.sky.getTimeLabel(),
         loadedChunks: this.chunkMeshes.size,
         targetName: this.currentHit ? getBlockDef(this.currentHit.blockId).name : null,
@@ -452,8 +480,10 @@ export class VoxelEngine {
     const rect = this.container.getBoundingClientRect();
     const w = Math.max(1, Math.floor(rect.width));
     const h = Math.max(1, Math.floor(rect.height));
-    this.camera.aspect = w / h;
+    const aspect = w / h;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
+    this.handView.resize(aspect);
     this.renderer.setSize(w, h, false);
   }
 
@@ -466,6 +496,7 @@ export class VoxelEngine {
     this.resizeObserver.disconnect();
     this.clearAllChunkMeshes();
     this.particles.dispose();
+    this.handView.dispose();
     this.sky.dispose();
     this.atlas.texture.dispose();
     this.opaqueMat.dispose();

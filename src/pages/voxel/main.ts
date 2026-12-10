@@ -21,14 +21,19 @@ const worldSelect = byId<HTMLSelectElement>("voxelWorldSelect");
 const syncPill = byId<HTMLElement>("voxelSyncPill");
 const syncText = byId<HTMLElement>("voxelSyncText");
 
+const waterOverlay = byId<HTMLElement>("voxelWaterOverlay");
 const hudCoords = byId<HTMLElement>("hudCoords");
-const hudTime = byId<HTMLElement>("hudTime");
 const hudMode = byId<HTMLElement>("hudMode");
-const hudFps = byId<HTMLElement>("hudFps");
+const hudDebugPanel = byId<HTMLElement>("hudDebugPanel");
+const btnHudDebug = byId<HTMLButtonElement>("btnHudDebug");
+const f3LinePerf = byId<HTMLElement>("f3LinePerf");
+const f3LinePos = byId<HTMLElement>("f3LinePos");
+const f3LineWorld = byId<HTMLElement>("f3LineWorld");
 
 const startOverlay = byId<HTMLElement>("voxelStartOverlay");
 const overlayWorldName = byId<HTMLElement>("overlayWorldName");
 const overlayWorldMeta = byId<HTMLElement>("overlayWorldMeta");
+const splashEl = optById("mcSplashText");
 
 const hotbarEl = byId<HTMLElement>("voxelHotbar");
 const blockCaptionEl = byId<HTMLElement>("voxelBlockCaption");
@@ -39,14 +44,30 @@ const btnHudExitFs = byId<HTMLButtonElement>("btnHudExitFs");
 
 const inventoryModal = byId<HTMLElement>("voxelInventoryModal");
 const inventoryGrid = byId<HTMLElement>("voxelInventoryGrid");
+const invHotbarEl = byId<HTMLElement>("voxelInvHotbar");
+const invTooltipEl = byId<HTMLElement>("mcInvTooltip");
 const createModal = byId<HTMLElement>("voxelCreateModal");
 const settingsModal = byId<HTMLElement>("voxelSettingsModal");
 const settingsWorldMeta = byId<HTMLElement>("settingsWorldMeta");
+
+const MC_SPLASHES = [
+  "多人云端共创!",
+  "试试双击空格起飞!",
+  "按 F3 打开调试屏!",
+  "100% 纯程序化像素!",
+  "全站共享方块世界!",
+] as const;
+
+if (splashEl) {
+  const pick = MC_SPLASHES[Math.floor(Math.random() * MC_SPLASHES.length)] ?? MC_SPLASHES[0];
+  splashEl.textContent = pick;
+}
 
 const hotbarSlots: BlockId[] = [...DEFAULT_HOTBAR];
 let selectedSlot = 0;
 let captionTimer: number | undefined;
 let touchModeActive = false;
+let debugVisible = false;
 
 const initialWorldId = new URLSearchParams(window.location.search).get("world") || DEFAULT_WORLD_ID;
 
@@ -98,8 +119,14 @@ function showBlockCaption(text: string): void {
     window.clearTimeout(captionTimer);
   }
   captionTimer = window.setTimeout(() => {
-    blockCaptionEl.style.opacity = "0.78";
-  }, 1600);
+    blockCaptionEl.style.opacity = "0";
+  }, 2200);
+}
+
+function toggleDebugOverlay(): void {
+  debugVisible = !debugVisible;
+  hudDebugPanel.hidden = !debugVisible;
+  btnHudDebug.classList.toggle("active", debugVisible);
 }
 
 function renderHotbar(): void {
@@ -108,10 +135,12 @@ function renderHotbar(): void {
       const def = getBlockDef(blockId);
       const active = index === selectedSlot;
       const iconUrl = engine.atlas.getIconDataUrl(blockId);
-      return `<button type="button" class="voxel-slot ${active ? "active" : ""}" role="option" aria-selected="${active ? "true" : "false"}" data-slot-index="${index}" title="${escapeHtml(def.name)} (${index + 1})"><span class="voxel-slot-num">${index + 1}</span><img src="${iconUrl}" alt="${escapeHtml(def.name)}"></button>`;
+      return `<button type="button" class="mc-slot ${active ? "active" : ""}" role="option" aria-selected="${active ? "true" : "false"}" data-slot-index="${index}" title="${escapeHtml(def.name)} (${index + 1})"><img src="${iconUrl}" alt="${escapeHtml(def.name)}"><span class="mc-slot-num">${index + 1}</span></button>`;
     })
     .join("");
-  showBlockCaption(getBlockDef(getSelectedBlockId()).name);
+  const currentId = getSelectedBlockId();
+  engine.setHeldBlock(currentId);
+  showBlockCaption(getBlockDef(currentId).name);
 }
 
 function renderInventoryGrid(): void {
@@ -120,8 +149,19 @@ function renderInventoryGrid(): void {
     const def = getBlockDef(blockId);
     const equipped = blockId === currentId;
     const iconUrl = engine.atlas.getIconDataUrl(blockId);
-    return `<button type="button" class="voxel-inv-item ${equipped ? "equipped" : ""}" data-block-id="${blockId}"><img src="${iconUrl}" alt="${escapeHtml(def.name)}"><span>${escapeHtml(def.name)}</span></button>`;
+    return `<button type="button" class="mc-inv-slot ${equipped ? "equipped" : ""}" data-block-id="${blockId}" data-block-name="${escapeHtml(def.name)}" title="${escapeHtml(def.name)}"><img src="${iconUrl}" alt="${escapeHtml(def.name)}"></button>`;
   }).join("");
+
+  invHotbarEl.innerHTML = hotbarSlots
+    .map((blockId, index) => {
+      const def = getBlockDef(blockId);
+      const active = index === selectedSlot;
+      const iconUrl = engine.atlas.getIconDataUrl(blockId);
+      return `<button type="button" class="mc-inv-slot ${active ? "equipped" : ""}" data-inv-slot="${index}" data-block-name="${escapeHtml(def.name)}" title="快捷栏 ${index + 1}：${escapeHtml(def.name)}"><img src="${iconUrl}" alt="${escapeHtml(def.name)}"><span class="mc-inv-slot-num">${index + 1}</span></button>`;
+    })
+    .join("");
+
+  invTooltipEl.textContent = `${getBlockDef(currentId).name} · 当前选中 ${selectedSlot + 1} 号快捷栏槽位`;
 }
 
 function selectSlot(index: number): void {
@@ -131,6 +171,7 @@ function selectSlot(index: number): void {
 }
 
 function openInventoryModal(): void {
+  startOverlay.hidden = true;
   renderInventoryGrid();
   inventoryModal.hidden = false;
   syncModalBlockState();
@@ -143,8 +184,8 @@ function closeInventoryModal(): void {
 
 function updateWorldMetaDisplay(world: VoxelWorldSummary): void {
   overlayWorldName.textContent = world.name;
-  const lockText = world.is_locked ? " · 已锁定只读展览" : " · 公共可建造";
-  overlayWorldMeta.textContent = `种子 ${world.seed} · 云端已保存 ${world.block_count} 处方块改造${lockText}`;
+  const lockText = world.is_locked ? "只读展览模式" : "创造模式 · 公共可建造";
+  overlayWorldMeta.textContent = `${lockText} · 种子 ${world.seed} · 云端改造 ${world.block_count} 块`;
   settingsWorldMeta.textContent = `当前世界：${world.name}（种子 ${world.seed}，${world.block_count} 块已改动）`;
 
   const lockBtn = optById<HTMLButtonElement>("btnAdminToggleLock");
@@ -217,19 +258,23 @@ const engine: VoxelEngine = new VoxelEngine({
   renderRadius: initialRadius,
   getMoveInput: () => controls.getMoveInput(),
   onTelemetry(t) {
-    const targetSuffix = t.targetName ? ` · ${t.targetName}` : "";
-    hudCoords.textContent = `XYZ ${t.x}, ${t.y}, ${t.z}${targetSuffix}`;
-    hudTime.textContent = t.timeLabel;
-    hudFps.textContent = `${t.fps} FPS`;
+    hudCoords.textContent = `位置: ${t.x}, ${t.y}, ${t.z}`;
+    waterOverlay.hidden = !t.inWater;
 
     if (t.flying) {
       hudMode.hidden = false;
-      hudMode.textContent = "自由飞行";
+      hudMode.textContent = "[飞行中]";
     } else if (t.inWater) {
       hudMode.hidden = false;
-      hudMode.textContent = "游泳中";
+      hudMode.textContent = "[游泳中]";
     } else {
       hudMode.hidden = true;
+    }
+
+    if (debugVisible) {
+      f3LinePerf.textContent = `${t.fps} fps · Chunks: ${t.loadedChunks} · Render: ${engine.getRenderRadius()}`;
+      f3LinePos.textContent = `XYZ: ${t.x} / ${t.y} / ${t.z} · 朝向: ${t.facing}`;
+      f3LineWorld.textContent = `时间: ${t.timeLabel} · 目标: ${t.targetName ?? "空气"}`;
     }
 
     touchBtnFly.classList.toggle("active", t.flying);
@@ -285,7 +330,7 @@ const controls: VoxelControls = new VoxelControls(
     onPickBlock: handlePickBlock,
     onToggleFly() {
       const flying = engine.toggleFlight();
-      showToast(flying ? "已开启自由飞行（空格上升 / Shift 下降）" : "已切换为步行模式", 1800);
+      showToast(flying ? "飞行模式已开启（空格上升 / Shift 下降）" : "已切换为步行模式", 1800);
     },
     onSelectSlot(idx) {
       selectSlot(idx);
@@ -300,6 +345,7 @@ const controls: VoxelControls = new VoxelControls(
         closeInventoryModal();
       }
     },
+    onToggleDebug: toggleDebugOverlay,
     onPointerLockChange(locked) {
       if (!touchModeActive) {
         startOverlay.hidden = locked || isAnyModalOpen();
@@ -323,12 +369,52 @@ void cloudSync.loadWorld(initialWorldId);
 
 /* ---------- 页面交互事件绑定 ---------- */
 
-byId("btnVoxelResume").addEventListener("click", () => {
+function resumeGame(): void {
   startOverlay.hidden = true;
   if (!touchModeActive) {
     controls.requestPointerLock();
   }
+}
+
+async function copyShareLink(): Promise<void> {
+  const world = cloudSync.getWorld();
+  const url = new URL(window.location.href);
+  if (world && world.id !== DEFAULT_WORLD_ID) {
+    url.searchParams.set("world", world.id);
+  } else {
+    url.searchParams.delete("world");
+  }
+  try {
+    await navigator.clipboard.writeText(url.toString());
+    showToast("已复制当前世界链接，发给朋友即可同图共建");
+  } catch {
+    showToast(`链接：${url.toString()}`);
+  }
+}
+
+byId("btnVoxelResume").addEventListener("click", resumeGame);
+btnHudDebug.addEventListener("click", toggleDebugOverlay);
+byId("btnHudPause").addEventListener("click", () => {
+  controls.exitPointerLock();
+  startOverlay.hidden = false;
 });
+
+byId("btnMenuInventory").addEventListener("click", openInventoryModal);
+byId("btnMenuSettings").addEventListener("click", () => {
+  startOverlay.hidden = true;
+  openSettingsModal();
+});
+byId("btnMenuNewWorld").addEventListener("click", () => {
+  startOverlay.hidden = true;
+  openCreateModal();
+});
+byId("btnMenuShare").addEventListener("click", () => void copyShareLink());
+byId("btnMenuRespawn").addEventListener("click", () => {
+  engine.respawnAtOrigin();
+  resumeGame();
+  showToast("已传送回出生点", 1600);
+});
+byId("btnMenuFullscreen").addEventListener("click", () => toggleFullscreen());
 
 hotbarEl.addEventListener("click", (e) => {
   const slotBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-slot-index]");
@@ -355,7 +441,24 @@ inventoryGrid.addEventListener("click", (e) => {
   const blockId = Number(btn.dataset.blockId) as BlockId;
   hotbarSlots[selectedSlot] = blockId;
   renderHotbar();
-  closeInventoryModal();
+  renderInventoryGrid();
+});
+
+inventoryGrid.addEventListener("pointerover", (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-block-name]");
+  if (!btn) return;
+  const name = btn.dataset.blockName || "";
+  invTooltipEl.textContent = `${name} · 点击装备至 ${selectedSlot + 1} 号快捷栏槽位`;
+});
+
+invHotbarEl.addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-inv-slot]");
+  if (!btn) return;
+  const idx = Number(btn.dataset.invSlot);
+  if (Number.isInteger(idx)) {
+    selectSlot(idx);
+    renderInventoryGrid();
+  }
 });
 
 // 世界切换
@@ -367,21 +470,7 @@ worldSelect.addEventListener("change", () => {
 });
 
 // 分享链接
-byId("btnVoxelShare").addEventListener("click", async () => {
-  const world = cloudSync.getWorld();
-  const url = new URL(window.location.href);
-  if (world && world.id !== DEFAULT_WORLD_ID) {
-    url.searchParams.set("world", world.id);
-  } else {
-    url.searchParams.delete("world");
-  }
-  try {
-    await navigator.clipboard.writeText(url.toString());
-    showToast("已复制当前世界链接，发给朋友即可同图共建");
-  } catch {
-    showToast(`链接：${url.toString()}`);
-  }
-});
+byId("btnVoxelShare").addEventListener("click", () => void copyShareLink());
 
 // 跨端全屏切换（优先原生 Fullscreen / WebKit Fullscreen，iOS Safari 或受限环境自动降级为 CSS 沉浸全屏）
 type WebkitDocument = Document & {
@@ -412,6 +501,10 @@ function syncFullscreenUi(): void {
   document.documentElement.classList.toggle("voxel-fs-lock", cssFullscreen && !nativeFs);
   btnHudExitFs.hidden = !active;
   btnVoxelFullscreen.textContent = active ? "退出全屏" : "全屏沉浸";
+  const menuFsBtn = optById<HTMLButtonElement>("btnMenuFullscreen");
+  if (menuFsBtn) {
+    menuFsBtn.textContent = active ? "退出全屏" : "全屏显示";
+  }
   engine.resize();
   window.requestAnimationFrame(() => engine.resize());
   window.setTimeout(() => engine.resize(), 140);

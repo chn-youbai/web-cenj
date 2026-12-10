@@ -15,6 +15,7 @@ export interface ControlCallbacks {
   onSelectSlot: (index: number) => void;
   onStepSlot: (delta: number) => void;
   onToggleInventory: () => void;
+  onToggleDebug?: () => void;
   onPointerLockChange: (locked: boolean) => void;
   onTouchModeDetected: (isTouch: boolean) => void;
 }
@@ -241,6 +242,12 @@ export class VoxelControls {
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (e.code === "F3") {
+      e.preventDefault();
+      this.callbacks.onToggleDebug?.();
+      return;
+    }
 
     if (e.code === "KeyE" && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
