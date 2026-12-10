@@ -177,4 +177,62 @@ describe("playground games logic", () => {
     expect(updateLocalRecord("memory", 12)).toEqual({ updated: true, best: 12 });
     expect(getLocalRecord("memory")).toBe(12);
   });
+
+  it("auto-syncs superior existing local records to cloud on initCloudRecords", async () => {
+    vi.resetModules();
+    window.localStorage.clear();
+    window.localStorage.setItem("cenj_game_2048_best_v1", "4096");
+    window.localStorage.setItem("cenj_game_memory_best_v1", "11");
+
+    const posted: Array<{ gameId: string; value: number }> = [];
+    const mockRecords: Record<
+      string,
+      { game_id: string; best_value: number; updated_at: number } | null
+    > = {
+      "2048": { game_id: "2048", best_value: 1024, updated_at: 1 },
+      puzzle: null,
+      memory: null,
+    };
+    const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/game-records" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ status: "ok", records: { ...mockRecords } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/game-records" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { gameId: string; value: number };
+        posted.push(body);
+        mockRecords[body.gameId] = {
+          game_id: body.gameId,
+          best_value: body.value,
+          updated_at: 2,
+        };
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            updated: true,
+            record: mockRecords[body.gameId],
+            records: { ...mockRecords },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", mockFetch);
+    try {
+      const { initCloudRecords, getCloudRecordValue } = await import("@/pages/games/records");
+      await initCloudRecords();
+      expect(posted).toEqual([
+        { gameId: "2048", value: 4096 },
+        { gameId: "memory", value: 11 },
+      ]);
+      expect(getCloudRecordValue("2048")).toBe(4096);
+      expect(getCloudRecordValue("memory")).toBe(11);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

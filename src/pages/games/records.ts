@@ -145,11 +145,28 @@ function bindPageHideFlush(): void {
   });
 }
 
+const ALL_GAME_IDS: readonly PlaygroundGameRecordId[] = ["2048", "puzzle", "memory"];
+
+async function syncBetterLocalRecordsToCloud(): Promise<void> {
+  if (!cloudAvailable) return;
+  let syncedCount = 0;
+  for (const gameId of ALL_GAME_IDS) {
+    const localBest = getLocalRecord(gameId);
+    if (localBest === null) continue;
+    if (!isBetterRecord(gameId, localBest, getCloudRecordValue(gameId))) continue;
+    const updated = await submitCloudRecord(gameId, localBest, { silent: true });
+    if (updated) syncedCount += 1;
+  }
+  if (syncedCount > 0) {
+    showToast("已自动将本地最佳纪录同步至云端", 2400);
+  }
+}
+
 export function initCloudRecords(): Promise<void> {
   bindPageHideFlush();
   if (initPromise) return initPromise;
   initPromise = requestJson<GameRecordsResponse>("/api/game-records", { timeoutMs: 10000 })
-    .then((resp) => {
+    .then(async (resp) => {
       if (resp.status === "local_only") {
         cloudAvailable = false;
       } else if (resp.status === "ok" && resp.records) {
@@ -158,6 +175,9 @@ export function initCloudRecords(): Promise<void> {
       }
       cloudLoaded = true;
       notifyListeners();
+      if (cloudAvailable) {
+        await syncBetterLocalRecordsToCloud();
+      }
     })
     .catch(() => {
       cloudLoaded = true;
@@ -183,7 +203,7 @@ function maybeCelebrateCloudRecord(
 export async function submitCloudRecord(
   gameId: PlaygroundGameRecordId,
   candidate: number,
-  options?: { toastThrottleMs?: number },
+  options?: { toastThrottleMs?: number; silent?: boolean },
 ): Promise<boolean> {
   if (!cloudAvailable) return false;
   const val = Math.trunc(candidate);
@@ -205,7 +225,7 @@ export async function submitCloudRecord(
       applyRecordsSnapshot(resp.records);
       cloudLoaded = true;
       notifyListeners();
-      if (resp.updated) {
+      if (resp.updated && !options?.silent) {
         maybeCelebrateCloudRecord(gameId, val, options?.toastThrottleMs ?? 0);
       }
       return resp.updated;
