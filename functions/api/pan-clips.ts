@@ -50,6 +50,7 @@ function normalizeVisibility(raw: unknown): PanVisibility {
 }
 
 function normalizeTtlMinutes(raw: unknown): number {
+  if (raw === 0 || raw === "0") return 0;
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_TTL_MINUTES;
   return Math.max(1, Math.min(MAX_TTL_MINUTES, Math.round(n)));
@@ -122,7 +123,10 @@ function rowToClipItem(row: PanClipRow, revealBurned = false, pwdParam = ""): Pa
 }
 
 async function purgeExpiredClips(db: D1Database, now: number): Promise<void> {
-  await db.prepare("DELETE FROM pan_clips WHERE expires_at <= ?").bind(now).run();
+  await db
+    .prepare("DELETE FROM pan_clips WHERE expires_at > 0 AND expires_at <= ?")
+    .bind(now)
+    .run();
 }
 
 export const onRequestOptions: PagesFunction<Env> = async (context) => {
@@ -181,7 +185,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
     const row = await db
       .prepare(
-        "SELECT id, kind, content, image_data, image_mime, image_size, visibility, burn_after_read, expires_at, created_at FROM pan_clips WHERE id = ? AND expires_at > ?",
+        "SELECT id, kind, content, image_data, image_mime, image_size, visibility, burn_after_read, expires_at, created_at FROM pan_clips WHERE id = ? AND (expires_at = 0 OR expires_at > ?)",
       )
       .bind(id, now)
       .first<PanClipRow>();
@@ -226,8 +230,8 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const pwdParam = (url.searchParams.get("pwd") || "").trim();
 
   const sql = canViewPrivate
-    ? "SELECT id, kind, content, image_mime, image_size, visibility, burn_after_read, expires_at, created_at FROM pan_clips WHERE expires_at > ? ORDER BY created_at DESC LIMIT 80"
-    : "SELECT id, kind, content, image_mime, image_size, visibility, burn_after_read, expires_at, created_at FROM pan_clips WHERE expires_at > ? AND visibility = 'public' ORDER BY created_at DESC LIMIT 80";
+    ? "SELECT id, kind, content, image_mime, image_size, visibility, burn_after_read, expires_at, created_at FROM pan_clips WHERE (expires_at = 0 OR expires_at > ?) ORDER BY created_at DESC LIMIT 80"
+    : "SELECT id, kind, content, image_mime, image_size, visibility, burn_after_read, expires_at, created_at FROM pan_clips WHERE (expires_at = 0 OR expires_at > ?) AND visibility = 'public' ORDER BY created_at DESC LIMIT 80";
 
   const rows = await db.prepare(sql).bind(now).all<PanClipRow>();
   const clips = (rows.results || []).map((r) => rowToClipItem(r, false, pwdParam));
@@ -343,7 +347,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const kind: PanClipKind =
         rawText.trim() && imageBytes ? "mixed" : imageBytes ? "image" : "text";
       const id = generateClipId();
-      const expiresAt = now + ttlMinutes * 60_000;
+      const expiresAt = ttlMinutes === 0 ? 0 : now + ttlMinutes * 60_000;
 
       await db
         .prepare(`
@@ -420,7 +424,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }
 
       const row = await db
-        .prepare("SELECT * FROM pan_clips WHERE id = ? AND expires_at > ?")
+        .prepare("SELECT * FROM pan_clips WHERE id = ? AND (expires_at = 0 OR expires_at > ?)")
         .bind(id, now)
         .first<PanClipRow>();
 
@@ -511,7 +515,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const kind: PanClipKind =
       rawText.trim() && imageBytes ? "mixed" : imageBytes ? "image" : "text";
     const id = generateClipId();
-    const expiresAt = now + ttlMinutes * 60_000;
+    const expiresAt = ttlMinutes === 0 ? 0 : now + ttlMinutes * 60_000;
 
     await db
       .prepare(`

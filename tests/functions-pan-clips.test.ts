@@ -37,35 +37,41 @@ function createMockClipsDb() {
         return makeStmt(sql, nextArgs);
       },
       async first<T>() {
-        if (s.includes("FROM pan_clips WHERE id = ? AND expires_at > ?")) {
+        if (s.includes("FROM pan_clips WHERE id = ? AND (expires_at = 0 OR expires_at > ?)")) {
           const row = clips.get(String(args[0]));
-          if (!row || row.expires_at <= Number(args[1])) return null as T | null;
+          if (!row || (row.expires_at !== 0 && row.expires_at <= Number(args[1]))) {
+            return null as T | null;
+          }
           return row as T;
         }
         return null as T | null;
       },
       async all<T>() {
-        if (s.includes("FROM pan_clips WHERE expires_at > ? AND visibility = 'public'")) {
+        if (
+          s.includes(
+            "FROM pan_clips WHERE (expires_at = 0 OR expires_at > ?) AND visibility = 'public'",
+          )
+        ) {
           const now = Number(args[0]);
           const list = Array.from(clips.values())
-            .filter((r) => r.expires_at > now && r.visibility === "public")
+            .filter((r) => (r.expires_at === 0 || r.expires_at > now) && r.visibility === "public")
             .sort((a, b) => b.created_at - a.created_at);
           return { results: list as T[], success: true, meta: {} };
         }
-        if (s.includes("FROM pan_clips WHERE expires_at > ? ORDER BY")) {
+        if (s.includes("FROM pan_clips WHERE (expires_at = 0 OR expires_at > ?) ORDER BY")) {
           const now = Number(args[0]);
           const list = Array.from(clips.values())
-            .filter((r) => r.expires_at > now)
+            .filter((r) => r.expires_at === 0 || r.expires_at > now)
             .sort((a, b) => b.created_at - a.created_at);
           return { results: list as T[], success: true, meta: {} };
         }
         return { results: [] as T[], success: true, meta: {} };
       },
       async run() {
-        if (s.startsWith("DELETE FROM pan_clips WHERE expires_at <= ?")) {
+        if (s.startsWith("DELETE FROM pan_clips WHERE expires_at > 0 AND expires_at <= ?")) {
           const cutoff = Number(args[0]);
           for (const [k, v] of Array.from(clips.entries())) {
-            if (v.expires_at <= cutoff) clips.delete(k);
+            if (v.expires_at > 0 && v.expires_at <= cutoff) clips.delete(k);
           }
         } else if (s.startsWith("DELETE FROM pan_clips WHERE id = ?")) {
           clips.delete(String(args[0]));

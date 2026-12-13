@@ -360,6 +360,7 @@ export function buildGitHubMirrorUrl(assetUrl: string): string {
 }
 
 export function formatClipRemaining(expiresAt: number, now = Date.now()): string {
+  if (expiresAt === 0) return "永久有效";
   const diffMs = expiresAt - now;
   if (!Number.isFinite(diffMs) || diffMs <= 0) return "已过期";
   const mins = Math.ceil(diffMs / 60_000);
