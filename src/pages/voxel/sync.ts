@@ -57,6 +57,8 @@ export class VoxelCloudSync {
   private flushing = false;
   private polling = false;
   private destroyed = false;
+  private generation = 0;
+  private editSequence = 0;
 
   constructor(callbacks: SyncCallbacks) {
     this.callbacks = callbacks;
@@ -126,6 +128,7 @@ export class VoxelCloudSync {
 
   async loadWorld(worldId: string): Promise<VoxelWorldSummary> {
     this.stopPolling();
+    this.generation++;
     await this.flushNow();
     this.worldId = worldId || DEFAULT_WORLD_ID;
     this.revision = 0;
@@ -172,7 +175,7 @@ export class VoxelCloudSync {
     const now = Date.now();
     const world: VoxelWorldSummary = saved?.world ?? {
       id: worldId || DEFAULT_WORLD_ID,
-      name: worldId === DEFAULT_WORLD_ID ? "公共绿洲（本地离线）" : worldId,
+      name: worldId === DEFAULT_WORLD_ID ? "公共绿洲" : worldId,
       seed: DEFAULT_WORLD_SEED,
       is_locked: false,
       revision: 0,
@@ -202,21 +205,25 @@ export class VoxelCloudSync {
       this.callbacks.onStatusChange("locked", "只读展览模式");
       return;
     }
-    this.callbacks.onStatusChange("synced", `云端 v${this.revision}`);
+    this.callbacks.onStatusChange(
+      "synced",
+      `云端 v${this.currentWorld?.revision ?? this.revision}`,
+    );
   }
 
   queueBlockOp(op: VoxelBlockOp, allLocalDeltas?: Map<string, number>): void {
     const key = `${op.x},${op.y},${op.z}`;
-    this.pendingOps.set(key, op);
-
+    this.editSequence++;
     if (this.offlineMode) {
       if (this.currentWorld && allLocalDeltas) {
+        this.currentWorld.block_count = allLocalDeltas.size;
         this.saveLocalSnapshot(this.currentWorld, allLocalDeltas);
       }
       this.callbacks.onStatusChange("offline", "已存至本地");
       return;
     }
 
+    this.pendingOps.set(key, op);
     this.callbacks.onStatusChange("syncing", `待同步 ${this.pendingOps.size} 块`);
     if (this.flushTimer !== undefined) {
       window.clearTimeout(this.flushTimer);
@@ -246,21 +253,21 @@ export class VoxelCloudSync {
           worldId: this.worldId,
           ops: batchOps,
         },
-        { headers: this.buildHeaders(), timeoutMs: 12000 },
+        { headers: this.buildHeaders(), keepalive: true, timeoutMs: 12000 },
       );
 
       if (resp.status === "local_only") {
         this.offlineMode = true;
         this.callbacks.onStatusChange("offline", "本地离线存档");
       } else {
-        this.revision = Math.max(this.revision, resp.revision);
+        // 写入确认不代表之前的远端改动已经收到。只有拉取成功才能推进轮询游标。
         if (this.currentWorld) {
-          this.currentWorld.revision = this.revision;
+          this.currentWorld.revision = resp.revision;
           if (resp.blockCount !== undefined) {
             this.currentWorld.block_count = resp.blockCount;
           }
         }
-        this.emitRestStatus();
+        if (!this.pendingOps.size) this.emitRestStatus();
       }
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 403) {
@@ -307,14 +314,31 @@ export class VoxelCloudSync {
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.destroyed || this.offlineMode || this.polling || this.flushing) return;
+    if (
+      this.destroyed ||
+      this.offlineMode ||
+      this.polling ||
+      this.flushing ||
+      this.pendingOps.size > 0
+    )
+      return;
+    const generation = this.generation;
+    const sequence = this.editSequence;
     this.polling = true;
     try {
       const resp = await requestJson<VoxelWorldStateResponse>(
         `/api/voxel?world=${encodeURIComponent(this.worldId)}&since=${this.revision}&epoch=${this.epoch}`,
         { headers: this.buildHeaders(), timeoutMs: 10000 },
       );
-      if (resp.status !== "ok" || !resp.world) return;
+      if (
+        resp.status !== "ok" ||
+        !resp.world ||
+        this.destroyed ||
+        generation !== this.generation ||
+        sequence !== this.editSequence ||
+        resp.world.id !== this.worldId
+      )
+        return;
 
       this.isAdmin = resp.isAdmin;
       this.currentWorld = resp.world;
@@ -391,6 +415,7 @@ export class VoxelCloudSync {
     if (!resp.world) {
       throw new Error(resp.message || "重置世界失败");
     }
+    this.generation++;
     this.currentWorld = resp.world;
     this.revision = resp.world.revision;
     this.epoch = resp.world.epoch;
@@ -458,7 +483,7 @@ export class VoxelCloudSync {
 
   private readonly handleVisibilityChange = (): void => {
     if (document.visibilityState === "hidden") {
-      this.handlePageHide();
+      void this.flushNow();
     } else if (document.visibilityState === "visible") {
       void this.pollOnce();
     }

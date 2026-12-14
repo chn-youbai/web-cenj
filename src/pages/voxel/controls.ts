@@ -65,10 +65,7 @@ export class VoxelControls {
     this.callbacks = callbacks;
     this.touchEls = touchEls;
 
-    this.touchMode =
-      window.matchMedia("(pointer: coarse)").matches ||
-      "ontouchstart" in window ||
-      navigator.maxTouchPoints > 0;
+    this.touchMode = window.matchMedia("(pointer: coarse)").matches;
     this.callbacks.onTouchModeDetected(this.touchMode);
 
     this.bindDesktopEvents();
@@ -86,16 +83,14 @@ export class VoxelControls {
   setUiBlocked(blocked: boolean): void {
     this.uiBlocked = blocked;
     if (blocked) {
-      this.keys.clear();
-      this.touchJumpHeld = false;
-      this.touchDescendHeld = false;
+      this.handleWindowBlur();
     }
   }
 
   requestPointerLock(): void {
     if (this.touchMode) return;
     try {
-      this.canvas.requestPointerLock?.();
+      this.canvas.requestPointerLock?.()?.catch(() => {});
     } catch {
       // ignore browser security rejections
     }
@@ -158,22 +153,26 @@ export class VoxelControls {
     btnBreak.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (this.uiBlocked) return;
       this.callbacks.onBreakBlock();
     });
     btnPlace.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (this.uiBlocked) return;
       this.callbacks.onPlaceBlock();
     });
     btnFly.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (this.uiBlocked) return;
       this.callbacks.onToggleFly();
     });
 
     btnJump.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (this.uiBlocked) return;
       this.touchJumpHeld = true;
     });
     const stopJump = (): void => {
@@ -186,6 +185,7 @@ export class VoxelControls {
     btnDescend.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (this.uiBlocked) return;
       this.touchDescendHeld = true;
     });
     const stopDescend = (): void => {
@@ -243,7 +243,7 @@ export class VoxelControls {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
-    if (e.code === "F3") {
+    if (e.code === "F3" && !this.uiBlocked && !e.repeat) {
       e.preventDefault();
       this.callbacks.onToggleDebug?.();
       return;
@@ -251,7 +251,7 @@ export class VoxelControls {
 
     if (e.code === "KeyE" && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
-      this.callbacks.onToggleInventory();
+      if (!e.repeat) this.callbacks.onToggleInventory();
       return;
     }
 
@@ -280,7 +280,7 @@ export class VoxelControls {
 
     if (e.code === "Space" && !e.repeat) {
       const now = performance.now();
-      if (now - this.lastSpaceDownAt < 300) {
+      if (this.lastSpaceDownAt && now - this.lastSpaceDownAt < 300) {
         this.callbacks.onToggleFly();
         this.lastSpaceDownAt = 0;
       } else {
@@ -306,10 +306,14 @@ export class VoxelControls {
     this.keys.clear();
     this.touchJumpHeld = false;
     this.touchDescendHeld = false;
+    this.lastSpaceDownAt = 0;
+    this.lookPointerId = this.joyPointerId = null;
+    this.joyX = this.joyY = 0;
+    if (this.touchEls) this.touchEls.joystickKnob.style.transform = "none";
   };
 
   private readonly handleJoyDown = (e: PointerEvent): void => {
-    if (this.joyPointerId !== null) return;
+    if (this.uiBlocked || this.joyPointerId !== null) return;
     e.preventDefault();
     e.stopPropagation();
     this.enableTouchModeIfNeeded();

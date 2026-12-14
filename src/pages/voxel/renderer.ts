@@ -6,8 +6,10 @@
  */
 
 import * as THREE from "three";
+
 import { type VoxelAtlasBundle, createVoxelAtlas } from "./atlas";
 import { BLOCK, type BlockId, getBlockDef } from "./blocks";
+import { BuildHistory, canBuildAt, canPlaceAt } from "./builder";
 import { HeldBlockView } from "./hand";
 import { buildChunkGeometry } from "./mesher";
 import { BreakParticleSystem } from "./particles";
@@ -15,7 +17,6 @@ import {
   type MoveInput,
   PLAYER_EYE_HEIGHT,
   type PlayerState,
-  blockOverlapsPlayer,
   createPlayerState,
   stepPlayerPhysics,
 } from "./physics";
@@ -94,6 +95,54 @@ export class VoxelEngine {
   private telemetryTimer = 0;
   private disposed = false;
 
+  private panoramaYaw = 0;
+  private panoramaTime = 0;
+  private readonly reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  private readonly history = new BuildHistory();
+  private readonly preview = new THREE.Mesh(
+    new THREE.BoxGeometry(0.993, 0.993, 0.993),
+    new THREE.MeshBasicMaterial({
+      color: 0x56ffd9,
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+    }),
+  );
+  private held: BlockId = BLOCK.GRASS;
+  private mode: "panorama" | "paused" | "playing" = "panorama";
+  private shadowTimer = 0;
+  private scale = 1;
+  private automatic = true;
+  private sensitivity = 1;
+  private framesSinceTune = 0;
+  previewEnabled = true;
+
+  rotatePanorama(delta: number) {
+    this.panoramaYaw += delta * 0.003;
+  }
+  setMode(mode: typeof this.mode) {
+    this.mode = mode;
+    this.camera.fov = mode === "panorama" ? 60 : 72;
+    this.camera.updateProjectionMatrix();
+    this.lastFrameAt = performance.now();
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+  setSensitivity(value: number) {
+    this.sensitivity = value;
+  }
+  setAutoQuality(value: boolean) {
+    this.automatic = value;
+    this.scale = value
+      ? Math.min(1.4, window.devicePixelRatio)
+      : Math.min(2, window.devicePixelRatio);
+    this.adjustResolution();
+  }
+  private adjustResolution() {
+    this.renderer.setPixelRatio(this.scale);
+    this.renderer.shadowMap.enabled = this.scale > 0.71;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.resize();
+  }
   private readonly lookDir = new THREE.Vector3();
 
   constructor(opts: VoxelEngineOptions) {
@@ -107,6 +156,10 @@ export class VoxelEngine {
       powerPreference: "high-performance",
     });
     this.renderer.autoClear = false;
+    this.renderer.setClearColor(0, 0);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.domElement.className = "voxel-canvas";
@@ -150,7 +203,8 @@ export class VoxelEngine {
     });
     this.highlightBox = new THREE.LineSegments(edges, lineMat);
     this.highlightBox.visible = false;
-    this.scene.add(this.highlightBox);
+    this.preview.visible = false;
+    this.scene.add(this.highlightBox, this.preview);
 
     const spawn = this.world.findSafeSpawn(0, 0);
     this.player = createPlayerState(spawn.x, spawn.y, spawn.z);
@@ -177,7 +231,7 @@ export class VoxelEngine {
   }
 
   applyLookDelta(dx: number, dy: number): void {
-    const sensitivity = 0.0022;
+    const sensitivity = 0.0022 * this.sensitivity;
     this.player.yaw -= dx * sensitivity;
     this.player.pitch -= dy * sensitivity;
     const maxPitch = Math.PI / 2 - 0.01;
@@ -210,6 +264,8 @@ export class VoxelEngine {
     respawn = true,
   ): void {
     this.clearAllChunkMeshes();
+    this.history.clear();
+    this.currentHit = null;
     this.world.reset(seed);
     for (const d of deltas) {
       this.world.deltas.set(`${d.x},${d.y},${d.z}`, d.blockId as BlockId);
@@ -233,11 +289,15 @@ export class VoxelEngine {
     deltas: ReadonlyArray<{ x: number; y: number; z: number; blockId: number }>,
   ): void {
     for (const d of deltas) {
+      if (this.world.deltas.get(`${d.x},${d.y},${d.z}`) === d.blockId) continue;
+      this.history.invalidate(d.x, d.y, d.z);
+      this.currentHit = null;
       this.world.setBlock(d.x, d.y, d.z, d.blockId as BlockId, true);
     }
   }
 
   setHeldBlock(blockId: BlockId): void {
+    this.held = blockId;
     this.handView.setBlock(blockId, true);
   }
 
@@ -250,8 +310,11 @@ export class VoxelEngine {
     const def = getBlockDef(hit.blockId);
     if (!def.breakable) return null;
 
+    if (this.world.getBlock(hit.x, hit.y, hit.z) !== hit.blockId) return null;
     const changed = this.world.setBlock(hit.x, hit.y, hit.z, BLOCK.AIR, true);
     if (!changed) return null;
+    this.history.record({ x: hit.x, y: hit.y, z: hit.z, before: hit.blockId, after: BLOCK.AIR });
+    this.currentHit = null;
     this.particles.spawn(hit.x, hit.y, hit.z, def.particleColor);
     this.rebuildDirtyChunks(4);
     return { x: hit.x, y: hit.y, z: hit.z, blockId: BLOCK.AIR };
@@ -266,17 +329,31 @@ export class VoxelEngine {
     const ty = hit.y + hit.normalY;
     const tz = hit.z + hit.normalZ;
 
-    if (ty <= 0 || ty >= 64) return null;
-    const def = getBlockDef(blockId);
-    if (def.solid && blockOverlapsPlayer(tx, ty, tz, this.player)) {
-      return null;
-    }
-
+    const before = this.world.getBlock(tx, ty, tz);
+    if (!canPlaceAt(tx, ty, tz, blockId, this.player, before)) return null;
     const changed = this.world.setBlock(tx, ty, tz, blockId, true);
     if (!changed) return null;
+    this.history.record({ x: tx, y: ty, z: tz, before, after: blockId });
+    this.currentHit = null;
     this.handView.triggerSwing();
     this.rebuildDirtyChunks(4);
     return { x: tx, y: ty, z: tz, blockId };
+  }
+
+  replay(
+    redo: boolean,
+    commit: (edit: { x: number; y: number; z: number; blockId: BlockId }) => void,
+  ) {
+    return this.history.apply(redo, ({ x, y, z, before, after }) => {
+      if (!canBuildAt(x, y, z, after, this.player)) return false;
+      this.world.ensureChunk(worldToChunkCoord(x), worldToChunkCoord(z));
+      if (this.world.getBlock(x, y, z) !== before || !this.world.setBlock(x, y, z, after, true))
+        return false;
+      this.currentHit = null;
+      this.rebuildDirtyChunks(4);
+      commit({ x, y, z, blockId: after });
+      return true;
+    });
   }
 
   start(): void {
@@ -286,10 +363,16 @@ export class VoxelEngine {
       if (this.disposed) return;
       this.rafId = window.requestAnimationFrame(tick);
 
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameAt) / 1000));
+      const realSeconds = Math.max(0.001, (now - this.lastFrameAt) / 1000);
+      if (this.mode !== "playing" && realSeconds < 1 / 30) return;
+      const dt = Math.min(0.05, realSeconds);
       this.lastFrameAt = now;
-
-      this.step(dt);
+      if (this.mode === "panorama") {
+        this.renderer.clear();
+        this.drawPanorama(dt);
+        return;
+      }
+      this.step(this.mode === "playing" ? dt : 0, realSeconds);
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       this.renderer.clearDepth();
@@ -298,10 +381,34 @@ export class VoxelEngine {
     this.rafId = window.requestAnimationFrame(tick);
   }
 
-  private step(dt: number): void {
+  // 从当前地图的出生点上方看向落日。菜单相机不改变玩家朝向、游戏时间或地形。
+  private drawPanorama(dt: number) {
+    if (!this.reducedMotion) this.panoramaTime += dt;
+    this.streamChunksAroundPlayer();
+    this.rebuildDirtyChunks(2);
+    const { x, y, z } = this.player;
+    this.camera.position.set(x, y + 9.5, z);
+    this.camera.rotation.set(
+      -0.175,
+      1.35 +
+        Math.min(0.52, this.camera.aspect * 0.34) +
+        this.panoramaYaw +
+        Math.sin(this.panoramaTime * 0.11) * 0.135,
+      0,
+      "YXZ",
+    );
+    const far = this.renderRadius * CHUNK_SIZE * 0.98;
+    const time = this.sky.timeOfDay;
+    this.sky.timeOfDay = 0.724;
+    this.sky.update(0, x, z, far * 0.3, far, this.camera.position.y);
+    this.sky.timeOfDay = time;
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private step(dt: number, realSeconds: number): void {
     const input = this.getMoveInput();
     const getBlock = (x: number, y: number, z: number): BlockId => this.world.getBlock(x, y, z);
-    stepPlayerPhysics(this.player, input, dt, getBlock);
+    if (dt > 0) stepPlayerPhysics(this.player, input, dt, getBlock);
 
     // 同步相机位置与欧拉角
     this.camera.position.set(this.player.x, this.player.y + PLAYER_EYE_HEIGHT, this.player.z);
@@ -325,7 +432,21 @@ export class VoxelEngine {
       getBlock,
     );
 
+    this.preview.visible = false;
     if (this.currentHit) {
+      const hit = this.currentHit;
+      const x = hit.x + hit.normalX;
+      const y = hit.y + hit.normalY;
+      const z = hit.z + hit.normalZ;
+      if (this.previewEnabled) {
+        this.preview.visible = true;
+        this.preview.position.set(x + 0.5, y + 0.5, z + 0.5);
+        this.preview.material.color.setHex(
+          canPlaceAt(x, y, z, this.held, this.player, this.world.getBlock(x, y, z))
+            ? 0x67ffda
+            : 0xff6749,
+        );
+      }
       this.highlightBox.visible = true;
       this.highlightBox.position.set(
         this.currentHit.x + 0.5,
@@ -343,14 +464,32 @@ export class VoxelEngine {
     // 昼夜天空与雾距（根据视距动态贴合）
     const fogFar = this.renderRadius * CHUNK_SIZE * 0.94;
     const fogNear = fogFar * 0.45;
-    this.sky.update(dt, this.player.x, this.player.z, fogNear, fogFar);
+    this.sky.update(dt, this.player.x, this.player.z, fogNear, fogFar, this.camera.position.y);
+    this.shadowTimer += dt;
+    if (this.shadowTimer > 0.18) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowTimer = 0;
+    }
     this.particles.update(dt);
 
     // 遥测节流（每 120ms 更新一次 HUD 文本，避免 DOM 抖动）
     this.fpsFrames += 1;
-    this.fpsAccum += dt;
+    this.fpsAccum += realSeconds;
     if (this.fpsAccum >= 0.5) {
       this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+      if (this.automatic && dt > 0 && ++this.framesSinceTune >= 4) {
+        this.framesSinceTune = 0;
+        const next =
+          this.currentFps < 28
+            ? Math.max(0.7, this.scale - 0.18)
+            : this.currentFps > 54
+              ? Math.min(window.devicePixelRatio, 1.6, this.scale + 0.1)
+              : this.scale;
+        if (next !== this.scale) {
+          this.scale = next;
+          this.adjustResolution();
+        }
+      }
       this.fpsFrames = 0;
       this.fpsAccum = 0;
     }
@@ -447,6 +586,12 @@ export class VoxelEngine {
         visuals.transparent.frustumCulled = true;
         this.scene.add(visuals.transparent);
       }
+      for (const mesh of [visuals.opaque, visuals.cutout])
+        if (mesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+        }
+      this.renderer.shadowMap.needsUpdate = true;
       this.chunkMeshes.set(item.key, visuals);
       built += 1;
     }
@@ -498,6 +643,8 @@ export class VoxelEngine {
     this.particles.dispose();
     this.handView.dispose();
     this.sky.dispose();
+    this.preview.geometry.dispose();
+    this.preview.material.dispose();
     this.atlas.texture.dispose();
     this.opaqueMat.dispose();
     this.cutoutMat.dispose();

@@ -7,16 +7,36 @@ import "@/core/fonts";
 import { postJson } from "@/core/api";
 import { byId, escapeHtml, optById } from "@/core/dom";
 import { initAppShell } from "@/core/shell";
+import { getJsonStorage, setJsonStorage } from "@/core/storage";
 import { showToast } from "@/core/toast";
 import type { VoxelWorldSummary } from "@shared/types";
 import { BUILDABLE_BLOCKS, type BlockId, DEFAULT_HOTBAR, getBlockDef } from "./blocks";
+import { readHotbar } from "./builder";
 import { type TouchControlElements, VoxelControls } from "./controls";
+import { hash2D } from "./noise";
 import { VoxelEngine } from "./renderer";
 import { DEFAULT_WORLD_ID, DEFAULT_WORLD_SEED, type SyncStatus, VoxelCloudSync } from "./sync";
 
 initAppShell({ activePage: "voxel" });
 
 const viewport = byId<HTMLElement>("voxelViewport");
+// 在低分辨率画布上生成可平铺的石粒纹理。
+function createStoneTile() {
+  const tile = document.createElement("canvas");
+  tile.width = 64;
+  tile.height = 16;
+  const ctx = tile.getContext("2d");
+  if (!ctx) return;
+  for (let x = 0; x < 64; x++) {
+    for (let y = 0; y < 16; y++) {
+      const shade = Math.round(110 + hash2D(122, x, y) * 17 + hash2D(133, x >> 1, y >> 1) * 12);
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  viewport.style.setProperty("--mc-stone-bg", `url("${tile.toDataURL()}") 0 0 / 192px 48px`);
+}
+createStoneTile();
 const worldSelect = byId<HTMLSelectElement>("voxelWorldSelect");
 const syncPill = byId<HTMLElement>("voxelSyncPill");
 const syncText = byId<HTMLElement>("voxelSyncText");
@@ -31,9 +51,8 @@ const f3LinePos = byId<HTMLElement>("f3LinePos");
 const f3LineWorld = byId<HTMLElement>("f3LineWorld");
 
 const startOverlay = byId<HTMLElement>("voxelStartOverlay");
-const overlayWorldName = byId<HTMLElement>("overlayWorldName");
+const enterButton = byId<HTMLButtonElement>("btnVoxelResume");
 const overlayWorldMeta = byId<HTMLElement>("overlayWorldMeta");
-const splashEl = optById("mcSplashText");
 
 const hotbarEl = byId<HTMLElement>("voxelHotbar");
 const blockCaptionEl = byId<HTMLElement>("voxelBlockCaption");
@@ -50,20 +69,10 @@ const createModal = byId<HTMLElement>("voxelCreateModal");
 const settingsModal = byId<HTMLElement>("voxelSettingsModal");
 const settingsWorldMeta = byId<HTMLElement>("settingsWorldMeta");
 
-const MC_SPLASHES = [
-  "多人云端共创!",
-  "试试双击空格起飞!",
-  "按 F3 打开调试屏!",
-  "100% 纯程序化像素!",
-  "全站共享方块世界!",
-] as const;
-
-if (splashEl) {
-  const pick = MC_SPLASHES[Math.floor(Math.random() * MC_SPLASHES.length)] ?? MC_SPLASHES[0];
-  splashEl.textContent = pick;
-}
-
-const hotbarSlots: BlockId[] = [...DEFAULT_HOTBAR];
+const hotbarKey = "cenj_voxel_hotbar_v1";
+const hotbarSlots = readHotbar(getJsonStorage(hotbarKey, null));
+let entered = false;
+let ready = false;
 let selectedSlot = 0;
 let captionTimer: number | undefined;
 let touchModeActive = false;
@@ -96,6 +105,17 @@ function updateUrlWorldParam(worldId: string): void {
 }
 
 function updateSyncBadge(status: SyncStatus, detail?: string): void {
+  ready = status !== "loading";
+  enterButton.disabled = !ready;
+  const busy = !ready || status === "syncing" || status === "error";
+  worldSelect.disabled = busy;
+  byId<HTMLButtonElement>("btnMenuSettings").disabled = !ready;
+  byId<HTMLButtonElement>("btnMenuShare").disabled = !ready;
+  engine.previewEnabled = ready && preview.checked && !cloudSync.isReadOnlyForCurrentUser();
+  const world = cloudSync.getWorld();
+  if (ready && world) updateWorldMetaDisplay(world);
+  byId<HTMLButtonElement>("btnMenuNewWorld").disabled = busy;
+  byId<HTMLButtonElement>("btnMenuRespawn").disabled = !ready;
   syncPill.dataset.state = status;
   syncText.textContent = detail || status;
 }
@@ -105,11 +125,20 @@ function isAnyModalOpen(): boolean {
 }
 
 function syncModalBlockState(): void {
-  const blocked = isAnyModalOpen();
+  const modal = isAnyModalOpen();
+  const blocked = !startOverlay.hidden || modal;
+  startOverlay.inert = modal;
   controls.setUiBlocked(blocked);
-  if (blocked) {
-    controls.exitPointerLock();
-  }
+  if (blocked) controls.exitPointerLock();
+  viewport.classList.toggle("playing", !blocked);
+  touchHudEl.hidden = !touchModeActive || blocked;
+  engine.setMode(!entered ? "panorama" : blocked ? "paused" : "playing");
+}
+
+function openPause() {
+  if (!entered || isAnyModalOpen() || !startOverlay.hidden) return;
+  startOverlay.hidden = false;
+  syncModalBlockState();
 }
 
 function showBlockCaption(text: string): void {
@@ -130,6 +159,7 @@ function toggleDebugOverlay(): void {
 }
 
 function renderHotbar(): void {
+  setJsonStorage(hotbarKey, hotbarSlots);
   hotbarEl.innerHTML = hotbarSlots
     .map((blockId, index) => {
       const def = getBlockDef(blockId);
@@ -149,7 +179,7 @@ function renderInventoryGrid(): void {
     const def = getBlockDef(blockId);
     const equipped = blockId === currentId;
     const iconUrl = engine.atlas.getIconDataUrl(blockId);
-    return `<button type="button" class="mc-inv-slot ${equipped ? "equipped" : ""}" data-block-id="${blockId}" data-block-name="${escapeHtml(def.name)}" title="${escapeHtml(def.name)}"><img src="${iconUrl}" alt="${escapeHtml(def.name)}"></button>`;
+    return `<button type="button" class="mc-inv-slot ${equipped ? "equipped" : ""}" data-block-id="${blockId}" data-block-name="${escapeHtml(def.name)}" title="${escapeHtml(def.name)}"><img src="${iconUrl}" alt=""><span>${escapeHtml(def.name)}</span></button>`;
   }).join("");
 
   invHotbarEl.innerHTML = hotbarSlots
@@ -171,7 +201,6 @@ function selectSlot(index: number): void {
 }
 
 function openInventoryModal(): void {
-  startOverlay.hidden = true;
   renderInventoryGrid();
   inventoryModal.hidden = false;
   syncModalBlockState();
@@ -180,12 +209,12 @@ function openInventoryModal(): void {
 function closeInventoryModal(): void {
   inventoryModal.hidden = true;
   syncModalBlockState();
+  if (startOverlay.hidden && !touchModeActive) controls.requestPointerLock();
 }
 
 function updateWorldMetaDisplay(world: VoxelWorldSummary): void {
-  overlayWorldName.textContent = world.name;
-  const lockText = world.is_locked ? "只读展览模式" : "创造模式 · 公共可建造";
-  overlayWorldMeta.textContent = `${lockText} · 种子 ${world.seed} · 云端改造 ${world.block_count} 块`;
+  const lockText = world.is_locked ? "只读展览模式" : "自由建造";
+  overlayWorldMeta.textContent = `${lockText} · 种子 ${world.seed} · ${world.block_count} 处改动`;
   settingsWorldMeta.textContent = `当前世界：${world.name}（种子 ${world.seed}，${world.block_count} 块已改动）`;
 
   const lockBtn = optById<HTMLButtonElement>("btnAdminToggleLock");
@@ -199,8 +228,11 @@ function updateWorldMetaDisplay(world: VoxelWorldSummary): void {
 }
 
 function renderWorldSelector(worlds: VoxelWorldSummary[]): void {
-  const currentId = cloudSync.getWorld()?.id || initialWorldId;
-  worldSelect.innerHTML = worlds
+  const current = cloudSync.getWorld();
+  const options =
+    current && !worlds.some((w) => w.id === current.id) ? [current, ...worlds] : worlds;
+  const currentId = current?.id || initialWorldId;
+  worldSelect.innerHTML = options
     .map((w) => {
       const lockMark = w.is_locked ? " [只读]" : "";
       const selected = w.id === currentId ? " selected" : "";
@@ -240,12 +272,13 @@ const cloudSync = new VoxelCloudSync({
     refreshAdminUi(isAdmin);
   },
   onWriteRejected(message) {
+    openPause();
     showToast(message);
     void cloudSync.loadWorld(cloudSync.getWorld()?.id || DEFAULT_WORLD_ID);
   },
 });
 
-const isMobileViewport = window.matchMedia("(max-width: 768px)").matches;
+const isMobileViewport = window.matchMedia("(max-width: 768px), (pointer:coarse)").matches;
 const initialRadius = isMobileViewport ? 3 : 4;
 const radiusInput = optById<HTMLInputElement>("inputRenderRadius");
 const radiusValEl = optById("renderRadiusVal");
@@ -283,6 +316,7 @@ const engine: VoxelEngine = new VoxelEngine({
 });
 
 function handleBreakBlock(): void {
+  if (!ready) return;
   if (cloudSync.isReadOnlyForCurrentUser()) {
     showToast("当前世界已锁定为只读展览模式");
     return;
@@ -294,6 +328,7 @@ function handleBreakBlock(): void {
 }
 
 function handlePlaceBlock(): void {
+  if (!ready) return;
   if (cloudSync.isReadOnlyForCurrentUser()) {
     showToast("当前世界已锁定为只读展览模式");
     return;
@@ -339,6 +374,7 @@ const controls: VoxelControls = new VoxelControls(
       selectSlot(selectedSlot + delta);
     },
     onToggleInventory() {
+      if (!createModal.hidden || !settingsModal.hidden) return;
       if (inventoryModal.hidden) {
         openInventoryModal();
       } else {
@@ -347,22 +383,81 @@ const controls: VoxelControls = new VoxelControls(
     },
     onToggleDebug: toggleDebugOverlay,
     onPointerLockChange(locked) {
-      if (!touchModeActive) {
-        startOverlay.hidden = locked || isAnyModalOpen();
-      }
+      if (locked && (!startOverlay.hidden || isAnyModalOpen())) controls.exitPointerLock();
+      if (!locked && !touchModeActive) openPause();
     },
     onTouchModeDetected(isTouch) {
       touchModeActive = isTouch;
-      touchHudEl.hidden = !isTouch;
-      if (isTouch) {
-        startOverlay.hidden = true;
-      }
+      touchHudEl.hidden = !isTouch || !startOverlay.hidden || isAnyModalOpen();
     },
   },
   touchEls,
 );
 
-// 初始渲染快捷栏并启动循环
+const quality = byId<HTMLInputElement>("autoQuality");
+const preview = byId<HTMLInputElement>("preview");
+const look = byId<HTMLInputElement>("lookScale");
+quality.checked = getJsonStorage("cenj_voxel_quality", true);
+preview.checked = getJsonStorage("cenj_voxel_preview", true);
+look.value = String(getJsonStorage("cenj_voxel_look", 100));
+engine.setAutoQuality(quality.checked);
+engine.previewEnabled = preview.checked;
+engine.setSensitivity(look.valueAsNumber / 100);
+quality.onchange = () => {
+  engine.setAutoQuality(quality.checked);
+  setJsonStorage("cenj_voxel_quality", quality.checked);
+};
+preview.onchange = () => {
+  engine.previewEnabled = preview.checked && !cloudSync.isReadOnlyForCurrentUser();
+  setJsonStorage("cenj_voxel_preview", preview.checked);
+};
+look.oninput = () => {
+  engine.setSensitivity(look.valueAsNumber / 100);
+  setJsonStorage("cenj_voxel_look", look.valueAsNumber);
+};
+
+const turn = byId("turnPanorama");
+let dragX = 0;
+turn.onpointerdown = (e) => {
+  if (!e.isPrimary) return;
+  turn.setPointerCapture(e.pointerId);
+  dragX = e.clientX;
+};
+turn.onpointermove = (e) => {
+  if (!e.isPrimary || !turn.hasPointerCapture(e.pointerId)) return;
+  engine.rotatePanorama(e.clientX - dragX);
+  dragX = e.clientX;
+};
+
+function replay(redo: boolean) {
+  if (!ready || !startOverlay.hidden || isAnyModalOpen()) return;
+  if (cloudSync.isReadOnlyForCurrentUser()) {
+    showToast("只读世界无法编辑");
+    return;
+  }
+  const status = engine.replay(redo, (op) => cloudSync.queueBlockOp(op, engine.world.deltas));
+  if (status === "blocked") showToast("位置被占用，请移开再试");
+  else if (status === "empty") showToast(redo ? "没有可重做的操作" : "没有可撤销的操作");
+  else showBlockCaption(redo ? "已重做" : "已撤销");
+}
+byId("btnUndo").onclick = () => replay(false);
+byId("btnRedo").onclick = () => replay(true);
+window.addEventListener("keydown", (e) => {
+  if (
+    !startOverlay.hidden ||
+    isAnyModalOpen() ||
+    !(e.ctrlKey || e.metaKey) ||
+    !["KeyZ", "KeyY"].includes(e.code)
+  )
+    return;
+  e.preventDefault();
+  if (!e.repeat) replay(e.code === "KeyY" || e.shiftKey);
+});
+window.addEventListener("blur", openPause);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) openPause();
+});
+syncModalBlockState();
 renderHotbar();
 engine.start();
 void cloudSync.loadWorld(initialWorldId);
@@ -370,7 +465,12 @@ void cloudSync.loadWorld(initialWorldId);
 /* ---------- 页面交互事件绑定 ---------- */
 
 function resumeGame(): void {
+  if (!ready) return;
+  entered = true;
   startOverlay.hidden = true;
+  startOverlay.classList.remove("intro");
+  byId("enterLabel").textContent = "继续游戏";
+  syncModalBlockState();
   if (!touchModeActive) {
     controls.requestPointerLock();
   }
@@ -394,18 +494,12 @@ async function copyShareLink(): Promise<void> {
 
 byId("btnVoxelResume").addEventListener("click", resumeGame);
 btnHudDebug.addEventListener("click", toggleDebugOverlay);
-byId("btnHudPause").addEventListener("click", () => {
-  controls.exitPointerLock();
-  startOverlay.hidden = false;
-});
-
+byId("btnHudPause").addEventListener("click", openPause);
 byId("btnMenuInventory").addEventListener("click", openInventoryModal);
 byId("btnMenuSettings").addEventListener("click", () => {
-  startOverlay.hidden = true;
   openSettingsModal();
 });
 byId("btnMenuNewWorld").addEventListener("click", () => {
-  startOverlay.hidden = true;
   openCreateModal();
 });
 byId("btnMenuShare").addEventListener("click", () => void copyShareLink());
@@ -414,7 +508,6 @@ byId("btnMenuRespawn").addEventListener("click", () => {
   resumeGame();
   showToast("已传送回出生点", 1600);
 });
-byId("btnMenuFullscreen").addEventListener("click", () => toggleFullscreen());
 
 hotbarEl.addEventListener("click", (e) => {
   const slotBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-slot-index]");
@@ -469,9 +562,6 @@ worldSelect.addEventListener("change", () => {
   }
 });
 
-// 分享链接
-byId("btnVoxelShare").addEventListener("click", () => void copyShareLink());
-
 // 跨端全屏切换（优先原生 Fullscreen / WebKit Fullscreen，iOS Safari 或受限环境自动降级为 CSS 沉浸全屏）
 type WebkitDocument = Document & {
   webkitFullscreenElement?: Element | null;
@@ -501,10 +591,6 @@ function syncFullscreenUi(): void {
   document.documentElement.classList.toggle("voxel-fs-lock", cssFullscreen && !nativeFs);
   btnHudExitFs.hidden = !active;
   btnVoxelFullscreen.textContent = active ? "退出全屏" : "全屏沉浸";
-  const menuFsBtn = optById<HTMLButtonElement>("btnMenuFullscreen");
-  if (menuFsBtn) {
-    menuFsBtn.textContent = active ? "退出全屏" : "全屏显示";
-  }
   engine.resize();
   window.requestAnimationFrame(() => engine.resize());
   window.setTimeout(() => engine.resize(), 140);
@@ -615,7 +701,6 @@ function closeCreateModal(): void {
   syncModalBlockState();
 }
 
-byId("btnVoxelNewWorld").addEventListener("click", openCreateModal);
 byId("btnCloseCreateModal").addEventListener("click", closeCreateModal);
 byId("btnCancelCreate").addEventListener("click", closeCreateModal);
 createModal.addEventListener("click", (e) => {
@@ -659,7 +744,6 @@ function closeSettingsModal(): void {
   syncModalBlockState();
 }
 
-byId("btnVoxelSettings").addEventListener("click", openSettingsModal);
 byId("btnCloseSettingsModal").addEventListener("click", closeSettingsModal);
 settingsModal.addEventListener("click", (e) => {
   if (e.target === settingsModal) closeSettingsModal();
@@ -789,13 +873,15 @@ window.addEventListener("keydown", (e) => {
     if (!inventoryModal.hidden) closeInventoryModal();
     else if (!createModal.hidden) closeCreateModal();
     else if (!settingsModal.hidden) closeSettingsModal();
+    else if (startOverlay.hidden) openPause();
     else if (cssFullscreen && !controls.isPointerLocked()) {
       void exitFullscreen();
     }
   }
 });
 
-window.addEventListener("beforeunload", () => {
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
   controls.destroy();
   cloudSync.destroy();
   engine.dispose();

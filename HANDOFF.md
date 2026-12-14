@@ -1,7 +1,7 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-14，基于 `main` 的 `478b218`，本次提交包含「地平线」画面、操控与多端适配更新
-> **本地验证**：`npm run check` 通过（25 个测试文件、115 个用例），未核验线上部署。
+> **最近核对**：2026-12-14，基于 `main` 的 `96ac13a`，本次提交重构「方块世界」全屏界面、建造与多人同步。
+> **本地验证**：`npm run check` 通过（26 个测试文件、122 个用例），桌面与触屏模拟使用本地离线世界。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -54,6 +54,7 @@ web-cenj/
 │
 ├── public/
 │   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
+│   ├── voxel/                    # Fusion Pixel 12px 中文像素字体及 SIL OFL 1.1 许可
 │   ├── horizon/                  # 地平线旗舰超跑本地资产（ferrari.glb + draco/ WASM 解码器）
 │   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径）
 │
@@ -77,7 +78,7 @@ web-cenj/
 │   │   ├── index/                # main.ts, omnibox.ts（6 时段日出日落问候+即时查词）, likes.ts
 │   │   ├── games/                # main.ts, games.ts（Tab 与侧栏同步）, records.ts（本地+云端纪录）, game-2048.ts, game-puzzle.ts, game-memory.ts
 │   │   ├── models/               # main.ts, manifest.ts（3D 展厅模型清单与切换/全屏控制）
-│   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, controls.ts, renderer.ts, sync.ts
+│   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, builder.ts, controls.ts, renderer.ts, sync.ts
 │   │   ├── sign/                 # main.ts, stroke-math.ts, canvas-renderer.ts, sync.ts（无限画布签名展板与 D1 增量同步）
 │   │   ├── horizon/              # main.ts, cars.ts, world-data.ts, physics.ts, race.ts, textures.ts, scene.ts, hud.ts, audio.ts, leaderboard.ts（地平线暮光湖环线）
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
@@ -108,7 +109,7 @@ web-cenj/
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
 ├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具
-├── tests/                        # Vitest 单元测试（含 horizon-race.test.ts、horizon-physics.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
+├── tests/                        # Vitest 单元测试（含 voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
 ├── vite.config.ts                # 15 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
 ├── wrangler.jsonc                # Pages 构建目录 dist + D1 (web-vocab-db) + KV (CLICKS_KV) 绑定配置
@@ -224,7 +225,7 @@ python scripts/verify_vocab.py
   - **网盘批量管理与 ZIP 打包下载（[`src/pages/pan/zip.ts`](./src/pages/pan/zip.ts) / [`functions/api/pan.ts`](./functions/api/pan.ts) `?action=batch`）**：面包屑栏新增「批量管理」开关与「全选当前页」，支持同时勾选文件与文件夹并在底部浮出 `#panBatchBar` 操作栏；访客可使用零依赖纯 TS ZIP 打包下载（`≤ 50 MB`，自动保留子目录结构）与批量复制直链，管理员解锁后额外支持批量移动到指定目录（`#batchMoveModal`）、批量切换公开/私密与批量递归删除。
   - **3D 展厅独立展示页（[`models.html`](./models.html) / [`src/pages/models/manifest.ts`](./src/pages/models/manifest.ts) / `public/models/`）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增「3D 展厅」入口，支持将多文件 HTML + Three.js + `.glb`/`.gltf` 模型原样放入 `public/models/<slug>/` 并在 `MODELS` 清单注册，提供模型切换栏（`?model=` 路由）、重新加载、新窗口打开与一键全屏查看；已接入首个展品 `signature-pen`（零伍 · 直液式精密签字笔）。
   - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式），点餐台支持页头一键切换「**纸感清单**（默认无卡片 1px 细线双列清单）」与「**平台点餐**（店铺门头 + 左竖排分类滚动联动 + 右分组餐品卡片 + 原地 `−/+` 步进器与选规格角标 + 移动端黑金/赤陶悬浮购物车胶囊与上拉抽屉）」两套 UI；内置「沙县小吃」与「馍到 · 脆皮肉夹馍」完整菜单并支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、双微信文案（给店家合并下单 vs 给群友分账）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 快照同步（`revision` 记录版本），支持旧 KV 迁移。
-  - **方块世界多人共创体素沙盒（[`voxel.html`](./voxel.html) / `src/pages/voxel/*` / [`functions/api/voxel.ts`](./functions/api/voxel.ts)）**：在侧边栏「04 游乐场」新增独立全屏页面（`three` 经 Vite Rollup 自动独立拆包，不影响全站其他页面体积）；实现 `16×64×16` Chunk 分块管理、Face Culling 邻面剔除 + Per-Vertex AO 角落光影 + 三通道材质（不透明 / 镂空树叶 / 半透明水与玻璃）、零外部图片依赖的程序化 16×16 像素贴图图集与 3D 等轴测方块缩略图（16 种方块）、确定性 2D Perlin 梯度噪声地形（丘陵、湖泊、跨区块无缝树木与飘浮云层）、动态昼夜光影循环、3D DDA 精确射线拾取、AABB 碰撞行走/游泳/双击空格自由飞行；视口内采用经典 Minecraft 像素立体 UI（第一人称右下角手持 3D 方块 [`hand.ts`](./src/pages/voxel/hand.ts) 含走路晃动/切块下沉/挥手动画、反色十字准星、水下蓝雾滤镜、基岩版坐标条 + `F3` Java 调试屏、经典灰石纹理游戏菜单与跳动黄色标语、厚白 3D 选框 9 格快捷栏 + `···` 入口、`#c6c6c6` 灰石创造模式物品栏 + 快捷栏编排 + 黑紫悬浮提示条，以及 MCPE 像素十字方向盘与方块触屏键，兼容原生/WebKit 与 CSS 沉浸全屏）；后端通过 Cloudflare D1 `voxel_worlds` + `voxel_blocks` 实现公共沙盒增量同步（500ms 防抖批量提交 ≤ 100 块、3.5 秒周期增量轮询多人共创、`?world=` 分享链接、管理员一键锁定只读展览/重置世界/删除世界，以及无 D1 时的 `localStorage` 离线自动降级）。
+  - **方块世界多人共创体素沙盒（[`voxel.html`](./voxel.html) / [前端](./src/pages/voxel/) / [API](./functions/api/voxel.ts)）**：全屏开场从当前世界出生点上方展示可拖动的日落全景。菜单使用本地 Fusion Pixel 12px、程序生成的灰石纹理和像素方格物品栏。桌面鼠标锁定，触屏方向盘与拖动视角，均支持暂停、飞行、建造、视距与灵敏度设置。Three.js 按帧率自适应分辨率与阴影，保留区块、昼夜、手持方块、准星与 F3 信息。支持放置预览、64 步撤销/重做和本地快捷栏。公共世界保留 `?world=` 分享、蓝图导出、管理员保护及无 D1 时的本地存档。
   - **签名展板无限画布（[`sign.html`](./sign.html) / `src/pages/sign/*` / [`functions/api/sign.ts`](./functions/api/sign.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增全站共享单画布无限矢量签名墙；支持钢笔（速度+压感动态出锋）/ 马克笔 / 荧光笔三笔刷、自适应明暗主题反色主墨与 5 组色板+自选色、点阵/方格/纯白三底纹、视锥包围盒裁剪渲染与高 DPR 自适应、指针为中心滚轮缩放 + 空格/中键/右键拖移 + 移动端单指书写/双指缩放防误触撤点、可折叠交互式雷达缩略图、一键回原点/全览墨迹/`?x=&y=&z=` 分享视角链接/PNG 导出与跨端沉浸全屏；完全开放公共整笔橡皮擦与本地撤销/重做（可跨云端恢复被擦笔迹），并通过 Cloudflare D1 `sign_board_meta` + `sign_strokes` 实现 400ms 防抖批量 `put/delete` 与 3.5 秒 `deletedIds` 墓碑增量同步（支持管理员一键锁定只读展览、清空并递增 `epoch` 通知全端重置、导出完整 JSON 备份及无 D1 离线降级）。
   - **地平线 · 暮光湖环线（[`horizon.html`](./horizon.html) / [`src/pages/horizon/`](./src/pages/horizon/)）**：独立全屏式实景开场，支持车漆预览、4 套调校、7 种车色和 5 种轮毂颜色。Three.js 加载本地 458 GLB，分层山景、湖湾半岛、分区实例化树林、W 型护栏、红白路肩和弯道刹车牌覆盖约 3.67 km 的八赛段环线。远近追尾和引擎盖三视角，发车倒计时、分段计时进度、暂停与完赛菜单。保留自由漫游、风景传送、幽灵车、漂移、氮气、测速和 D1 三项排行榜。
   - **驾驶与多端适配**：[`race.ts`](./src/pages/horizon/race.ts) 维护 60 Hz 固定物理步长、计时与赛段顺序、自动画质。按设备和实测帧耗切换渲染分辨率、阴影与远景树木；也可手动指定低、中、高档。辅助转向、幽灵车、音效和画质偏好保存在本机。新增 [`horizon-race.test.ts`](./tests/horizon-race.test.ts) 验证暂停时间、跨帧率物理、投影连续性、模拟完整圈、跳段与画质调节。
@@ -276,8 +277,13 @@ python scripts/verify_vocab.py
    - **机制说明**：侧边栏 `04 游乐场` 下三个子项指向同一个 HTML（`./games.html?tab=2048|puzzle|memory`），页面内切换 Tab 时通过 `history.replaceState` 同步 URL 并手动更新 `.app-nav-link[data-nav-id]` 的 `.active` 类名。
 
 7. **地平线全屏与比赛状态**
-   - 外壳仍执行初始化，只有地平线通过页面专用样式隐藏常驻导航，保留返回首页入口。避免全局修改 `shell.css`。手机横竖屏均须预留 HUD 与触屏操控区域。
+   - 外壳仍执行初始化，地平线与方块世界分别通过页面专用样式隐藏常驻导航，保留返回首页入口。避免全局修改 `shell.css`。手机横竖屏均须预留 HUD 与触屏操控区域。
    - 由 `RaceClock` 排除倒计时和暂停时长。物理沿道路相邻线段投影，按固定步进更新，再插值渲染。只在计时赛按顺序通过全部赛段且正向冲线时记录圈速；传送进入漫游，不提交该圈。圈速与幽灵轨迹依赖同一路线，改动控制点时须考虑历史记录兼容。
+
+8. **方块世界状态和增量同步**
+   - `main.ts` 统一切换全景、游玩和暂停。菜单和弹窗阻断角色输入，释放鼠标锁定并重置摇杆。全景只改变显示效果，不改玩家位置、游戏时间或地形。保持种子算法、方块 ID 和离线存档键兼容。
+   - `builder.ts` 的历史仅限本次会话当前世界。重载清空历史，收到不同的远端方块时移除该坐标的记录。重做和撤销都要走只读、碰撞、当前值检查与正常提交路径。
+   - `sync.ts` 继续使用 500ms 防抖、每批最多 100 块、3.5 秒轮询。写入回复中的版本不能直接推进增量读取游标，以免漏读其他玩家的提交。切换世界或发起新编辑后丢弃过期的轮询响应。
 
 ---
 
@@ -292,5 +298,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 25 文件 115 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 26 文件 122 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

@@ -207,12 +207,16 @@ export class HeldBlockView {
     const swingSin = Math.sin(this.swingProgress * Math.PI);
     const swingSqrt = Math.sin(Math.sqrt(this.swingProgress) * Math.PI);
 
-    const baseX = 0.72;
-    const baseY = -0.62;
+    // 保持手持方块落在屏幕右下方，窄屏时缩小并给触摸按钮留空。
+    const aspect = this.camera.aspect;
+    const scale = Math.min(1, aspect * 0.69);
+    this.pivot.scale.setScalar(scale);
+    const baseX = aspect * 0.455;
+    const baseY = aspect < 0.9 ? -0.26 : -0.59;
     const baseZ = -1.25;
 
     this.pivot.position.set(
-      baseX + bobX - swingSqrt * 0.22,
+      baseX + (bobX - swingSqrt * 0.22) * scale,
       baseY - bobY + swingSin * 0.14 - this.equipDrop * 0.38,
       baseZ - swingSin * 0.26,
     );

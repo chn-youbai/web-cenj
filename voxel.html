@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#faf9f5">
-  <meta name="description" content="方块世界 · 多人共创体素沙盒：经典 Minecraft 风格 UI、第一人称手持方块、昼夜光影与 Cloudflare D1 云端实时同步。">
+  <meta name="description" content="方块世界 · 多人共创体素沙盒：自由建造、第一人称手持方块、昼夜光影与 Cloudflare D1 云端实时同步。">
   <title>方块世界 · Cenj</title>
   <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
   <script>
@@ -16,31 +16,6 @@
 </head>
 <body>
   <main class="voxel-stage">
-    <header class="voxel-header">
-      <div class="voxel-header-left">
-        <div class="voxel-eyebrow">CENJCRAFT · PUBLIC CLOUD SANDBOX</div>
-        <div class="voxel-title-row">
-          <h1 class="voxel-title">方块世界</h1>
-          <span class="voxel-sync-pill" id="voxelSyncPill" data-state="loading">
-            <span class="voxel-sync-dot" aria-hidden="true"></span>
-            <span id="voxelSyncText">连接云端…</span>
-          </span>
-        </div>
-      </div>
-
-      <div class="voxel-toolbar">
-        <label class="voxel-world-picker" aria-label="切换世界">
-          <select id="voxelWorldSelect" class="voxel-select"></select>
-        </label>
-        <div class="voxel-actions">
-          <button type="button" class="voxel-act-btn" id="btnVoxelNewWorld">新建世界</button>
-          <button type="button" class="voxel-act-btn" id="btnVoxelShare">分享链接</button>
-          <button type="button" class="voxel-act-btn" id="btnVoxelSettings">设置 / 管理</button>
-          <button type="button" class="voxel-act-btn primary" id="btnVoxelFullscreen">全屏沉浸</button>
-        </div>
-      </div>
-    </header>
-
     <section class="voxel-viewport" id="voxelViewport" aria-label="3D 方块世界画布">
       <!-- Three.js canvas 将注入到此处 -->
 
@@ -50,22 +25,24 @@
       <!-- 经典反色准星 -->
       <div class="mc-crosshair" id="voxelCrosshair" aria-hidden="true"></div>
 
-      <!-- 左上角：默认基岩版简洁坐标栏 + 按 F3 切换 Java 版调试屏 -->
+      <!-- 左上角：默认简洁坐标栏 + 按 F3 切换 调试屏 -->
       <div class="mc-hud-top-left">
         <div class="mc-pos-bar" id="hudPosBar">
           <span id="hudCoords">位置: 0, 24, 0</span>
           <span class="mc-mode-tag" id="hudMode" hidden>飞行中</span>
         </div>
         <div class="mc-f3-panel" id="hudDebugPanel" hidden>
-          <div class="mc-f3-line" id="f3LineVersion">CenjCraft 1.21 (Public Sandbox / WebGL)</div>
+          <div class="mc-f3-line" id="f3LineVersion">Blockland · WebGL</div>
           <div class="mc-f3-line" id="f3LinePerf">60 fps · Chunks: 0</div>
           <div class="mc-f3-line" id="f3LinePos">XYZ: 0 / 24 / 0 · 朝向: 北 (-Z)</div>
           <div class="mc-f3-line" id="f3LineWorld">时间: 白昼 10:00 · 目标: 无</div>
         </div>
       </div>
 
-      <!-- 右上角：基岩版像素风格快捷功能钮 -->
+      <!-- 右上角：像素风格快捷功能钮 -->
       <div class="mc-hud-top-right">
+        <button class="mc-hud-btn" id="btnUndo" title="撤销 (Ctrl + Z)" aria-label="撤销">↶</button>
+        <button class="mc-hud-btn" id="btnRedo" title="重做 (Ctrl + Shift + Z)" aria-label="重做">↷</button>
         <button type="button" class="mc-hud-btn" id="btnHudDebug" title="切换调试信息 (F3)">F3</button>
         <button type="button" class="mc-hud-btn" id="btnHudTimeCycle" title="切换清晨/正午/黄昏/夜晚">昼夜</button>
         <button type="button" class="mc-hud-btn" id="btnHudRespawn" title="回到出生点">出生点</button>
@@ -73,43 +50,40 @@
         <button type="button" class="mc-hud-btn accent" id="btnHudExitFs" hidden>退出全屏</button>
       </div>
 
-      <!-- 经典 Minecraft 游戏菜单（暂停 / 开始浮层） -->
-      <div class="mc-pause-overlay" id="voxelStartOverlay">
-        <div class="mc-menu-panel">
-          <div class="mc-menu-head">
-            <h2 class="mc-menu-title" id="overlayWorldName">公共绿洲</h2>
-            <span class="mc-splash" id="mcSplashText">多人云端共创!</span>
+      <div class="mc-pause-overlay intro" id="voxelStartOverlay">
+        <div class="panorama" id="turnPanorama" aria-hidden="true"></div>
+        <div class="world-menu">
+          <div class="world-brand">
+            <h1>方块世界</h1>
+            <span class="mc-splash">一起来建造吧！</span>
           </div>
-          <p class="mc-menu-subtitle" id="overlayWorldMeta">创造模式 · 公共沙盒</p>
-
-          <div class="mc-menu-buttons">
-            <button type="button" class="mc-stone-btn full primary" id="btnVoxelResume">回到游戏</button>
-            <div class="mc-menu-row">
-              <button type="button" class="mc-stone-btn" id="btnMenuInventory">物品栏 (E)</button>
-              <button type="button" class="mc-stone-btn" id="btnMenuSettings">选项与管理...</button>
+          <div class="world-choices">
+            <button class="mc-stone-btn" id="btnVoxelResume" disabled><span id="enterLabel">进入世界</span></button>
+            <div class="world-row">
+              <label class="world-select">
+                <select aria-label="切换世界" id="voxelWorldSelect" disabled><option>载入世界…</option></select>
+              </label>
+              <button class="mc-stone-btn" id="btnMenuNewWorld" disabled>新建世界</button>
             </div>
-            <div class="mc-menu-row">
-              <button type="button" class="mc-stone-btn" id="btnMenuNewWorld">新建世界</button>
-              <button type="button" class="mc-stone-btn" id="btnMenuShare">复制分享链接</button>
+            <div class="world-row tools">
+              <button class="mc-stone-btn" id="btnMenuInventory">物品栏</button>
+              <button class="mc-stone-btn" id="btnMenuSettings">游戏设置</button>
             </div>
-            <div class="mc-menu-row">
-              <button type="button" class="mc-stone-btn" id="btnMenuRespawn">回到出生点</button>
-              <button type="button" class="mc-stone-btn" id="btnMenuFullscreen">全屏显示</button>
+            <div class="world-row">
+              <button class="mc-stone-btn" id="btnMenuShare">分享世界</button>
+              <a href="./index.html" class="mc-stone-btn">返回首页</a>
             </div>
-          </div>
-
-          <div class="mc-keyhints">
-            <span><kbd>WASD</kbd> 移动</span>
-            <span><kbd>双击空格</kbd> 飞行</span>
-            <span><kbd>左键 / 右键</kbd> 挖掘 / 放置</span>
-            <span><kbd>滚轮 / 1-9</kbd> 切块</span>
-            <span><kbd>中键 / Q</kbd> 吸块</span>
-            <span><kbd>F3</kbd> 调试</span>
+            <button class="mc-stone-btn" id="btnMenuRespawn">回到出生点</button>
           </div>
         </div>
+        <footer class="world-footer">
+          <span id="voxelSyncPill" data-state="loading"><span id="voxelSyncText" role="status">连接中</span></span>
+          <span id="overlayWorldMeta">正在加载世界…</span>
+          <button class="mc-stone-btn" id="btnVoxelFullscreen">全屏显示</button>
+        </footer>
       </div>
 
-      <!-- 底部经典 Minecraft 9 格快捷栏 + 右侧 ··· 背包钮 -->
+      <!-- 底部 9 格快捷栏 + 右侧 ··· 背包钮 -->
       <div class="mc-hotbar-wrap">
         <div class="mc-item-caption" id="voxelBlockCaption">草方块</div>
         <div class="mc-hotbar-frame">
@@ -120,7 +94,7 @@
         </div>
       </div>
 
-      <!-- 移动端基岩版（MCPE）像素风触屏操控浮层 -->
+      <!-- 移动端像素风触屏操控浮层 -->
       <div class="voxel-touch-hud" id="voxelTouchHud" hidden>
         <div class="mc-dpad-zone" id="touchJoystickZone" aria-label="方向控制盘">
           <div class="mc-dpad-cross" aria-hidden="true">
@@ -145,22 +119,22 @@
         </div>
       </div>
 
-      <!-- 经典 Minecraft 灰石创造模式物品栏（#c6c6c6 GUI） -->
+      <!-- 创造模式物品栏 -->
       <div class="mc-gui-backdrop" id="voxelInventoryModal" hidden>
         <div class="mc-gui-window" role="dialog" aria-modal="true" aria-label="创造模式物品栏">
           <div class="mc-gui-header">
             <div class="mc-gui-title-wrap">
               <span class="mc-gui-tab active">建筑方块</span>
-              <span class="mc-gui-subtitle">点选方块放入下方高亮快捷栏槽位</span>
+              <span class="mc-gui-subtitle">点选方块，装备到高亮位置</span>
             </div>
             <button type="button" class="mc-gui-close" id="btnCloseInventory" aria-label="关闭">×</button>
           </div>
 
-          <div class="mc-gui-section-label">全部方块（14 种）</div>
+          <div class="mc-gui-section-label">全部方块</div>
           <div class="mc-inv-grid" id="voxelInventoryGrid"></div>
 
           <div class="mc-gui-divider"></div>
-          <div class="mc-gui-section-label">快捷栏槽位（点击槽位切换装备位置）</div>
+          <div class="mc-gui-section-label">快捷栏 · 点击选择位置</div>
           <div class="mc-inv-hotbar" id="voxelInvHotbar"></div>
 
           <div class="mc-inv-tooltip" id="mcInvTooltip">草方块 · 点击装备至 1 号槽</div>
@@ -168,8 +142,7 @@
       </div>
 
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    </section>
-  </main>
+
 
   <!-- 新建公共世界弹窗 -->
   <div class="voxel-modal-backdrop global" id="voxelCreateModal" hidden>
@@ -192,7 +165,7 @@
         </label>
         <div class="voxel-form-actions">
           <button type="button" class="voxel-act-btn" id="btnCancelCreate">取消</button>
-          <button type="submit" class="voxel-act-btn primary" id="btnSubmitCreate">创建并进入</button>
+          <button type="submit" class="voxel-act-btn primary" id="btnSubmitCreate">创建世界</button>
         </div>
       </form>
     </div>
@@ -210,7 +183,10 @@
       </div>
 
       <div class="voxel-settings-section">
-        <div class="voxel-section-label">画面与视距</div>
+        <div class="voxel-section-label">画面与操作</div>
+        <label class="voxel-range-row">自动调节画质<input type="checkbox" id="autoQuality" checked></label>
+        <label class="voxel-range-row">放置预览<input type="checkbox" id="preview" checked></label>
+        <label class="voxel-range-row">视角灵敏度<input type="range" id="lookScale" min="40" max="200" step="10" value="100"></label>
         <label class="voxel-range-row">
           <span>渲染视距：<strong id="renderRadiusVal">4</strong> 区块</span>
           <input type="range" id="inputRenderRadius" min="2" max="6" step="1" value="4">
@@ -229,6 +205,11 @@
       </div>
 
       <div class="voxel-settings-section">
+        <div class="voxel-section-label">操作说明</div>
+        <p>WASD 移动，空格跳跃，F 飞行，Shift 下降。左键挖掘，右键放置，Q 吸取，E 打开物品栏。Ctrl + Z 撤销，Ctrl + Y 重做。</p>
+        <p>触屏用左侧方向盘移动，拖动画面转向。飞行时按住跳跃键上升。</p>
+      </div>
+      <div class="voxel-settings-section">
         <div class="voxel-section-label">备份与蓝图</div>
         <div class="voxel-preset-row">
           <button type="button" class="voxel-act-btn" id="btnExportWorldJson">导出当前世界 JSON 备份</button>
@@ -236,7 +217,7 @@
       </div>
 
       <div class="voxel-settings-section">
-        <div class="voxel-section-label">管理员世界保护（防熊孩子）</div>
+        <div class="voxel-section-label">管理员世界保护</div>
         <div id="adminUnlockBox" class="voxel-admin-row">
           <input type="password" id="inputAdminPwd" class="voxel-input" placeholder="输入管理员密码解锁保护功能" autocomplete="current-password">
           <button type="button" class="voxel-act-btn primary" id="btnAdminUnlock">解锁</button>
@@ -254,6 +235,8 @@
     </div>
   </div>
 
+    </section>
+  </main>
   <script type="module" src="./src/pages/voxel/main.ts"></script>
 </body>
 </html>

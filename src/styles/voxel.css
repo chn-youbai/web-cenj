@@ -1,270 +1,68 @@
-/* ==========================================================================
-   方块世界 · 外层沿用站内暖纸壳，视口内部采用经典 Minecraft 像素立体 UI
-   ========================================================================== */
-
-.voxel-stage {
-  max-width: 1320px;
-  margin: 0 auto;
-  padding: 20px 24px 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-height: 100vh;
+@font-face {
+  font-family: "Fusion Pixel";
+  src: url("/voxel/fusion-pixel.woff2") format("woff2");
+  font-display: swap;
 }
-
-.voxel-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px 16px;
-}
-
-.voxel-header-left {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.voxel-eyebrow {
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
-  font-size: 11px;
-  letter-spacing: 0.14em;
-  color: var(--c-label-2, #5e5c56);
-}
-
-.voxel-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.voxel-title {
+body.has-app-shell[data-active-page="voxel"] {
+  padding: 0;
   margin: 0;
-  font-family: var(--font-serif, "Newsreader", "Noto Serif SC Variable", serif);
-  font-size: clamp(22px, 2.8vw, 30px);
-  font-weight: 600;
-  color: var(--c-label, #191817);
-  line-height: 1.18;
-}
-
-.voxel-sync-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
-  border: 1px solid var(--c-separator, rgba(25, 24, 23, 0.1));
-  background: var(--c-surface, #ffffff);
-  color: var(--c-label-2, #5e5c56);
-}
-
-.voxel-sync-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #a3a29c;
-}
-
-.voxel-sync-pill[data-state="synced"] .voxel-sync-dot {
-  background: var(--c-success, #2e7d52);
-}
-
-.voxel-sync-pill[data-state="syncing"] .voxel-sync-dot,
-.voxel-sync-pill[data-state="loading"] .voxel-sync-dot {
-  background: var(--c-warning, #b8621b);
-  animation: voxelPulse 1.1s ease-in-out infinite;
-}
-
-.voxel-sync-pill[data-state="locked"] .voxel-sync-dot {
-  background: var(--c-accent, #d97757);
-}
-
-.voxel-sync-pill[data-state="offline"] .voxel-sync-dot {
-  background: #6c7a89;
-}
-
-.voxel-sync-pill[data-state="error"] .voxel-sync-dot {
-  background: var(--c-danger, #b83b2e);
-}
-
-@keyframes voxelPulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.12);
-  }
-}
-
-.voxel-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.voxel-select {
-  appearance: none;
-  padding: 7px 28px 7px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--c-border-strong, rgba(25, 24, 23, 0.18));
-  background: var(--c-surface, #ffffff)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a867e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")
-    no-repeat right 9px center;
-  color: var(--c-label, #191817);
-  font-size: 13px;
-  font-weight: 500;
-  min-width: 150px;
-  max-width: 220px;
-  cursor: pointer;
-}
-
-.voxel-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-}
-
-.voxel-act-btn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 7px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--c-border-strong, rgba(25, 24, 23, 0.18));
-  background: var(--c-surface, #ffffff);
-  color: var(--c-label, #191817);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, filter 0.14s ease;
-}
-
-.voxel-act-btn:hover {
-  border-color: var(--c-label, #191817);
-}
-
-.voxel-act-btn.primary {
-  background: var(--c-accent, #d97757);
-  border-color: var(--c-accent, #d97757);
-  color: #fff;
-}
-
-.voxel-act-btn.primary:hover {
-  background: var(--c-accent-hover, #c46141);
-  border-color: var(--c-accent-hover, #c46141);
-}
-
-.voxel-act-btn.danger {
-  color: var(--c-danger, #b83b2e);
-  border-color: var(--c-danger, #b83b2e);
-}
-
-.voxel-act-btn.danger:hover {
-  background: var(--c-danger-soft, rgba(184, 59, 46, 0.08));
-}
-
-.voxel-act-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-/* ==========================================================================
-   3D 视口容器与经典 Minecraft 游戏内 HUD
-   ========================================================================== */
-
-.voxel-viewport {
-  --mc-font: var(--font-mono, "IBM Plex Mono", monospace), "PingFang SC", "Microsoft YaHei",
-    sans-serif;
-  --mc-shadow: 2px 2px 0 #1e1e1e;
-  --mc-stone-bg: repeating-linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0.03) 0 4px,
-      rgba(0, 0, 0, 0.04) 4px 8px
-    ), repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.04) 0 4px, rgba(255, 255, 255, 0.02) 4px 8px),
-    #727272;
-
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 520px;
-  height: calc(100vh - 156px);
-  border-radius: 4px;
   overflow: hidden;
-  border: 2px solid #2b2b2b;
-  background: #141820;
-  box-shadow: var(--sh-2, 0 12px 36px rgba(20, 20, 19, 0.12));
-  user-select: none;
-  -webkit-user-select: none;
-  touch-action: none;
-  font-family: var(--mc-font);
 }
-
-.voxel-viewport:fullscreen,
-.voxel-viewport:-webkit-full-screen {
-  border-radius: 0;
-  border: 0;
-  width: 100vw !important;
-  height: 100vh !important;
-  max-height: none;
-  min-height: 0;
+body[data-active-page="voxel"] :is(.app-sidebar, .mobile-topbar) {
+  display: none;
 }
-
-.voxel-viewport.is-fullscreen {
+.voxel-viewport {
+  --mc-font: "Fusion Pixel", "Microsoft YaHei", monospace;
+  --mc-stone-bg: #777;
+  --edge: max(14px, env(safe-area-inset-bottom));
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
   height: 100dvh;
-  max-height: none;
-  min-height: 0;
-  border-radius: 0;
-  border: 0;
-  z-index: 1500;
+  overflow: hidden;
+  font: 400 18px / 1.35 var(--mc-font);
+  background: #121a22;
+  color: white;
+  color-scheme: light;
+  user-select: none;
+  isolation: isolate;
 }
-
-html.voxel-fs-lock,
-body.voxel-fs-lock {
-  overflow: hidden !important;
+.voxel-viewport * {
+  box-sizing: border-box;
 }
-
-.voxel-viewport.is-fullscreen .mc-hud-top-left,
-.voxel-viewport:fullscreen .mc-hud-top-left,
-.voxel-viewport:-webkit-full-screen .mc-hud-top-left {
-  top: calc(10px + env(safe-area-inset-top, 0px));
-  left: calc(10px + env(safe-area-inset-left, 0px));
+.mc-stone-btn,
+.voxel-modal-card button {
+  image-rendering: pixelated;
 }
-
-.voxel-viewport.is-fullscreen .mc-hud-top-right,
-.voxel-viewport:fullscreen .mc-hud-top-right,
-.voxel-viewport:-webkit-full-screen .mc-hud-top-right {
-  top: calc(10px + env(safe-area-inset-top, 0px));
-  right: calc(10px + env(safe-area-inset-right, 0px));
-}
-
-.voxel-viewport.is-fullscreen .mc-hotbar-wrap,
-.voxel-viewport:fullscreen .mc-hotbar-wrap,
-.voxel-viewport:-webkit-full-screen .mc-hotbar-wrap {
-  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-}
-
-.mc-hud-btn[hidden],
-.mc-mode-tag[hidden],
-.mc-f3-panel[hidden],
-.mc-touch-btn[hidden],
-.mc-water-overlay[hidden] {
+.voxel-viewport [hidden],
+.voxel-viewport:not(.playing)
+  :is(
+    .mc-hotbar-wrap,
+    .mc-hud-top-left,
+    .mc-hud-top-right,
+    .mc-crosshair,
+    .voxel-touch-hud,
+    .mc-water-overlay
+  ) {
   display: none !important;
 }
-
+.voxel-viewport :focus-visible {
+  outline: 2px solid #fff49b;
+  outline-offset: 2px;
+}
+.voxel-canvas {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+.voxel-viewport :is(button, select, a) {
+  font-family: var(--mc-font);
+  font-weight: 400;
+  cursor: pointer;
+}
+.voxel-viewport button:disabled {
+  cursor: wait;
+  filter: brightness(0.64);
+}
 /* 经典 MC 系统聊天栏风格 Toast */
 .voxel-viewport .toast {
   bottom: calc(92px + env(safe-area-inset-bottom, 0px));
@@ -458,72 +256,6 @@ body.voxel-fs-lock {
   transform: translateY(1px);
 }
 
-.mc-stone-btn.full {
-  width: 100%;
-}
-
-.mc-stone-btn.primary {
-  background: repeating-linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0.04) 0 4px,
-      rgba(0, 0, 0, 0.05) 4px 8px
-    ), #4c8f3f;
-  box-shadow: inset 2px 2px 0 #7ec96e, inset -2px -3px 0 #2d5924;
-  text-shadow: 2px 2px 0 #24451d;
-}
-
-.mc-stone-btn.primary:hover {
-  background: repeating-linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0.05) 0 4px,
-      rgba(0, 0, 0, 0.05) 4px 8px
-    ), #58a349;
-  box-shadow: inset 2px 2px 0 #95de86, inset -2px -3px 0 #35682a;
-  color: #ffffa0;
-}
-
-/* ---------- 经典 Minecraft 游戏菜单（暂停 / 进入浮层） ---------- */
-.mc-pause-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(0, 0, 0, 0.56);
-  z-index: 15;
-}
-
-.mc-pause-overlay[hidden] {
-  display: none;
-}
-
-.mc-menu-panel {
-  width: min(420px, 100%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
-
-.mc-menu-head {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 6px;
-}
-
-.mc-menu-title {
-  margin: 0;
-  font-family: var(--mc-font);
-  font-size: clamp(26px, 4vw, 34px);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #ffffff;
-  text-shadow: 3px 3px 0 #222222, -1px -1px 0 #222222;
-}
-
 .mc-splash {
   position: absolute;
   right: -68px;
@@ -548,53 +280,218 @@ body.voxel-fs-lock {
   }
 }
 
-.mc-menu-subtitle {
-  margin: 4px 0 20px;
-  font-size: 12.5px;
-  color: #d8d8d8;
-  text-shadow: 2px 2px 0 #1f1f1f;
+.mc-pause-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  background: #100d1b88;
+  backdrop-filter: blur(3px);
 }
-
-.mc-menu-buttons {
-  width: 100%;
+.mc-pause-overlay.intro {
+  background: linear-gradient(#0c09190a, transparent 30%, #130f1412 64%, #09091168);
+  backdrop-filter: none;
+}
+.panorama {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.panorama:active {
+  cursor: grabbing;
+}
+.intro #btnMenuRespawn,
+.mc-pause-overlay:not(.intro) :is(.panorama, .mc-splash) {
+  display: none;
+}
+.world-menu {
+  position: relative;
+  width: min(450px, 83vw);
+  text-align: center;
+  margin-bottom: 6vh;
+}
+.world-brand {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  justify-content: center;
+  margin-bottom: clamp(45px, 10vh, 105px);
 }
-
-.mc-menu-row {
+.world-brand h1 {
+  font: 400 min(21vw, 15vh, 132px) / 1 var(--mc-font);
+  margin: 0;
+  white-space: nowrap;
+  letter-spacing: .035em;
+  color: #dedede;
+  -webkit-text-stroke: .07em #161616;
+  paint-order: stroke fill;
+  text-shadow: 0 .04em #999, 0 .075em #545454;
+  filter: drop-shadow(0 .035em #101010) drop-shadow(.015em 0 #111) drop-shadow(-.015em 0 #111);
+}
+.world-brand .mc-splash {
+  right: -14%;
+  bottom: -20%;
+  font: 400 clamp(18px, 3.1vh, 32px) / 1 var(--mc-font);
+  text-shadow: 2px 2px #443700, 3px 3px #322700;
+}
+.world-choices {
+  display: grid;
+  gap: 9px;
+}
+.world-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
-
-.mc-keyhints {
-  margin-top: 16px;
-  padding: 8px 12px;
+.world-row.tools {
+  margin-top: 15px;
+}
+.world-row:first-of-type {
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+}
+.world-select {
+  position: relative;
+}
+.world-select:after {
+  content: "▼";
+  font-size: 14px;
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.world-select select {
+  appearance: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
   width: 100%;
-  background: rgba(0, 0, 0, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  height: 100%;
+  padding: 0 30px 0 10px;
+  text-align: center;
+  background: #181818d9;
+  color: white;
+  border: 2px solid #131313;
+  box-shadow: inset 2px 2px #000, inset -2px -2px #a1a1a1;
+  border-radius: 0;
+  font-size: 18px;
+}
+.world-choices .mc-stone-btn {
+  font-size: 22px;
+  height: clamp(44px, 6.65vh, 56px);
+  text-decoration: none;
+  padding: 0;
+}
+.world-footer {
+  position: absolute;
+  bottom: var(--edge);
+  left: max(16px, env(safe-area-inset-left));
+  right: max(16px, env(safe-area-inset-right));
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px 12px;
-  font-size: 11.5px;
-  color: #cccccc;
-  text-shadow: 1px 1px 0 #141414;
+  gap: 20px;
+  align-items: center;
+  font-size: 16px;
+  text-shadow: 2px 2px 0 #141414;
 }
-
-.mc-keyhints kbd {
+.world-footer button {
+  margin-left: auto;
+  font-size: 16px;
+  height: 36px;
+}
+#voxelSyncPill:before {
+  content: "";
   display: inline-block;
-  padding: 0 4px;
-  margin-right: 3px;
-  background: #3a3a3a;
-  border: 1px solid #161616;
-  box-shadow: inset 1px 1px 0 #666666;
-  color: #ffff88;
-  font-family: var(--mc-font);
-  font-size: 10.5px;
+  width: 8px;
+  height: 8px;
+  margin-right: 9px;
+  background: #ffda6e;
+  box-shadow: 2px 2px #181818;
 }
-
+#voxelSyncPill[data-state="synced"]:before {
+  background: #86fa73;
+}
+#voxelSyncPill[data-state="error"]:before {
+  background: #ff5040;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-splash {
+    animation: none;
+  }
+}
+@media (max-width: 650px) {
+  .world-brand h1 {
+    font-size: min(21vw, 13vh);
+  }
+  .world-brand .mc-splash {
+    right: -6%;
+    bottom: -28%;
+    font-size: 5vw;
+  }
+  .world-select select {
+    font-size: 16px;
+  }
+  .world-choices .mc-stone-btn {
+    font-size: 19px;
+  }
+  .world-footer {
+    font-size: 14px;
+    display: grid;
+    gap: 3px;
+    grid-template-columns: 1fr auto;
+  }
+  #overlayWorldMeta {
+    grid-column: 1;
+    font-size: 12px;
+  }
+  .world-footer button {
+    grid-row: 1 / 3;
+    grid-column: 2;
+    font-size: 14px;
+    padding: 0 8px;
+  }
+}
+@media (max-height: 560px) {
+  .world-menu {
+    margin: 0 0 30px;
+    width: min(360px, 70vw);
+  }
+  .world-brand {
+    margin-bottom: 6vh;
+  }
+  .world-brand h1 {
+    font-size: 16vh;
+  }
+  .world-brand .mc-splash {
+    right: 3%;
+    font-size: 18px;
+  }
+  .world-choices {
+    gap: 4px;
+  }
+  .world-choices .mc-stone-btn {
+    height: clamp(32px, 9.7vh, 44px);
+    font-size: 17px;
+  }
+  .world-select select {
+    font-size: 16px;
+  }
+  .world-row.tools {
+    margin-top: 6px;
+  }
+  .world-footer {
+    font-size: 13px;
+    bottom: max(5px, env(safe-area-inset-bottom));
+  }
+  .world-footer button {
+    height: 30px;
+    font-size: 14px;
+  }
+  .mc-pause-overlay:not(.intro) .world-brand {
+    display: none;
+  }
+}
 /* ==========================================================================
    底部经典 Minecraft 9 格快捷栏 + 3D 白色高亮选框
    ========================================================================== */
@@ -1029,215 +926,281 @@ body.voxel-fs-lock {
   text-shadow: 1px 1px 0 #383838;
 }
 
-/* ==========================================================================
-   站内全局弹窗（新建世界 / 设置与管理）
-   ========================================================================== */
-
+.mc-hotbar-wrap {
+  bottom: var(--edge);
+  --slot: min(52px, calc((100vw - 32px) / 10));
+}
+.mc-slot,
+.mc-hotbar-more {
+  width: var(--slot);
+  height: var(--slot);
+}
+.mc-slot img {
+  width: 86%;
+  height: 86%;
+}
+.mc-item-caption,
+.mc-pos-bar,
+.mc-hud-btn,
+.mc-touch-btn {
+  font-size: 16px;
+  font-weight: 400;
+}
+.mc-hud-btn {
+  height: 38px;
+}
+#btnUndo,
+#btnRedo {
+  font: 20px sans-serif;
+}
+.mc-hud-top-left,
+.mc-hud-top-right {
+  top: max(10px, env(safe-area-inset-top));
+}
+.mc-hud-top-left {
+  left: max(12px, env(safe-area-inset-left));
+}
+.mc-hud-top-right {
+  right: max(12px, env(safe-area-inset-right));
+}
+.mc-dpad-zone,
+.voxel-touch-actions {
+  bottom: calc(var(--edge) + 74px);
+}
+.mc-dpad-zone {
+  left: max(14px, env(safe-area-inset-left));
+}
+.voxel-touch-actions {
+  right: max(12px, env(safe-area-inset-right));
+}
+.mc-touch-btn.place,
+.mc-touch-btn.break {
+  background: #535353d4;
+  width: 76px;
+  height: 54px;
+}
+@media (max-width: 370px) {
+  .mc-touch-btn {
+    min-width: 44px;
+    padding: 0 6px;
+  }
+  .mc-dpad-zone {
+    left: 4px;
+  }
+  .voxel-touch-actions {
+    right: 5px;
+  }
+  .mc-hud-btn {
+    padding: 0 4px;
+  }
+  .world-footer {
+    left: 8px;
+    right: 8px;
+  }
+}
+.mc-gui-window {
+  width: min(590px, 100%);
+  max-height: calc(100dvh - 36px);
+}
+.mc-inv-grid button {
+  flex-direction: column;
+  aspect-ratio: auto;
+  padding-bottom: 7px;
+  gap: 2px;
+  font-size: 14px;
+  color: #fff;
+  text-shadow: 1px 1px #181818;
+}
+.mc-inv-grid img {
+  width: min(48px, 95%);
+  height: auto;
+}
+.mc-gui-tab,
+.mc-gui-section-label,
+.mc-gui-subtitle,
+.mc-inv-tooltip {
+  font-size: 16px;
+  font-weight: 400;
+}
+@media (max-width: 680px) {
+  .mc-hud-top-left {
+    top: calc(max(10px, env(safe-area-inset-top)) + 46px);
+  }
+  .mc-pos-bar,
+  .mc-hud-btn,
+  .mc-touch-btn {
+    font-size: 14px;
+  }
+  .mc-hud-btn {
+    padding: 0 6px;
+  }
+  .mc-slot-num,
+  .mc-inv-slot-num,
+  .mc-gui-subtitle {
+    display: none;
+  }
+  .mc-inv-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .mc-inv-grid img {
+    max-width: 38px;
+  }
+  .mc-inv-hotbar button {
+    padding: 1px;
+  }
+  .mc-gui-window {
+    padding: 12px;
+  }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  .mc-hotbar-wrap {
+    --slot: min(4.5vw, 44px);
+  }
+  .mc-slot-num,
+  .mc-inv-tooltip {
+    display: none;
+  }
+  .mc-dpad-zone,
+  .voxel-touch-actions {
+    bottom: calc(var(--edge) + 37px);
+  }
+  .mc-inv-grid img {
+    max-width: 30px;
+  }
+  .mc-gui-window {
+    padding: 10px 14px;
+  }
+  .mc-gui-header {
+    margin-bottom: 4px;
+  }
+  .mc-gui-divider {
+    margin: 6px 0;
+  }
+}
 .voxel-modal-backdrop {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(14, 15, 18, 0.56);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
-  z-index: 30;
+  z-index: 32;
+  background: #0009;
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 12px;
 }
-
-.voxel-modal-backdrop.global {
-  position: fixed;
-  z-index: 1600;
-}
-
-.voxel-modal-backdrop[hidden] {
-  display: none;
-}
-
 .voxel-modal-card {
-  width: min(520px, 100%);
-  max-height: 86vh;
-  overflow-y: auto;
-  padding: 20px 22px;
-  border-radius: 16px;
-  background: var(--c-bg, #faf9f5);
-  color: var(--c-label, #191817);
-  border: 1px solid var(--c-border-strong, rgba(25, 24, 23, 0.18));
-  box-shadow: var(--sh-3, 0 24px 64px rgba(0, 0, 0, 0.28));
-}
-
-.voxel-modal-card.compact {
-  width: min(420px, 100%);
-}
-
-.voxel-modal-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.voxel-modal-head h3 {
-  margin: 0;
-  font-family: var(--font-serif, "Newsreader", "Noto Serif SC Variable", serif);
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.voxel-modal-head p {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  color: var(--c-label-2, #5e5c56);
-}
-
-.voxel-modal-close {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--c-label-2, #5e5c56);
-  font-size: 24px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 6px;
-}
-
-.voxel-modal-close:hover {
-  color: var(--c-label, #191817);
-}
-
-.voxel-form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.voxel-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.voxel-field input,
-.voxel-input {
   width: 100%;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--c-border-strong, rgba(25, 24, 23, 0.18));
-  background: var(--c-surface, #ffffff);
-  color: var(--c-label, #191817);
-  font-size: 13.5px;
+  max-height: calc(100dvh - 34px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+  background: #c6c6c6;
+  color: #242424;
+  border: 2px solid black;
+  box-shadow: inset 3px 3px white, inset -3px -3px #555;
+  padding: 24px;
 }
-
+.voxel-modal-card.compact {
+  max-width: 460px;
+}
+.voxel-modal-head,
+.voxel-range-row,
+.voxel-admin-row,
+.voxel-preset-row,
 .voxel-form-actions {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.voxel-settings-section {
-  padding-top: 14px;
-  margin-top: 14px;
-  border-top: 1px solid var(--c-separator, rgba(25, 24, 23, 0.1));
-}
-
-.voxel-settings-section:first-of-type {
-  padding-top: 0;
-  margin-top: 0;
-  border-top: 0;
-}
-
-.voxel-section-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-label-2, #5e5c56);
-  margin-bottom: 10px;
-  letter-spacing: 0.03em;
-}
-
-.voxel-range-row {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  font-size: 13.5px;
-}
-
-.voxel-range-row input[type="range"] {
-  flex: 1;
-  accent-color: var(--c-accent, #d97757);
-}
-
-.voxel-preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.voxel-admin-row {
-  display: flex;
-  gap: 8px;
-}
-
-.voxel-admin-panel {
-  display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 10px;
 }
-
-.voxel-admin-status {
-  font-size: 12.5px;
-  color: var(--c-success, #2e7d52);
-  font-weight: 500;
+.voxel-modal-card h3 {
+  font: 400 22px var(--mc-font);
+  margin: 0;
 }
-
-/* ---------- 移动端响应式适配 ---------- */
-@media (max-width: 768px) {
-  .voxel-stage {
-    padding: 12px 12px 18px;
-    gap: 10px;
-  }
-
-  .voxel-viewport {
-    min-height: 440px;
-    height: calc(100vh - 210px);
-  }
-
-  .mc-slot {
-    width: 32px;
-    height: 32px;
-  }
-
-  .mc-slot img {
-    width: 24px;
-    height: 24px;
-  }
-
-  .mc-slot-num {
-    display: none;
-  }
-
-  .mc-hotbar-more {
-    width: 32px;
-  }
-
-  .mc-splash {
-    right: -12px;
-    bottom: -18px;
-    font-size: 11px;
-  }
-
-  .mc-inv-grid {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-
-  .mc-hud-btn {
-    height: 28px;
-    padding: 0 7px;
-    font-size: 11px;
+.voxel-modal-card p,
+.voxel-admin-status {
+  display: block;
+  font-size: 13px;
+  color: #383838;
+  margin: 5px 0;
+}
+.voxel-modal-card .voxel-modal-close {
+  font-size: 23px;
+  line-height: 1;
+  min-height: 36px;
+  width: 36px;
+  flex: none;
+}
+.voxel-section-label {
+  margin: 20px 0 10px;
+  font-size: 15px;
+  font-weight: 900;
+}
+.voxel-modal-card {
+  max-width: 540px;
+  font-size: 16px;
+}
+.voxel-range-row,
+.voxel-field {
+  margin: 15px 0;
+}
+.voxel-field {
+  display: grid;
+  gap: 6px;
+}
+.voxel-modal-card input {
+  accent-color: #575757;
+}
+.voxel-modal-card input[type="checkbox"] {
+  width: 19px;
+  height: 19px;
+}
+.voxel-modal-card input[type="range"] {
+  width: 46%;
+}
+.voxel-admin-row input,
+.voxel-field input {
+  font: inherit;
+  padding: 12px 10px;
+  border-radius: 0;
+  border: 2px solid #444;
+  min-width: 0;
+  flex: 1;
+  background: white;
+  color: black;
+  user-select: text;
+}
+.voxel-preset-row,
+.voxel-form-actions {
+  flex-wrap: wrap;
+  justify-content: start;
+}
+.voxel-modal-card button {
+  padding: 0 11px;
+}
+.voxel-modal-card button.primary {
+  background: #456539;
+}
+.voxel-modal-card button.danger {
+  background: #813c3c;
+}
+.voxel-form-actions {
+  justify-content: end;
+}
+.voxel-modal-card button {
+  border: 2px solid #171717;
+  background: var(--mc-stone-bg);
+  box-shadow: inset 2px 2px #aaa, inset -2px -3px #454545;
+  color: white;
+  min-height: 38px;
+  text-shadow: 1px 1px #222;
+  font-size: 15px;
+}
+.voxel-modal-card button:hover {
+  background: #6375ae;
+}
+@media (max-width: 600px) {
+  .voxel-modal-card {
+    padding: 13px;
+    font-size: 14px;
   }
 }

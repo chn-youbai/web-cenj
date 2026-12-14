@@ -11,7 +11,14 @@ export interface SkySystem {
   paused: boolean;
   /** 昼夜循环总时长（秒），默认 300 秒一昼夜 */
   dayDurationSeconds: number;
-  update: (dt: number, playerX: number, playerZ: number, fogNear: number, fogFar: number) => void;
+  update: (
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    fogNear: number,
+    fogFar: number,
+    eyeY: number,
+  ) => void;
   setPreset: (preset: "morning" | "noon" | "sunset" | "night") => void;
   getTimeLabel: () => string;
   dispose: () => void;
@@ -47,8 +54,8 @@ const PALETTES: Record<"night" | "dawn" | "noon" | "sunset", SkyPalette> = {
     hemiIntensity: 0.72,
   },
   noon: {
-    sky: new THREE.Color(0x82bdf2),
-    fog: new THREE.Color(0xaed4f5),
+    sky: new THREE.Color(0x50b6f5),
+    fog: new THREE.Color(0xd3edfa),
     sun: new THREE.Color(0xfff8e8),
     hemiSky: new THREE.Color(0xcce6ff),
     hemiGround: new THREE.Color(0x5c684f),
@@ -56,13 +63,13 @@ const PALETTES: Record<"night" | "dawn" | "noon" | "sunset", SkyPalette> = {
     hemiIntensity: 0.85,
   },
   sunset: {
-    sky: new THREE.Color(0xd47656),
-    fog: new THREE.Color(0xe39675),
-    sun: new THREE.Color(0xff9b66),
-    hemiSky: new THREE.Color(0xf7b08e),
-    hemiGround: new THREE.Color(0x4b3833),
+    sky: new THREE.Color(0x676fa1),
+    fog: new THREE.Color(0xffb57d),
+    sun: new THREE.Color(0xffac5c),
+    hemiSky: new THREE.Color(0xffe8d9),
+    hemiGround: new THREE.Color(0x907476),
     sunIntensity: 0.85,
-    hemiIntensity: 0.65,
+    hemiIntensity: 0.94,
   },
 };
 
@@ -77,8 +84,8 @@ function lerpPalette(a: SkyPalette, b: SkyPalette, t: number, out: SkyPalette): 
 }
 
 export function createSkySystem(scene: THREE.Scene): SkySystem {
-  const skyColor = new THREE.Color(0x82bdf2);
-  const fog = new THREE.Fog(0xaed4f5, 36, 92);
+  const skyColor = new THREE.Color(0x50b6f5);
+  const fog = new THREE.Fog(0xd3edfa, 36, 92);
   scene.background = skyColor;
   scene.fog = fog;
 
@@ -86,14 +93,55 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
   scene.add(hemiLight);
 
   const sunLight = new THREE.DirectionalLight(0xfff8e8, 1.2);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(1024, 1024);
+  Object.assign(sunLight.shadow.camera, {
+    left: -26,
+    right: 26,
+    top: 26,
+    bottom: -26,
+    near: 0.1,
+    far: 125,
+  });
+  sunLight.shadow.camera.updateProjectionMatrix();
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 0.035;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
   // 天体群组（随玩家位置居中，避免走到天边）
   const skyGroup = new THREE.Group();
   scene.add(skyGroup);
+  const sunDirection = new THREE.Vector3();
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(175, 48, 24),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        zenith: { value: skyColor },
+        horizon: { value: fog.color },
+        sunDir: { value: sunDirection },
+      },
+      vertexShader:
+        "varying vec3 ray; void main(){ray=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+      fragmentShader: `uniform vec3 zenith,horizon,sunDir;
+    varying vec3 ray;
+    void main(){
+      vec3 dir=normalize(ray);
+      float h=dir.y;
+      vec3 sky=mix(horizon,zenith,smoothstep(.02,.49,h));
+      float light=max(0.,dot(dir,sunDir));
+      sky+=vec3(1.,.68,.29)*(pow(light,14.)*.33+pow(light,112.)*.62);
+      gl_FragColor=vec4(sky,1.);
+      #include <colorspace_fragment>
+    }`,
+    }),
+  );
+  dome.renderOrder = -10;
+  skyGroup.add(dome);
 
-  const sunMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4, fog: false });
+  const sunMat = new THREE.MeshBasicMaterial({ color: 0xfffffa, fog: false });
   const sunMesh = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10), sunMat);
   skyGroup.add(sunMesh);
 
@@ -128,10 +176,11 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
   // 经典扁平方块云层（InstancedMesh 仅 1 次 Draw Call）
   const cloudCount = 34;
   const cloudGeom = new THREE.BoxGeometry(1, 1, 1);
-  const cloudMat = new THREE.MeshLambertMaterial({
+  const cloudMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.52,
+    fog: false,
   });
   const cloudMesh = new THREE.InstancedMesh(cloudGeom, cloudMat, cloudCount);
   const cloudSeeds: Array<{ ox: number; oz: number; sx: number; sz: number; y: number }> = [];
@@ -141,7 +190,7 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
       oz: (hash2D(503, i, 2) - 0.5) * 200,
       sx: 8 + Math.floor(hash2D(503, i, 3) * 14),
       sz: 5 + Math.floor(hash2D(503, i, 4) * 10),
-      y: 54 + Math.floor(hash2D(503, i, 5) * 5),
+      y: 57 + Math.floor(hash2D(503, i, 5) * 5),
     });
   }
   scene.add(cloudMesh);
@@ -186,7 +235,7 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
       return `${phase} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
     },
 
-    update(dt, playerX, playerZ, fogNear, fogFar) {
+    update(dt, playerX, playerZ, fogNear, fogFar, eyeY) {
       if (!this.paused) {
         this.timeOfDay = (this.timeOfDay + dt / this.dayDurationSeconds) % 1;
       }
@@ -200,12 +249,12 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
         lerpPalette(PALETTES.night, PALETTES.dawn, (t - 0.2) / 0.1, blended);
       } else if (t < 0.4) {
         lerpPalette(PALETTES.dawn, PALETTES.noon, (t - 0.3) / 0.1, blended);
-      } else if (t < 0.68) {
+      } else if (t < 0.6) {
         lerpPalette(PALETTES.noon, PALETTES.noon, 0, blended);
-      } else if (t < 0.78) {
-        lerpPalette(PALETTES.noon, PALETTES.sunset, (t - 0.68) / 0.1, blended);
-      } else if (t < 0.88) {
-        lerpPalette(PALETTES.sunset, PALETTES.night, (t - 0.78) / 0.1, blended);
+      } else if (t < 0.72) {
+        lerpPalette(PALETTES.noon, PALETTES.sunset, (t - 0.6) / 0.12, blended);
+      } else if (t < 0.84) {
+        lerpPalette(PALETTES.sunset, PALETTES.night, (t - 0.72) / 0.12, blended);
       } else {
         lerpPalette(PALETTES.night, PALETTES.night, 0, blended);
       }
@@ -217,7 +266,7 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
 
       hemiLight.color.copy(blended.hemiSky);
       hemiLight.groundColor.copy(blended.hemiGround);
-      hemiLight.intensity = blended.hemiIntensity;
+      hemiLight.intensity = blended.hemiIntensity * 2.1;
 
       // 太阳轨道角（t=0.5 位于天顶）
       const sunAngle = (t - 0.25) * Math.PI * 2;
@@ -226,13 +275,14 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
       const sy = Math.sin(sunAngle) * orbitR;
       const sz = -28;
 
-      skyGroup.position.set(playerX, 18, playerZ);
+      skyGroup.position.set(playerX, eyeY, playerZ);
       sunMesh.position.set(sx, sy, sz);
+      sunDirection.copy(sunMesh.position).normalize();
       moonMesh.position.set(-sx, -sy, -sz);
 
       const isNight = sy < -4;
       sunLight.color.copy(blended.sun);
-      sunLight.intensity = blended.sunIntensity;
+      sunLight.intensity = blended.sunIntensity * 1.75;
       if (isNight) {
         sunLight.position.set(playerX - sx * 0.4, Math.max(24, -sy * 0.5), playerZ - sz * 0.4);
       } else {
@@ -247,7 +297,7 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
       stars.visible = starVisibility > 0.02;
 
       // 云层随时间微调色调并围绕玩家循环漂浮
-      cloudMat.color.copy(blended.hemiSky).lerp(new THREE.Color(0xffffff), isNight ? 0.15 : 0.7);
+      cloudMat.color.copy(blended.hemiSky).lerp(new THREE.Color(0xffffff), isNight ? 0.02 : 0.32);
       const wrapSpan = 200;
       for (let i = 0; i < cloudCount; i++) {
         const c = cloudSeeds[i]!;
@@ -267,6 +317,9 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
     },
 
     dispose() {
+      dome.geometry.dispose();
+      dome.material.dispose();
+      sunLight.shadow.dispose();
       sunMesh.geometry.dispose();
       sunMat.dispose();
       moonMesh.geometry.dispose();
