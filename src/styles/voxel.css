@@ -3,11 +3,23 @@
   src: url("/voxel/fusion-pixel.woff2") format("woff2");
   font-display: swap;
 }
-body.has-app-shell[data-active-page="voxel"] {
-  padding: 0;
+/* 让根元素和游戏舞台共同占满可见区域，避免 WebKit 按空父层裁掉固定画布。 */
+html.voxel-page {
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+}
+.voxel-page body,
+.voxel-stage {
+  height: 100%;
+}
+html.voxel-page body.has-app-shell {
+  /* 覆盖 shell.css 为移动端顶栏和桌面侧栏保留的空间。 */
+  padding: 0 !important;
   margin: 0;
   overflow: hidden;
 }
+.voxel-page body::before,
 body[data-active-page="voxel"] :is(.app-sidebar, .mobile-topbar) {
   display: none;
 }
@@ -15,9 +27,8 @@ body[data-active-page="voxel"] :is(.app-sidebar, .mobile-topbar) {
   --mc-font: "Fusion Pixel", "Microsoft YaHei", monospace;
   --mc-stone-bg: #777;
   --edge: max(14px, env(safe-area-inset-bottom));
-  position: fixed;
-  inset: 0;
-  height: 100dvh;
+  position: relative;
+  height: 100%;
   overflow: hidden;
   font: 400 18px / 1.35 var(--mc-font);
   background: #121a22;

@@ -84,6 +84,8 @@ export class VoxelEngine {
   private readonly particles: BreakParticleSystem;
   private readonly handView: HeldBlockView;
   private readonly resizeObserver: ResizeObserver;
+  private resizePending = true;
+  private readonly renderSize = new THREE.Vector2();
 
   private renderRadius: number;
   private currentHit: VoxelHit | null = null;
@@ -365,6 +367,7 @@ export class VoxelEngine {
 
       const realSeconds = Math.max(0.001, (now - this.lastFrameAt) / 1000);
       if (this.mode !== "playing" && realSeconds < 1 / 30) return;
+      if (this.resizePending) this.fitViewport();
       const dt = Math.min(0.05, realSeconds);
       this.lastFrameAt = now;
       if (this.mode === "panorama") {
@@ -621,7 +624,13 @@ export class VoxelEngine {
     }
   }
 
+  // setSize 会清空画布。合并转屏和工具栏变化，等下一次绘制时再更新。
   resize(): void {
+    this.resizePending = true;
+  }
+
+  private fitViewport(): void {
+    this.resizePending = false;
     const rect = this.container.getBoundingClientRect();
     const w = Math.max(1, Math.floor(rect.width));
     const h = Math.max(1, Math.floor(rect.height));
@@ -629,7 +638,8 @@ export class VoxelEngine {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.handView.resize(aspect);
-    this.renderer.setSize(w, h, false);
+    const size = this.renderer.getSize(this.renderSize);
+    if (size.x !== w || size.y !== h) this.renderer.setSize(w, h, false);
   }
 
   dispose(): void {
