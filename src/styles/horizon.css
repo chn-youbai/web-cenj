@@ -1,0 +1,1188 @@
+/* ==========================================================================
+   霓虹地平线 · 外层沿用站内暖纸壳，视口内部采用高对比度霓虹夜景竞速 HUD
+   ========================================================================== */
+
+.hz-stage {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 20px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 100vh;
+}
+
+.hz-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.hz-header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hz-eyebrow {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--c-label-2, #5e5c56);
+}
+
+.hz-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.hz-title {
+  margin: 0;
+  font-family: var(--font-serif, "Newsreader", "Noto Serif SC Variable", serif);
+  font-size: clamp(22px, 2.8vw, 30px);
+  font-weight: 600;
+  color: var(--c-label, #191817);
+  line-height: 1.18;
+}
+
+.hz-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  border: 1px solid var(--c-separator, rgba(25, 24, 23, 0.1));
+  background: var(--c-surface, #ffffff);
+  color: var(--c-label-2, #5e5c56);
+}
+
+.hz-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #a3a29c;
+}
+
+.hz-sync-pill[data-state="synced"] .hz-sync-dot {
+  background: var(--c-success, #2e7d52);
+}
+
+.hz-sync-pill[data-state="loading"] .hz-sync-dot {
+  background: var(--c-warning, #b8621b);
+  animation: hzPulse 1.1s ease-in-out infinite;
+}
+
+.hz-sync-pill[data-state="local"] .hz-sync-dot {
+  background: #0284c7;
+}
+
+@keyframes hzPulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.hz-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hz-act-btn {
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid var(--c-separator, rgba(25, 24, 23, 0.12));
+  background: var(--c-surface, #ffffff);
+  color: var(--c-label, #191817);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.hz-act-btn:hover {
+  background: var(--c-surface-2, #f2efe7);
+  border-color: var(--c-label-3, rgba(25, 24, 23, 0.25));
+}
+
+.hz-act-btn.primary {
+  background: var(--c-accent, #d97757);
+  border-color: var(--c-accent, #d97757);
+  color: #ffffff;
+}
+
+.hz-act-btn.primary:hover {
+  filter: brightness(1.06);
+}
+
+/* ---------- 3D 霓虹夜景视口容器 ---------- */
+.hz-viewport {
+  position: relative;
+  flex: 1;
+  min-height: clamp(500px, 74vh, 800px);
+  border-radius: 16px;
+  overflow: hidden;
+  background: #040712;
+  border: 1px solid rgba(0, 240, 255, 0.24);
+  box-shadow: 0 20px 54px rgba(2, 6, 20, 0.35), inset 0 0 0 1px rgba(255, 42, 133, 0.12);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  color: #eef6ff;
+  font-family: var(--font-sans, "Plus Jakarta Sans Variable", system-ui, sans-serif);
+}
+
+.hz-viewport > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 跨浏览器全屏 + CSS 兜底全屏 */
+.hz-viewport:fullscreen,
+.hz-viewport:-webkit-full-screen,
+.hz-viewport.is-css-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  min-height: 100dvh;
+  border-radius: 0;
+  border: none;
+  z-index: 9999;
+}
+
+/* 高速速度感径向霓虹光晕 */
+.hz-speed-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+      circle at 50% 50%,
+      transparent 48%,
+      rgba(0, 229, 255, 0.16) 82%,
+      rgba(255, 42, 133, 0.28) 100%
+    ),
+    repeating-conic-gradient(
+      from 0deg at 50% 50%,
+      rgba(0, 240, 255, 0.09) 0deg 1.5deg,
+      transparent 1.5deg 11deg
+    );
+  mix-blend-mode: screen;
+  transition: opacity 0.12s linear;
+  z-index: 4;
+}
+
+/* ---------- 左上角：雷达小地图与区域牌 ---------- */
+.hz-hud-tl {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 12;
+  pointer-events: none;
+}
+
+.hz-minimap-shell {
+  position: relative;
+  width: 138px;
+  height: 138px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: rgba(5, 10, 24, 0.78);
+  border: 2px solid rgba(0, 240, 255, 0.55);
+  box-shadow: 0 0 22px rgba(0, 240, 255, 0.22), inset 0 0 18px rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(8px);
+}
+
+.hz-minimap-shell canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hz-minimap-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 42, 133, 0.35);
+  pointer-events: none;
+}
+
+.hz-zone-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(6, 11, 26, 0.76);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  backdrop-filter: blur(8px);
+}
+
+.hz-zone-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #e0f7ff;
+  letter-spacing: 0.03em;
+}
+
+.hz-zone-sub {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 11px;
+  color: #7dd3fc;
+}
+
+/* ---------- 顶部中央：计时赛 / 漂移技能链 / 事件横幅 ---------- */
+.hz-hud-tc {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  z-index: 14;
+  pointer-events: none;
+  width: min(92vw, 440px);
+}
+
+.hz-race-bar {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 18px;
+  border-radius: 12px;
+  background: rgba(8, 12, 28, 0.84);
+  border: 1px solid rgba(255, 209, 102, 0.65);
+  box-shadow: 0 0 26px rgba(255, 209, 102, 0.2);
+  backdrop-filter: blur(10px);
+}
+
+.hz-race-label {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: #ffd166;
+}
+
+.hz-race-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.hz-race-timer {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.hz-race-cp {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 13px;
+  color: #00f0ff;
+  font-weight: 600;
+}
+
+.hz-race-abort {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 42, 133, 0.6);
+  background: rgba(255, 42, 133, 0.18);
+  color: #ffd1e3;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.hz-drift-banner {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(255, 42, 133, 0.26), rgba(0, 240, 255, 0.22));
+  border: 1px solid rgba(255, 42, 133, 0.72);
+  box-shadow: 0 0 28px rgba(255, 42, 133, 0.34);
+  backdrop-filter: blur(8px);
+}
+
+.hz-drift-tag {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #ff8bc2;
+}
+
+.hz-drift-val {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 24px;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.hz-drift-mult {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 16px;
+  font-weight: 800;
+  color: #ffd166;
+}
+
+.hz-event-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 22px;
+  border-radius: 12px;
+  background: rgba(6, 12, 30, 0.88);
+  border: 1px solid rgba(0, 240, 255, 0.68);
+  box-shadow: 0 0 32px rgba(0, 240, 255, 0.32);
+  backdrop-filter: blur(10px);
+  animation: hzPopIn 0.24s ease-out;
+}
+
+@keyframes hzPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.hz-event-eyebrow {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  color: #00f0ff;
+}
+
+.hz-event-title {
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.hz-event-sub {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+/* ---------- 右上角：HUD 快捷钮 ---------- */
+.hz-hud-tr {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  z-index: 15;
+}
+
+.hz-hud-btn {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: rgba(7, 12, 26, 0.72);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.hz-hud-btn:hover {
+  border-color: #00f0ff;
+  background: rgba(0, 240, 255, 0.16);
+  color: #ffffff;
+}
+
+.hz-hud-btn.accent {
+  border-color: #ff2a85;
+  background: rgba(255, 42, 133, 0.24);
+  color: #ffffff;
+}
+
+/* ---------- 右下角：数字仪表盘（时速 / 转速 / 挡位 / 氮气） ---------- */
+.hz-hud-br {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 12;
+  pointer-events: none;
+}
+
+.hz-tach-card {
+  width: 218px;
+  padding: 13px 16px 12px;
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgba(8, 14, 30, 0.86), rgba(14, 8, 28, 0.82));
+  border: 1px solid rgba(0, 240, 255, 0.42);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 24px rgba(0, 240, 255, 0.14);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hz-rpm-bar-wrap {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.hz-rpm-bar-fill {
+  height: 100%;
+  width: 18%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #00f0ff 0%, #38bdf8 55%, #ffd166 80%, #ff2a55 100%);
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.7);
+  transition: width 0.05s linear;
+}
+
+.hz-speed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hz-gear-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 22px;
+  font-weight: 800;
+  color: #00f0ff;
+  background: rgba(0, 240, 255, 0.12);
+  border: 1px solid rgba(0, 240, 255, 0.55);
+  text-shadow: 0 0 12px rgba(0, 240, 255, 0.75);
+}
+
+.hz-speed-num-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.hz-speed-num {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 42px;
+  line-height: 1;
+  font-weight: 800;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 16px rgba(0, 240, 255, 0.35);
+}
+
+.hz-speed-unit {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 11px;
+  color: #94a3b8;
+  letter-spacing: 0.08em;
+}
+
+.hz-nitro-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hz-nitro-label {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #ff7cc2;
+}
+
+.hz-nitro-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.hz-nitro-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #ff2a85, #00f0ff);
+  box-shadow: 0 0 12px rgba(255, 42, 133, 0.75);
+  transition: width 0.06s linear;
+}
+
+.hz-car-caption {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: #7dd3fc;
+  text-align: right;
+}
+
+/* ---------- 开场 / 暂停浮层 ---------- */
+.hz-start-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 42%, rgba(9, 14, 34, 0.62), rgba(4, 7, 18, 0.88));
+  backdrop-filter: blur(8px);
+  z-index: 26;
+}
+
+.hz-start-overlay[hidden] {
+  display: none;
+}
+
+.hz-start-card {
+  width: min(100%, 540px);
+  padding: 28px 28px 24px;
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(10, 16, 36, 0.94), rgba(18, 9, 32, 0.94));
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 40px rgba(0, 240, 255, 0.15);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hz-start-eyebrow {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  color: #00f0ff;
+}
+
+.hz-start-title {
+  margin: 0;
+  font-size: clamp(28px, 4vw, 38px);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  background: linear-gradient(90deg, #ffffff 0%, #7df9ff 52%, #ff7cc2 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hz-start-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #cbd5e1;
+}
+
+.hz-start-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.hz-neon-btn {
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  background: rgba(0, 240, 255, 0.1);
+  color: #e0f7ff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hz-neon-btn:hover {
+  background: rgba(0, 240, 255, 0.22);
+  box-shadow: 0 0 18px rgba(0, 240, 255, 0.3);
+  transform: translateY(-1px);
+}
+
+.hz-neon-btn.primary {
+  background: linear-gradient(135deg, #00d2ff, #ff2a85);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 8px 24px rgba(255, 42, 133, 0.32);
+}
+
+.hz-neon-btn.primary:hover {
+  filter: brightness(1.08);
+}
+
+.hz-neon-btn.small {
+  height: 36px;
+  font-size: 13px;
+}
+
+.hz-keyhints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 14px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.hz-keyhints kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(0, 240, 255, 0.4);
+  background: rgba(15, 23, 42, 0.85);
+  color: #7df9ff;
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 11px;
+}
+
+/* ---------- 内部霓虹弹窗（车库 / 传送 / 排行榜，全屏模式同样可用） ---------- */
+.hz-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(3, 6, 18, 0.78);
+  backdrop-filter: blur(8px);
+  z-index: 40;
+}
+
+.hz-modal-backdrop[hidden] {
+  display: none;
+}
+
+.hz-modal-card {
+  width: min(100%, 720px);
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 22px 24px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(10, 16, 36, 0.96), rgba(16, 10, 30, 0.96));
+  border: 1px solid rgba(0, 240, 255, 0.42);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: #eef6ff;
+}
+
+.hz-modal-card.compact {
+  width: min(100%, 520px);
+}
+
+.hz-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hz-modal-eyebrow {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  color: #00f0ff;
+}
+
+.hz-modal-head h3 {
+  margin: 2px 0 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.hz-modal-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.7);
+  color: #e2e8f0;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.hz-modal-close:hover {
+  border-color: #ff2a85;
+  color: #ffffff;
+}
+
+.hz-car-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.hz-car-card {
+  text-align: left;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.62);
+  color: #e2e8f0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+
+.hz-car-card:hover {
+  border-color: rgba(0, 240, 255, 0.55);
+  transform: translateY(-1px);
+}
+
+.hz-car-card.active {
+  border-color: #00f0ff;
+  background: rgba(0, 240, 255, 0.12);
+  box-shadow: 0 0 22px rgba(0, 240, 255, 0.18);
+}
+
+.hz-car-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hz-car-card-name {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 15px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.hz-car-card-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 42, 133, 0.22);
+  color: #ff99cc;
+}
+
+.hz-car-card-sub {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.hz-car-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.hz-stat-row {
+  display: grid;
+  grid-template-columns: 36px 1fr 28px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.hz-stat-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.hz-stat-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #00f0ff, #ff2a85);
+}
+
+.hz-custom-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.hz-custom-label {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-bottom: 8px;
+}
+
+.hz-swatch-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hz-swatch-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.12s ease, border-color 0.15s ease;
+}
+
+.hz-swatch-btn:hover {
+  transform: scale(1.1);
+}
+
+.hz-swatch-btn.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px #00f0ff;
+}
+
+.hz-swatch-btn.is-off {
+  background: repeating-linear-gradient(-45deg, #1e293b 0 4px, #475569 4px 8px);
+}
+
+.hz-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 快速传送 / 打卡列表 */
+.hz-landmark-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hz-landmark-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.hz-landmark-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hz-landmark-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.hz-landmark-badge {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 232, 138, 0.18);
+  color: #34d399;
+}
+
+.hz-landmark-badge.pending {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+.hz-landmark-sub {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+/* 排行榜弹窗 */
+.hz-driver-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.hz-driver-field {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.hz-driver-field input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  background: rgba(15, 23, 42, 0.85);
+  color: #ffffff;
+  font-size: 13px;
+}
+
+.hz-personal-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hz-personal-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(0, 240, 255, 0.08);
+  border: 1px solid rgba(0, 240, 255, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hz-personal-box span {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.hz-personal-box strong {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 15px;
+  color: #ffffff;
+}
+
+.hz-lb-tabs {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  padding-bottom: 10px;
+}
+
+.hz-lb-tab {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.6);
+  color: #cbd5e1;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hz-lb-tab.active {
+  border-color: #00f0ff;
+  background: rgba(0, 240, 255, 0.16);
+  color: #ffffff;
+}
+
+.hz-lb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 180px;
+}
+
+.hz-lb-row {
+  display: grid;
+  grid-template-columns: 36px 1fr auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 13px;
+}
+
+.hz-lb-row.top1 {
+  border-color: rgba(255, 209, 102, 0.6);
+  background: rgba(255, 209, 102, 0.1);
+}
+
+.hz-lb-rank {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-weight: 800;
+  color: #00f0ff;
+}
+
+.hz-lb-row.top1 .hz-lb-rank {
+  color: #ffd166;
+}
+
+.hz-lb-name {
+  font-weight: 600;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hz-lb-car {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.hz-lb-score {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-weight: 700;
+  color: #7df9ff;
+}
+
+.hz-lb-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+/* ---------- 移动端触屏操控浮层 ---------- */
+.hz-touch-hud {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.hz-touch-hud[hidden] {
+  display: none;
+}
+
+.hz-touch-steer {
+  display: flex;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.hz-touch-pedals {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.hz-touch-row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.hz-touch-btn {
+  width: 62px;
+  height: 54px;
+  border-radius: 14px;
+  border: 1px solid rgba(0, 240, 255, 0.5);
+  background: rgba(6, 12, 28, 0.72);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  backdrop-filter: blur(8px);
+  touch-action: none;
+}
+
+.hz-touch-btn.steer {
+  width: 64px;
+  height: 64px;
+  font-size: 20px;
+}
+
+.hz-touch-btn.gas {
+  background: rgba(0, 210, 255, 0.28);
+  border-color: #00f0ff;
+}
+
+.hz-touch-btn.brake {
+  background: rgba(255, 42, 85, 0.24);
+  border-color: #ff2a55;
+}
+
+.hz-touch-btn.drift {
+  background: rgba(255, 158, 27, 0.24);
+  border-color: #ff9e1b;
+}
+
+.hz-touch-btn.nitro {
+  background: rgba(168, 85, 247, 0.3);
+  border-color: #c084fc;
+}
+
+.hz-touch-btn.pressed {
+  transform: scale(0.94);
+  filter: brightness(1.3);
+}
+
+/* ---------- 响应式适配 ---------- */
+@media (max-width: 919px) {
+  .hz-stage {
+    padding: 12px 14px 20px;
+  }
+
+  .hz-viewport {
+    min-height: 68vh;
+  }
+
+  .hz-minimap-shell {
+    width: 106px;
+    height: 106px;
+  }
+
+  .hz-hud-br {
+    bottom: 138px;
+    right: 12px;
+  }
+
+  .hz-tach-card {
+    width: 164px;
+    padding: 9px 12px;
+  }
+
+  .hz-speed-num {
+    font-size: 30px;
+  }
+
+  .hz-car-grid,
+  .hz-custom-row {
+    grid-template-columns: 1fr;
+  }
+
+  .hz-personal-strip {
+    grid-template-columns: 1fr;
+  }
+}

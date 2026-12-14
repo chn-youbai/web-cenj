@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#faf9f5">
+  <meta name="description" content="霓虹地平线 · 3D 霓虹夜景开放公路竞速：自由漫游、跨海大桥、光环隧道、特技跳台、漂移测速挑战与全站 D1 云端排行榜。">
+  <title>霓虹地平线 · Cenj</title>
+  <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
+  <script>
+    (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
+  </script>
+  <link rel="stylesheet" href="./src/styles/base.css">
+  <link rel="stylesheet" href="./src/styles/shell.css">
+  <link rel="stylesheet" href="./src/styles/horizon.css">
+</head>
+<body>
+  <main class="hz-stage">
+    <header class="hz-header">
+      <div class="hz-header-left">
+        <div class="hz-eyebrow">NEON HORIZON · OPEN-WORLD NIGHT RACING</div>
+        <div class="hz-title-row">
+          <h1 class="hz-title">霓虹地平线</h1>
+          <span class="hz-sync-pill" id="hzSyncPill" data-state="loading">
+            <span class="hz-sync-dot" aria-hidden="true"></span>
+            <span id="hzSyncText">同步排行榜…</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="hz-toolbar">
+        <button type="button" class="hz-act-btn" id="btnHzGarage">车库换车 (G)</button>
+        <button type="button" class="hz-act-btn" id="btnHzTimeTrial">环道计时赛 (T)</button>
+        <button type="button" class="hz-act-btn" id="btnHzTeleport">地图传送</button>
+        <button type="button" class="hz-act-btn" id="btnHzLeaderboard">全站排行榜</button>
+        <button type="button" class="hz-act-btn primary" id="btnHzFullscreen">全屏飙车</button>
+      </div>
+    </header>
+
+    <section class="hz-viewport" id="horizonViewport" aria-label="霓虹地平线 3D 驾驶画面">
+      <!-- Three.js WebGL canvas 注入在此 -->
+
+      <!-- 高速霓虹速度线氛围遮罩 -->
+      <div class="hz-speed-vignette" id="hzSpeedVignette" aria-hidden="true"></div>
+
+      <!-- 左上角：雷达小地图 + 所在区域与打卡计数 -->
+      <div class="hz-hud-tl">
+        <div class="hz-minimap-shell">
+          <canvas id="hzMinimapCanvas" width="144" height="144" aria-label="地图雷达"></canvas>
+          <div class="hz-minimap-ring" aria-hidden="true"></div>
+        </div>
+        <div class="hz-zone-chip">
+          <span class="hz-zone-name" id="hzZoneName">霓虹中心广场</span>
+          <span class="hz-zone-sub" id="hzLandmarkProgress">打卡 0 / 5</span>
+        </div>
+      </div>
+
+      <!-- 顶部中央：计时赛进度条 + Forza 风格漂移连击 + 事件通知横幅 -->
+      <div class="hz-hud-tc">
+        <div class="hz-race-bar" id="hzRaceBar" hidden>
+          <div class="hz-race-label">NEON LOOP · 环道计时赛</div>
+          <div class="hz-race-metrics">
+            <span class="hz-race-timer" id="hzRaceTimer">00:00.000</span>
+            <span class="hz-race-cp" id="hzRaceCp">CP 1 / 12</span>
+            <button type="button" class="hz-race-abort" id="btnHzAbortRace">退出</button>
+          </div>
+        </div>
+
+        <div class="hz-drift-banner" id="hzDriftBanner" hidden>
+          <span class="hz-drift-tag">DRIFT CHAIN</span>
+          <strong class="hz-drift-val" id="hzDriftValue">0</strong>
+          <span class="hz-drift-mult" id="hzDriftMult">×1</span>
+        </div>
+
+        <div class="hz-event-banner" id="hzEventBanner" hidden>
+          <span class="hz-event-eyebrow" id="hzEventEyebrow">SPEED TRAP</span>
+          <strong class="hz-event-title" id="hzEventTitle">312 km/h</strong>
+          <span class="hz-event-sub" id="hzEventSub">刷新本地测速纪录</span>
+        </div>
+      </div>
+
+      <!-- 右上角：快捷 HUD 控制按钮 -->
+      <div class="hz-hud-tr">
+        <button type="button" class="hz-hud-btn" id="btnHudCam" title="切换驾驶视角 (C)">视角 C</button>
+        <button type="button" class="hz-hud-btn" id="btnHudReset" title="复位至最近公路 (R)">复位 R</button>
+        <button type="button" class="hz-hud-btn" id="btnHudAudio" title="开关引擎音效 (M)">音效开</button>
+        <button type="button" class="hz-hud-btn" id="btnHudMenu" title="打开暂停菜单 (H)">菜单</button>
+        <button type="button" class="hz-hud-btn accent" id="btnHudExitFs" hidden>退出全屏</button>
+      </div>
+
+      <!-- 右下角：数字转速表 + 时速表 + 挡位 + 氮气槽 -->
+      <div class="hz-hud-br">
+        <div class="hz-tach-card">
+          <div class="hz-rpm-bar-wrap" aria-hidden="true">
+            <div class="hz-rpm-bar-fill" id="hzRpmFill"></div>
+          </div>
+          <div class="hz-speed-row">
+            <span class="hz-gear-badge" id="hzGear">1</span>
+            <div class="hz-speed-num-wrap">
+              <strong class="hz-speed-num" id="hzSpeedNum">0</strong>
+              <span class="hz-speed-unit">KM/H</span>
+            </div>
+          </div>
+          <div class="hz-nitro-row">
+            <span class="hz-nitro-label">NITRO</span>
+            <div class="hz-nitro-track">
+              <div class="hz-nitro-fill" id="hzNitroFill"></div>
+            </div>
+          </div>
+          <div class="hz-car-caption" id="hzCarCaption">APEX GT-R</div>
+        </div>
+      </div>
+
+      <!-- 移动端触屏操控浮层（触屏设备自动显示） -->
+      <div class="hz-touch-hud" id="hzTouchHud" hidden>
+        <div class="hz-touch-steer">
+          <button type="button" class="hz-touch-btn steer" id="touchLeft" aria-label="左转">◀</button>
+          <button type="button" class="hz-touch-btn steer" id="touchRight" aria-label="右转">▶</button>
+        </div>
+        <div class="hz-touch-pedals">
+          <div class="hz-touch-row">
+            <button type="button" class="hz-touch-btn drift" id="touchDrift">漂移</button>
+            <button type="button" class="hz-touch-btn nitro" id="touchNitro">氮气</button>
+          </div>
+          <div class="hz-touch-row">
+            <button type="button" class="hz-touch-btn brake" id="touchBrake">刹车</button>
+            <button type="button" class="hz-touch-btn gas" id="touchGas">油门</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 开场 / 暂停菜单浮层 -->
+      <div class="hz-start-overlay" id="hzStartOverlay">
+        <div class="hz-start-card">
+          <div class="hz-start-eyebrow">CENJ HORIZON · MIDNIGHT BAY</div>
+          <h2 class="hz-start-title">霓虹地平线</h2>
+          <p class="hz-start-desc">
+            湿润反光的午夜开放公路、跨海悬索桥、脉冲光环隧道与红岩沙丘越野公园。<br>
+            自由飙车打卡、刷爆漂移连击，或开启 12 检查点环道计时赛冲击全站 D1 榜首。
+          </p>
+
+          <div class="hz-start-actions">
+            <button type="button" class="hz-neon-btn primary" id="btnStartDrive">立即发车</button>
+            <button type="button" class="hz-neon-btn" id="btnStartRace">环道计时赛</button>
+            <button type="button" class="hz-neon-btn" id="btnStartGarage">车库涂装</button>
+            <button type="button" class="hz-neon-btn" id="btnStartBoard">全站榜单</button>
+          </div>
+
+          <div class="hz-keyhints">
+            <span><kbd>W A S D</kbd> / <kbd>↑↓←→</kbd> 驾驶</span>
+            <span><kbd>Space</kbd> 手刹漂移</span>
+            <span><kbd>Shift</kbd> 氮气加速</span>
+            <span><kbd>C</kbd> 切换视角</span>
+            <span><kbd>G</kbd> 车库</span>
+            <span><kbd>T</kbd> 计时赛</span>
+            <span><kbd>R</kbd> 复位公路</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 车库换车与霓虹涂装弹窗 -->
+      <div class="hz-modal-backdrop" id="hzGarageModal" hidden>
+        <div class="hz-modal-card" role="dialog" aria-modal="true" aria-label="霓虹车库">
+          <div class="hz-modal-head">
+            <div>
+              <div class="hz-modal-eyebrow">GARAGE &amp; CUSTOMIZATION</div>
+              <h3>霓虹车库</h3>
+            </div>
+            <button type="button" class="hz-modal-close" data-close-modal="hzGarageModal" aria-label="关闭">×</button>
+          </div>
+
+          <div class="hz-car-grid" id="hzCarGrid"></div>
+
+          <div class="hz-custom-row">
+            <div class="hz-custom-group">
+              <div class="hz-custom-label">车身涂装</div>
+              <div class="hz-swatch-list" id="hzPaintList"></div>
+            </div>
+            <div class="hz-custom-group">
+              <div class="hz-custom-label">底盘霓虹氛围灯</div>
+              <div class="hz-swatch-list" id="hzGlowList"></div>
+            </div>
+          </div>
+
+          <div class="hz-modal-foot">
+            <button type="button" class="hz-neon-btn primary" data-close-modal="hzGarageModal">驾驶这台车出发</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 地图快速传送与风景打卡弹窗 -->
+      <div class="hz-modal-backdrop" id="hzTeleportModal" hidden>
+        <div class="hz-modal-card compact" role="dialog" aria-modal="true" aria-label="快速传送与风景打卡">
+          <div class="hz-modal-head">
+            <div>
+              <div class="hz-modal-eyebrow">OPEN WORLD FAST TRAVEL</div>
+              <h3>自由漫游 · 风景打卡与传送</h3>
+            </div>
+            <button type="button" class="hz-modal-close" data-close-modal="hzTeleportModal" aria-label="关闭">×</button>
+          </div>
+          <div class="hz-landmark-list" id="hzLandmarkList"></div>
+        </div>
+      </div>
+
+      <!-- 全站 D1 排行榜弹窗 -->
+      <div class="hz-modal-backdrop" id="hzLeaderboardModal" hidden>
+        <div class="hz-modal-card" role="dialog" aria-modal="true" aria-label="霓虹地平线全站排行榜">
+          <div class="hz-modal-head">
+            <div>
+              <div class="hz-modal-eyebrow">CLOUDFLOW D1 LEADERBOARD</div>
+              <h3>全站竞速排行榜</h3>
+            </div>
+            <button type="button" class="hz-modal-close" data-close-modal="hzLeaderboardModal" aria-label="关闭">×</button>
+          </div>
+
+          <div class="hz-driver-bar">
+            <label class="hz-driver-field">
+              <span>车手代号</span>
+              <input type="text" id="hzNicknameInput" maxlength="16" placeholder="输入车手代号（上榜展示）">
+            </label>
+            <button type="button" class="hz-neon-btn small" id="btnSaveNickname">保存代号</button>
+          </div>
+
+          <div class="hz-personal-strip" id="hzPersonalStrip"></div>
+
+          <div class="hz-lb-tabs" role="tablist">
+            <button type="button" class="hz-lb-tab active" data-lb-tab="lap_time" role="tab">环道计时赛</button>
+            <button type="button" class="hz-lb-tab" data-lb-tab="speed_trap" role="tab">测速点极速</button>
+            <button type="button" class="hz-lb-tab" data-lb-tab="drift_score" role="tab">单次漂移连击</button>
+          </div>
+
+          <div class="hz-lb-list" id="hzLeaderboardList"></div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <script type="module" src="./src/pages/horizon/main.ts"></script>
+</body>
+</html>

@@ -665,3 +665,39 @@ async function initSignTablesOnce(db: D1Database): Promise<void> {
     .bind(DEFAULT_SIGN_BOARD_ID, now)
     .run();
 }
+
+const horizonReadyDbs = new WeakMap<object, Promise<void>>();
+
+export async function ensureHorizonTables(db: D1Database): Promise<void> {
+  const existing = horizonReadyDbs.get(db);
+  if (existing) {
+    return existing;
+  }
+  const initPromise = initHorizonTablesOnce(db).catch((err) => {
+    horizonReadyDbs.delete(db);
+    throw err;
+  });
+  horizonReadyDbs.set(db, initPromise);
+  return initPromise;
+}
+
+async function initHorizonTablesOnce(db: D1Database): Promise<void> {
+  await db
+    .prepare(`
+      CREATE TABLE IF NOT EXISTS horizon_scores (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL,
+        nickname TEXT NOT NULL,
+        car_id TEXT NOT NULL,
+        score INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `)
+    .run();
+
+  await db
+    .prepare(
+      "CREATE INDEX IF NOT EXISTS idx_horizon_scores_cat_score ON horizon_scores(category, score)",
+    )
+    .run();
+}

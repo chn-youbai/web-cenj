@@ -17,6 +17,7 @@ export type PageId =
   | "models"
   | "voxel"
   | "sign"
+  | "horizon"
   | "takeout"
   | "board"
   | "clash"
@@ -220,6 +221,34 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
     ],
     iconSvg:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>',
+  },
+  {
+    id: "horizon",
+    label: "霓虹地平线",
+    shortLabel: "地平线",
+    subtitle: "霓虹夜景 3D 开放公路 · 漂移测速",
+    href: "./horizon.html",
+    group: "playground",
+    keywords: [
+      "horizon",
+      "forza",
+      "race",
+      "racing",
+      "car",
+      "drift",
+      "drive",
+      "neon",
+      "地平线",
+      "霓虹地平线",
+      "赛车",
+      "飙车",
+      "漂移",
+      "竞速",
+      "开车",
+      "游乐场",
+    ],
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16l1.8-5.2A3 3 0 0 1 7.65 9h8.7a3 3 0 0 1 2.85 1.8L21 16"/><path d="M2 16h20v2.5a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5V18H6v.5A1.5 1.5 0 0 1 4.5 20h-1A1.5 1.5 0 0 1 2 18.5V16z"/><circle cx="6.5" cy="14" r="1"/><circle cx="17.5" cy="14" r="1"/><path d="M2 6h20"/></svg>',
   },
 ] as const;
 
