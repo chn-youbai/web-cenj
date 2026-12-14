@@ -1,5 +1,5 @@
 /**
- * 霓虹地平线 — 零外部音频文件的 Web Audio 合成引擎
+ * 暮光湖环线 — 零外部音频文件的 Web Audio 合成引擎
  * - 实时追踪 RPM 与挡位的双振荡器跑车引擎声
  * - 漂移轮胎啸叫（带通滤波白噪）与氮气推进气流
  * - 测速门 / 检查点 / 打卡点 / 破纪录清脆合成提示音
@@ -14,6 +14,8 @@ export class HorizonAudioEngine {
   private engineFilter: BiquadFilterNode | null = null;
   private screechGain: GainNode | null = null;
   private nitroGain: GainNode | null = null;
+  private gear = 1;
+  private echo: GainNode | null = null;
   private muted = false;
   private started = false;
 
@@ -62,7 +64,7 @@ export class HorizonAudioEngine {
       filter.Q.value = 2.4;
 
       const engGain = ctx.createGain();
-      engGain.gain.value = 0.06;
+      engGain.gain.value = 0;
 
       const osc1 = ctx.createOscillator();
       osc1.type = "sawtooth";
@@ -76,6 +78,11 @@ export class HorizonAudioEngine {
       osc2.connect(filter);
       filter.connect(engGain);
       engGain.connect(master);
+      const delay = ctx.createDelay(0.5);
+      delay.delayTime.value = 0.095;
+      this.echo = ctx.createGain();
+      this.echo.gain.value = 0;
+      engGain.connect(delay).connect(this.echo).connect(master);
 
       osc1.start();
       osc2.start();
@@ -129,10 +136,27 @@ export class HorizonAudioEngine {
     }
   }
 
-  public update(rpm: number, speedKmh: number, drifting: boolean, nitroActive: boolean): void {
+  public silence() {
+    for (const node of [this.engineGain, this.screechGain, this.nitroGain, this.echo]) {
+      if (node && this.ctx) node.gain.setTargetAtTime(0, this.ctx.currentTime, 0.025);
+    }
+  }
+  public update(
+    rpm: number,
+    speedKmh: number,
+    drifting: boolean,
+    nitroActive: boolean,
+    gear: number,
+    tunnel: boolean,
+  ): void {
     if (!this.started || !this.ctx || this.muted) return;
     const now = this.ctx.currentTime;
 
+    this.echo?.gain.setTargetAtTime(tunnel ? 0.48 : 0, now, 0.13);
+    if (gear !== this.gear) {
+      this.engineGain?.gain.setValueAtTime(0.018, now);
+      this.gear = gear;
+    }
     const clampedRpm = Math.max(0.15, Math.min(1.05, rpm));
     const baseFreq = 46 + clampedRpm * 138 + Math.min(40, speedKmh * 0.12);
     this.engineOsc1?.frequency.setTargetAtTime(baseFreq, now, 0.05);
@@ -143,7 +167,7 @@ export class HorizonAudioEngine {
     const screechTarget = drifting ? Math.min(0.11, 0.04 + speedKmh * 0.0003) : 0;
     this.screechGain?.gain.setTargetAtTime(screechTarget, now, 0.06);
 
-    const nitroTarget = nitroActive ? 0.14 : 0;
+    const nitroTarget = nitroActive ? 0.14 : Math.min(0.07, speedKmh ** 2 * 0.0000007);
     this.nitroGain?.gain.setTargetAtTime(nitroTarget, now, 0.05);
   }
 

@@ -70,47 +70,6 @@
   z-index: 6;
 }
 
-/* ---------- 右上角极简浮空控制钮 ---------- */
-.hz-top-actions {
-  position: absolute;
-  top: 14px;
-  right: 18px;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  z-index: 20;
-}
-
-.hz-pill-btn {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(11, 17, 26, 0.56);
-  color: rgba(241, 245, 249, 0.92);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-  backdrop-filter: blur(8px);
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.hz-pill-btn:hover {
-  background: rgba(193, 252, 52, 0.18);
-  border-color: #c1fc34;
-  color: #ffffff;
-}
-
-.hz-pill-btn.icon {
-  width: 32px;
-  padding: 0;
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
-  font-weight: 800;
-}
-
-/* ---------- 启动加载屏（参考 APEX 极简启动动效） ---------- */
 .hz-boot-overlay {
   position: absolute;
   inset: 0;
@@ -171,122 +130,6 @@
   color: rgba(226, 232, 240, 0.78);
 }
 
-/* ---------- 开场 / 暂停主菜单浮层 ---------- */
-.hz-start-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: radial-gradient(circle at 50% 42%, rgba(14, 21, 34, 0.48), rgba(9, 14, 22, 0.84));
-  backdrop-filter: blur(8px);
-  z-index: 30;
-}
-
-.hz-start-overlay[hidden] {
-  display: none;
-}
-
-.hz-start-card {
-  width: min(100%, 560px);
-  padding: 28px 30px 24px;
-  border-radius: 14px;
-  background: rgba(12, 18, 29, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.hz-start-head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.hz-start-eyebrow {
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
-  font-size: 11px;
-  letter-spacing: 0.18em;
-  color: #c1fc34;
-}
-
-.hz-start-title {
-  margin: 0;
-  font-size: clamp(28px, 4vw, 38px);
-  font-weight: 900;
-  font-style: italic;
-  letter-spacing: 0.02em;
-  color: #ffffff;
-}
-
-.hz-start-title span {
-  font-style: normal;
-  font-weight: 700;
-  font-size: 0.66em;
-  color: rgba(226, 232, 240, 0.88);
-  margin-left: 8px;
-}
-
-.hz-start-desc {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.65;
-  color: rgba(226, 232, 240, 0.82);
-}
-
-.hz-start-desc strong {
-  color: #c1fc34;
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
-}
-
-.hz-start-medals {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.hz-medal-chip {
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05);
-  border-left: 3px solid #94a3b8;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.hz-medal-chip.gold {
-  border-left-color: #facc15;
-}
-
-.hz-medal-chip.silver {
-  border-left-color: #cbd5e1;
-}
-
-.hz-medal-chip.bronze {
-  border-left-color: #d97706;
-}
-
-.hz-medal-chip span {
-  font-size: 11px;
-  color: rgba(203, 213, 225, 0.78);
-}
-
-.hz-medal-chip strong {
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
-  font-size: 14px;
-  color: #ffffff;
-}
-
-.hz-start-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
 .hz-lime-btn {
   height: 42px;
   padding: 0 16px;
@@ -320,27 +163,6 @@
 .hz-lime-btn.small {
   height: 36px;
   font-size: 13px;
-}
-
-.hz-keyhints {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 12px;
-  color: rgba(203, 213, 225, 0.75);
-}
-
-.hz-keyhints kbd {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 4px;
-  border: 1px solid rgba(193, 252, 52, 0.42);
-  background: rgba(15, 23, 42, 0.85);
-  color: #c1fc34;
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
-  font-size: 11px;
 }
 
 /* ---------- 内部弹窗（车库 / 传送 / 排行榜） ---------- */
@@ -785,23 +607,23 @@
 }
 
 .hz-touch-btn.gas {
-  background: rgba(193, 252, 52, 0.25);
+  background: rgba(32, 54, 12, 0.82);
   border-color: #c1fc34;
   color: #c1fc34;
 }
 
 .hz-touch-btn.brake {
-  background: rgba(255, 59, 92, 0.24);
+  background: rgba(98, 20, 31, 0.78);
   border-color: #ff3b5c;
 }
 
 .hz-touch-btn.drift {
-  background: rgba(255, 176, 32, 0.22);
+  background: rgba(79, 48, 6, 0.78);
   border-color: #ffb020;
 }
 
 .hz-touch-btn.nitro {
-  background: rgba(56, 242, 255, 0.22);
+  background: rgba(6, 62, 71, 0.78);
   border-color: #38f2ff;
 }
 
@@ -810,28 +632,367 @@
   filter: brightness(1.3);
 }
 
-/* ---------- 移动端适配 ---------- */
+body.has-app-shell[data-active-page="horizon"] {
+  padding: 0 !important;
+  margin: 0;
+  overflow: hidden;
+}
+body[data-active-page="horizon"] :is(.app-sidebar, .mobile-topbar) {
+  display: none;
+}
+.hz-stage {
+  position: fixed;
+  inset: 0;
+}
+.hz-viewport [hidden] {
+  display: none !important;
+}
+.hz-start-overlay {
+  --pad: max(env(safe-area-inset-left), 5vw);
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  padding: max(4.2vh, env(safe-area-inset-top)) max(4vw, env(safe-area-inset-right))
+    max(4vh, env(safe-area-inset-bottom)) var(--pad);
+  background: linear-gradient(90deg, #050e19f2, #07111dcc 23%, #0a142166 42%, transparent 65%),
+    linear-gradient(0deg, #050c16ed, transparent 30%);
+  color: white;
+  overflow: auto;
+  touch-action: pan-y;
+}
+.hz-start-overlay button,
+.hz-mast a,
+#btnHudPause {
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 0;
+  text-decoration: none;
+  font-weight: 650;
+}
+.hz-mast,
+.hz-tools,
+.hz-launch,
+.hz-kicker,
+#hzLivery {
+  display: flex;
+  align-items: center;
+}
+.hz-mast {
+  justify-content: space-between;
+  font: 600 12px var(--font-mono, monospace);
+  letter-spacing: .08em;
+  text-shadow: 0 1px 6px #121921;
+}
+.hz-mast a span {
+  font-size: 18px;
+  vertical-align: -1px;
+  margin-right: 7px;
+}
+.hz-hero {
+  align-self: center;
+  padding: 2.5vh 0;
+  width: fit-content;
+}
+.hz-kicker {
+  font-size: clamp(10px, 1vw, 15px);
+  font-weight: 800;
+  letter-spacing: .25em;
+}
+.hz-kicker i {
+  display: inline-block;
+  transform: skewX(-22deg);
+  width: .42em;
+  height: 1.08em;
+  margin-right: 2.55em;
+  background: #c1fc34;
+  box-shadow: .72em 0 #c1fc34, 1.44em 0 #c1fc34;
+}
+.hz-wordmark {
+  margin: .12em 0 .16em -.034em;
+  line-height: 1;
+  letter-spacing: -.032em;
+  color: white;
+  font-family: Arial, sans-serif;
+  font-weight: 1000;
+  font-size: min(7.75vw, 14vh);
+  transform: skewX(-13deg) scaleX(1.05);
+  transform-origin: left bottom;
+  -webkit-text-stroke: .016em;
+}
+.hz-wordmark span,
+.hz-hero em,
+.hz-stats b,
+.hz-tools button:hover,
+.hz-mast a:hover,
+#btnStartFreeRoam:hover {
+  color: #c1fc34;
+}
+.hz-hero h2 {
+  font-size: clamp(19px, 2.16vw, 42px);
+  margin: 0;
+  color: white;
+  line-height: 1.28;
+  letter-spacing: .06em;
+  font-weight: 850;
+}
+.hz-hero em {
+  margin: 0 .24em;
+  font-style: italic;
+}
+.hz-stats,
+.hz-best {
+  font-size: clamp(12px, 1vw, 16px);
+  margin-top: 1.5vh;
+  color: #e2e7ea;
+  word-spacing: .32em;
+  letter-spacing: .035em;
+}
+.hz-best strong {
+  font-family: var(--font-mono, monospace);
+  margin-left: 8px;
+}
+#hzLivery {
+  gap: clamp(9px, 1.1vw, 20px);
+  padding: 2.7vh 0 3.1vh;
+}
+#hzLivery button {
+  width: clamp(22px, 2vw, 36px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: inset 0 2px 5px #ffffff5c, 0 1px 4px #0008;
+  background-image: linear-gradient(#ffffff24, transparent 50%, #0004);
+}
+#hzLivery button[aria-pressed="true"] {
+  outline: 2px solid white;
+  outline-offset: 3px;
+}
+.hz-launch {
+  gap: 1.6vw;
+  font-size: clamp(14px, 1.3vw, 22px);
+}
+.hz-start-overlay .hz-race {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #c1fc34;
+  color: #0c151b;
+  min-height: 42px;
+  padding: 0 1.5em;
+  height: clamp(42px, 6.6vh, 72px);
+  min-width: clamp(168px, 16vw, 300px);
+  font-weight: 900;
+  clip-path: polygon(4% 0, 100% 0, 96% 100%, 0 100%);
+  transition: transform .2s;
+}
+.hz-race span {
+  font-size: 1.5em;
+}
+.hz-race:hover {
+  transform: translateX(5px);
+}
+.hz-hero:has(#btnContinue:not([hidden])) #btnStartRace {
+  background: none;
+  color: white;
+  min-width: 0;
+  padding: 0;
+}
+.hz-hero:has(#btnContinue:not([hidden])) #btnStartRace span {
+  display: none;
+}
+.hz-start-overlay:not(.intro) {
+  background: linear-gradient(90deg, #05101afa, #061427a8 44%, #08111b4d),
+    linear-gradient(0deg, #050b14dc, transparent 35%);
+}
+.hz-start-overlay:not(.intro) .hz-wordmark {
+  font-size: min(5vw, 9vh);
+}
+.hz-start-overlay:not(.intro) #hzLivery {
+  display: none;
+}
+.hz-start-overlay:not(.intro) .hz-stats {
+  margin-bottom: 4vh;
+}
+.hz-guide {
+  font: 500 clamp(10px, .9vw, 14px) var(--font-mono, monospace);
+  color: #e0e5eb;
+  word-spacing: .15em;
+  margin-bottom: 2vh;
+}
+.hz-tools {
+  gap: 0;
+  flex-wrap: wrap;
+  border-top: 1px solid #fff3;
+  padding-top: 1.3vh;
+}
+.hz-tools button {
+  font-size: clamp(12px, 1vw, 16px);
+  line-height: 2.45;
+  font-weight: 550;
+  padding: 0 1.28vw;
+  position: relative;
+}
+.hz-tools button:first-child {
+  padding-left: 0;
+}
+.hz-tools button + button:before {
+  position: absolute;
+  content: "";
+  width: 1px;
+  height: 1em;
+  left: 0;
+  top: .75em;
+  background: #fff4;
+}
+#btnHudPause {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  top: max(14px, env(safe-area-inset-top));
+  background: #08112099;
+  border-radius: 7px;
+  font-size: 18px;
+  width: 42px;
+  height: 42px;
+  z-index: 22;
+}
+#hzCountdown {
+  position: absolute;
+  top: 24%;
+  left: 50%;
+  transform: translateX(-50%) skewX(-12deg);
+  font: 1000 min(15vh, 20vw) Arial, sans-serif;
+  color: #c1fc34;
+  text-shadow: 0 5px 16px #1119;
+  z-index: 15;
+}
+.hz-touch-hud {
+  left: max(14px, env(safe-area-inset-left));
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+}
 @media (max-width: 919px) {
-  .hz-stage {
-    height: calc(100dvh - 54px);
-  }
-
-  .hz-top-actions {
-    top: 10px;
-    right: 10px;
-    gap: 4px;
-  }
-
-  .hz-pill-btn {
-    height: 28px;
-    padding: 0 8px;
-    font-size: 11px;
-  }
-
   .hz-car-grid,
   .hz-custom-row,
-  .hz-personal-strip,
-  .hz-start-medals {
+  .hz-personal-strip {
     grid-template-columns: 1fr;
+  }
+}
+@media (pointer: coarse), (max-height: 535px) {
+  .hz-guide {
+    display: none;
+  }
+}
+@media (max-height: 535px) {
+  .hz-tools button {
+    font-size: 11px;
+    padding: 0 1vw;
+  }
+  .hz-hero {
+    padding: 1vh 0;
+  }
+  .hz-wordmark {
+    font-size: 12vh;
+  }
+  .hz-stats,
+  .hz-best {
+    margin-top: 1vh;
+  }
+  .hz-start-overlay .hz-race {
+    min-height: 36px;
+    height: 36px;
+  }
+  .hz-start-overlay {
+    padding-top: max(2vh, env(safe-area-inset-top));
+    padding-bottom: max(2vh, env(safe-area-inset-bottom));
+  }
+  .hz-touch-btn {
+    width: 54px;
+    height: 42px;
+  }
+}
+@media (max-aspect-ratio: 1 / 1) {
+  .hz-start-overlay.intro {
+    background: linear-gradient(
+      #06111cec,
+      #06111c99 23%,
+      transparent 52%,
+      #040d1c55 61%,
+      #040d1cef 78%
+    );
+    grid-template-rows: auto 1fr auto;
+  }
+  .intro .hz-hero {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    padding: 3vh 0 2vh;
+  }
+  .hz-start-overlay .hz-wordmark {
+    font-size: min(16vw, 9vh);
+  }
+  .intro #hzLivery {
+    margin-top: auto;
+    padding: 2vh 0;
+    gap: min(4vw, 18px);
+  }
+  .hz-tools {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    row-gap: 4px;
+  }
+  .hz-tools button {
+    padding: 0 1vw;
+    line-height: 2.1;
+  }
+  .hz-tools button + button:before {
+    display: none;
+  }
+  .hz-launch {
+    gap: 5vw;
+  }
+  .hz-start-overlay .hz-race {
+    min-width: 140px;
+  }
+  .hz-stats {
+    max-width: 88vw;
+  }
+  .hz-guide {
+    display: none;
+  }
+}
+
+.hz-hud-canvas {
+  background: linear-gradient(180deg, rgba(4, 12, 23, 0.54), transparent min(27%, 146px));
+}
+
+@media (max-aspect-ratio: 1 / 1) and (max-height: 760px) {
+  .hz-start-overlay {
+    padding-top: max(12px, env(safe-area-inset-top));
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .intro .hz-hero {
+    padding: 1vh 0;
+  }
+  .intro .hz-wordmark {
+    font-size: min(14vw, 8vh);
+  }
+  .intro .hz-stats,
+  .intro .hz-best {
+    margin-top: 4px;
+  }
+  .intro #hzLivery {
+    padding: 1.5vh 0;
+  }
+  .hz-launch {
+    gap: 3vw;
+  }
+  .hz-tools button {
+    font-size: 11px;
   }
 }

@@ -1,8 +1,8 @@
 /**
- * 地平线 · 暮光湖环线 — 3.6 km 电影级起伏山湖公路闭环几何、8 路段、测速门、风景锚点与山湖地形（零 DOM 依赖）
+ * 地平线 · 暮光湖环线 — 3.67 km 电影级起伏山湖公路闭环几何、8 路段、测速门、风景锚点与山湖地形（零 DOM 依赖）
  *
  * 环线特点：
- * - 约 3.6 km 流畅闭环公路，真实海拔起伏（2.2m 湖岸直道 ↔ 38m 云峰观景台）+ 弯道倾角（Banking）
+ * - 约 3.67 km 流畅闭环公路，真实海拔起伏（2.2m 湖岸直道 ↔ 38m 云峰观景台）+ 弯道倾角（Banking）
  * - 8 个命名特色路段：湖岸直道、暮光枫林弯、翠谷爬坡段、云峰观景台、红岩发卡弯、落日跨湖桥、光影隧道、冲刺终弯
  * - 围绕中央暮光湖泊与外围群山铺设，每一帧视线都有湖面、山脊、红叶树林与护栏纵深
  */
@@ -176,7 +176,7 @@ interface ControlNode {
 }
 
 /**
- * 24 个精心调校的 3D 闭合控制点，形成约 3.55 km 的大尺度暮光山湖环线
+ * 23 个精心调校的 3D 闭合控制点，形成约 3.67 km 的大尺度暮光山湖环线
  * 起点位于北侧湖岸直道 (-260, 2.2, -310) 沿 +X 方向高速发车，右侧即为宽阔暮光湖面
  */
 const CONTROL_NODES: readonly ControlNode[] = [
@@ -389,10 +389,46 @@ export function queryClosestRoad(x: number, z: number, hintIndex?: number): Clos
     }
   }
 
-  const sample = getRoadSampleAt(bestIdx);
-  const dx = x - sample.x;
-  const dz = z - sample.z;
-  const signedOffset = dx * sample.nx + dz * sample.nz;
+  // 从最近顶点向两侧线段投影。以弧长插值，跨越首尾时仍保持连续。
+  let sample = getRoadSampleAt(bestIdx);
+  for (const index of [bestIdx - 1, bestIdx]) {
+    const a = getRoadSampleAt(index);
+    const b = getRoadSampleAt(index + 1);
+    const vx = b.x - a.x;
+    const vz = b.z - a.z;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * vx + (z - a.z) * vz) / (vx * vx + vz * vz)));
+    const px = a.x + t * vx;
+    const pz = a.z + t * vz;
+    const d = (x - px) ** 2 + (z - pz) ** 2;
+    if (d >= bestDistSq) continue;
+    bestDistSq = d;
+    const mix = (u: number, v: number) => u + (v - u) * t;
+    const dx = mix(a.tx, b.tx);
+    const dz = mix(a.tz, b.tz);
+    const len = Math.hypot(dx, dz);
+    const dist = mix(a.dist, b.index === 0 ? ROAD_TOTAL_LENGTH : b.dist);
+    const frac = dist / ROAD_TOTAL_LENGTH;
+    const sectorIndex = resolveSectorIndex(frac);
+    sample = {
+      ...a,
+      x: px,
+      z: pz,
+      y: mix(a.y, b.y),
+      tx: dx / len,
+      tz: dz / len,
+      nx: -dz / len,
+      nz: dx / len,
+      ty: mix(a.ty, b.ty),
+      bank: mix(a.bank, b.bank),
+      pitch: mix(a.pitch, b.pitch),
+      curvature: mix(a.curvature, b.curvature),
+      dist,
+      frac,
+      sectorIndex,
+      zone: TRACK_SECTORS[sectorIndex]?.id ?? a.zone,
+    };
+  }
+  const signedOffset = (x - sample.x) * sample.nx + (z - sample.z) * sample.nz;
   const distance = Math.sqrt(bestDistSq);
   // 弯道倾角抬高外侧路面
   const roadY = sample.y + signedOffset * Math.sin(sample.bank);
@@ -424,7 +460,12 @@ export function queryNaturalTerrainHeight(x: number, z: number): number {
 
   // 外围高耸远山轮廓（环线外侧 520m 起拔地而起）
   const radial = Math.hypot(x, z);
-  const outerMountain = radial > 470 ? ((radial - 470) / 140) ** 1.55 * 46 : 0;
+  const outerMountain =
+    Math.max(0, Math.min(1, (radial - 470) / 210)) *
+    (58 +
+      ridge * 0.85 +
+      15 * Math.sin(z * 0.023 + x * 0.021) +
+      4 * Math.cos(x * 0.089 - z * 0.059));
 
   // 中央湖泊洼地平滑过渡
   if (lakeR < 1.15) {
@@ -459,7 +500,17 @@ export function queryGround(x: number, z: number, hintIndex?: number): GroundQue
     };
   }
 
-  const naturalY = queryNaturalTerrainHeight(x, z);
+  // 起点右侧是湖湾，路基之外平滑过渡到水面。保留远处的山脊。
+  const shore = Math.max(
+    0,
+    Math.min(1, (x + 333) / 53, (300 - x) / 90, (z + 340) / 50, (-100 - z) / 50),
+  );
+  const bay = shore * shore * (3 - 2 * shore);
+  // 林木覆盖的湖中半岛，与公路之间保留水道。
+  const island =
+    Math.exp(-(((x + 86) / 97) ** 2 + ((z + 126) / 43) ** 2)) *
+    (31 + 6 * Math.cos(x * 0.066) + 3 * Math.sin(z * 0.13));
+  const naturalY = queryNaturalTerrainHeight(x, z) * (1 - bay) - bay * 5 + island;
   const blendDist = roadInfo.distance - (ROAD_HALF_WIDTH + 1.4);
 
   // 跨湖大桥下方保持真实湖底，不把水面拉起

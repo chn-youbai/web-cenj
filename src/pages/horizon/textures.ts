@@ -53,7 +53,7 @@ export function createPbrAsphaltMaps(): PbrAsphaltMaps {
         // 两条轮胎压痕车辙（左车道 0.25/0.38、右车道 0.62/0.75）
         const track1 = Math.exp(-(((u - 0.26) / 0.055) ** 2));
         const track2 = Math.exp(-(((u - 0.74) / 0.055) ** 2));
-        const trackDark = (track1 + track2) * 14;
+        const trackDark = (track1 + track2) * 9;
 
         // 细密沥青矿石颗粒 + 低频湿度云斑
         const fine = hash2d(x, y);
@@ -62,7 +62,7 @@ export function createPbrAsphaltMaps(): PbrAsphaltMaps {
         const h = fine * 0.72 + coarse * 0.14;
         hField[y * size + x] = h;
 
-        const base = 56 + fine * 20 + coarse * 5 - trackDark;
+        const base = 68 + fine * 13 + coarse * 3 - trackDark;
         const idx = (y * size + x) * 4;
         dd[idx] = Math.max(24, Math.min(110, base));
         dd[idx + 1] = Math.max(26, Math.min(115, base + 2));
@@ -79,7 +79,7 @@ export function createPbrAsphaltMaps(): PbrAsphaltMaps {
     }
 
     // 根据高度场差分生成切线空间法线贴图
-    const strength = 2.6;
+    const strength = 0.58;
     for (let y = 0; y < size; y++) {
       const ym = (y - 1 + size) % size;
       const yp = (y + 1) % size;
@@ -121,7 +121,7 @@ export function createPbrAsphaltMaps(): PbrAsphaltMaps {
 
     // 清晰中心白色虚线
     dCtx.fillStyle = "rgba(244, 247, 252, 0.92)";
-    for (let y = 24; y < size; y += 256) {
+    for (let y = 24; y < size; y += 512) {
       dCtx.fillRect(size / 2 - 7, y, 14, 136);
     }
 
@@ -160,44 +160,60 @@ export function createTwilightSkyTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d");
 
   if (ctx) {
-    // 纵向黄昏到蓝调天顶渐变
+    canvas.width = 4096;
+    canvas.height = 2048;
+    ctx.scale(4, 4);
     const grad = ctx.createLinearGradient(0, 0, 0, 512);
-    grad.addColorStop(0.0, "#0b1429");
-    grad.addColorStop(0.18, "#162646");
-    grad.addColorStop(0.34, "#2f3d62");
-    grad.addColorStop(0.45, "#744c5d");
-    grad.addColorStop(0.5, "#d4734d");
-    grad.addColorStop(0.535, "#ffb86c");
-    grad.addColorStop(0.57, "#5e4352");
-    grad.addColorStop(0.68, "#1a2232");
-    grad.addColorStop(1.0, "#0a0f1a");
+    grad.addColorStop(0, "#3560a1");
+    grad.addColorStop(0.31, "#78abd9");
+    grad.addColorStop(0.415, "#c4d8ee");
+    grad.addColorStop(0.48, "#ffd7ae");
+    grad.addColorStop(0.51, "#ffdfb8");
+    grad.addColorStop(0.54, "#525f71");
+    grad.addColorStop(1, "#151827");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 1024, 512);
-
     // 夕阳低角度金色光晕（位于西偏南地平线）
-    const sunX = 760;
-    const sunY = 258;
-    const halo = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, 210);
+    const sunX = 350;
+    const sunY = 217;
+    const halo = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, 125);
     halo.addColorStop(0.0, "rgba(255, 248, 224, 1)");
     halo.addColorStop(0.12, "rgba(255, 214, 140, 0.92)");
-    halo.addColorStop(0.35, "rgba(255, 138, 76, 0.45)");
+    halo.addColorStop(0.35, "rgba(255, 177, 113, 0.28)");
     halo.addColorStop(0.7, "rgba(180, 82, 92, 0.12)");
     halo.addColorStop(1.0, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = halo;
     ctx.fillRect(0, 0, 1024, 512);
 
-    // 轻薄金色晚霞流云条带
-    for (let i = 0; i < 26; i++) {
-      const cx = (i * 157) % 1024;
-      const cy = 172 + ((i * 43) % 72);
-      const cw = 90 + ((i * 37) % 140);
-      const ch = 6 + (i % 7) * 2;
-      const cloudGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, cw * 0.55);
-      cloudGrad.addColorStop(0, "rgba(255, 200, 146, 0.24)");
-      cloudGrad.addColorStop(1, "rgba(255, 160, 110, 0)");
-      ctx.fillStyle = cloudGrad;
+    // 枝状云丝与多层山脊共用天空环境图，车漆与水面反射同一片天。
+    for (let i = 0; i < 460; i++) {
+      const x = hash2d(i, 1) * 1024;
+      const y = 151 + hash2d(i, 2) * 70 + Math.sin(x / 49) * 13;
+      const w = hash2d(i, 3) * 43 + 3;
+      ctx.fillStyle = "rgba(255,240,221,.08)";
       ctx.beginPath();
-      ctx.ellipse(cx, cy, cw, ch, 0, 0, Math.PI * 2);
+      ctx.ellipse(x, y, w, hash2d(i, 4) * 1.5 + 0.1, Math.sin(x * 0.02) * 0.06, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#fffde6";
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+    for (const [layer, tone] of ["#b3a0a0", "#948d99", "#747f8c", "#516974"].entries()) {
+      const mist = ctx.createLinearGradient(0, 203 + layer * 10, 0, 260);
+      mist.addColorStop(0, tone);
+      mist.addColorStop(1, "#f4ceb2");
+      ctx.fillStyle = mist;
+      ctx.beginPath();
+      ctx.moveTo(0, 270);
+      for (let i = 0; i <= 4096; i++) {
+        const a = (i / 4096) * Math.PI * 2;
+        let y = 221 + layer * 8;
+        for (let k = 0; k < 8; k++)
+          y += Math.sin(a * (7 << k) + layer * 13 + k * 4) * (6 * 0.6 ** k);
+        ctx.lineTo(i / 4, y + hash2d(i, layer) * 0.65);
+      }
+      ctx.lineTo(1024, 270);
       ctx.fill();
     }
   }
@@ -239,38 +255,58 @@ export function createTerrainDetailTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** 高精细常青松树透明卡片贴图（带树干与夕阳暖光边缘） */
-export function createPineTreeTexture(): THREE.CanvasTexture {
+// 枝干先分叉再绘制透光叶簇，避免树冠成为连续色块。
+function foliage(kind: "pine" | "maple" | "shrub") {
   const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 384;
+  canvas.width = 512;
+  canvas.height = 768;
   const ctx = canvas.getContext("2d");
+  const pine = kind === "pine";
+  const bush = kind === "shrub";
+  const colors = pine
+    ? ["#152f33", "#284740", "#405d48", "#78905f", "#a9a66b"]
+    : bush
+      ? ["#383b21", "#525e28", "#788138", "#a1a650", "#c4b564"]
+      : ["#692e23", "#a9431d", "#d5611d", "#ef9629", "#ffd45b"];
   if (ctx) {
-    ctx.clearRect(0, 0, 256, 384);
-
-    // 树干
-    ctx.fillStyle = "#3a271c";
-    ctx.fillRect(119, 310, 18, 72);
-
-    // 7 层丰满针叶松冠（带右侧黄昏暖色高光）
-    const layers = 7;
-    for (let l = 0; l < layers; l++) {
-      const t = l / (layers - 1);
-      const yBase = 328 - t * 265;
-      const w = 104 * (1 - t * 0.72) + 14;
-      const h = 76 * (1 - t * 0.35);
-
-      for (let k = 0; k < 28; k++) {
-        const frac = k / 27;
-        const bx = 128 + (frac - 0.5) * w * 1.85;
-        const by = yBase - Math.sin(frac * Math.PI) * h * 0.65 + (hash2d(l, k) - 0.5) * 18;
-        const r = 13 + hash2d(k, l) * 14 * (1 - t * 0.35);
-
-        const isSunSide = bx > 134;
-        ctx.fillStyle = isSunSide ? (l > 3 ? "#3f5f3c" : "#314c33") : l > 3 ? "#213827" : "#17291e";
-        ctx.beginPath();
-        ctx.arc(bx, by, r, 0, Math.PI * 2);
-        ctx.fill();
+    let seed = pine ? 72 : bush ? 231 : 15;
+    const rand = () => hash2d(++seed, 2);
+    function branch(x: number, y: number, xx: number, yy: number, w: number) {
+      if (!ctx) return;
+      ctx.strokeStyle = "#493729";
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(xx, yy);
+      ctx.stroke();
+    }
+    if (!bush) branch(256, 768, 256, pine ? 45 : 245, 13);
+    const count = pine ? 74 : 60;
+    for (let i = 0; i < count; i++) {
+      const v = i / count;
+      const y = (bush ? 758 : 638) - v * (bush ? 572 : 564);
+      const dir = i % 2 ? 1 : -1;
+      const size =
+        (pine ? 221 * (1 - v * 0.975) : 192 * Math.sqrt(1 - v * v)) * (0.66 + 0.34 * rand());
+      const bx = 256 + size * dir;
+      const by = y + (pine ? size * 0.38 : -size * 0.3);
+      branch(256, y + (pine ? -22 : 70), bx, by, 5 * (1 - v) + 1);
+      for (let j = 0; j < 13; j++) {
+        const t = Math.sqrt(rand());
+        const x = 256 + (bx - 256) * t;
+        const cy = y + (by - y) * t - rand() * (pine ? 31 : 60);
+        const radius = pine ? (12 + rand() * 23) * (1 - v * 0.65) : 24 + rand() * 37;
+        for (let k = 0; k < 65; k++) {
+          const a = rand() * 6.283;
+          const r = Math.sqrt(rand()) * radius;
+          const dx = Math.cos(a) * r;
+          const dy = Math.sin(a) * r;
+          const shade = Math.floor(
+            1.6 + rand() * 2.3 - (dy / radius) * 1.8 + (dx / radius) * 0.6 - (1 - v) * 1.25,
+          );
+          ctx.fillStyle = colors[Math.min(4, Math.max(0, shade))] ?? "#54683d";
+          ctx.fillRect(x + dx, cy + dy * (pine ? 0.65 : 1), 2 + rand() * 7, 3 + rand() * 9);
+        }
       }
     }
   }
@@ -278,80 +314,10 @@ export function createPineTreeTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+export const createPineTreeTexture = () => foliage("pine");
+export const createAutumnMapleTexture = () => foliage("maple");
+export const createShrubTexture = () => foliage("shrub");
 
-/** 电影感金红秋叶枫树透明卡片贴图 */
-export function createAutumnMapleTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 320;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.clearRect(0, 0, 256, 320);
-
-    // 弯曲深色树干与分枝
-    ctx.strokeStyle = "#3b261b";
-    ctx.lineWidth = 14;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(128, 316);
-    ctx.quadraticCurveTo(122, 240, 128, 175);
-    ctx.stroke();
-
-    ctx.lineWidth = 8;
-    ctx.beginPath();
-    ctx.moveTo(126, 220);
-    ctx.lineTo(84, 170);
-    ctx.moveTo(128, 205);
-    ctx.lineTo(170, 158);
-    ctx.stroke();
-
-    // 丰满红橙金秋叶团簇
-    const palette = ["#9b2d1c", "#c84b1f", "#e07124", "#f0a22e", "#d65d24", "#7a2318"];
-    for (let i = 0; i < 88; i++) {
-      const ang = hash2d(i, 3) * Math.PI * 2;
-      const dist = Math.sqrt(hash2d(i, 7)) * 88;
-      const cx = 128 + Math.cos(ang) * dist;
-      const cy = 132 + Math.sin(ang) * dist * 0.82;
-      const r = 14 + hash2d(i, 11) * 18;
-      const warmShift = cx > 132 ? 3 : 0;
-      ctx.fillStyle = palette[(i + warmShift) % palette.length] ?? "#d65d24";
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/** 路边灌木丛透明卡片贴图 */
-export function createShrubTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 160;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.clearRect(0, 0, 256, 160);
-    const cols = ["#243d24", "#335229", "#4b692f", "#6a6e2d", "#2c4727"];
-    for (let i = 0; i < 55; i++) {
-      const fx = hash2d(i, 5);
-      const fy = hash2d(i, 13);
-      const x = 36 + fx * 184;
-      const y = 78 + fy * 64 - Math.sin(fx * Math.PI) * 38;
-      const r = 16 + hash2d(i, 19) * 18;
-      ctx.fillStyle = cols[i % cols.length] ?? "#335229";
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/** 赛道侧边荧光黄绿竖旗贴图（参考 APEX 刀旗的利落赛事感） */
 export function createRaceBannerTexture(): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = 160;

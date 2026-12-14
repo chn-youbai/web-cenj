@@ -96,7 +96,7 @@ export class HorizonCanvasHud {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    const compact = this.width < 760;
+    const compact = this.width < 980 || this.height < 560;
 
     this.drawTopLeftTimer(ctx, state, compact);
     this.drawTopRightSectorBar(ctx, state, compact);
@@ -150,11 +150,7 @@ export class HorizonCanvasHud {
       ctx.fillText(`金牌 ${goldStr}${bestStr}`, x + 12, infoY);
     } else {
       ctx.fillStyle = "rgba(226, 232, 240, 0.8)";
-      ctx.fillText(
-        `打卡 ${state.discoveredCount}/${state.totalLandmarks} · 按 T 开启圈速计时赛`,
-        x + 12,
-        infoY,
-      );
+      ctx.fillText(`打卡 ${state.discoveredCount}/${state.totalLandmarks}`, x + 12, infoY);
     }
     ctx.restore();
   }
@@ -164,10 +160,10 @@ export class HorizonCanvasHud {
     state: HudRenderState,
     compact: boolean,
   ): void {
-    // 避开右上角控制按钮区（留出下方 54px）
-    const rightPad = compact ? 16 : 28;
-    const y = compact ? 54 : 62;
-    const barW = compact ? 168 : 230;
+    // 右侧为暂停按钮预留空间
+    const rightPad = this.width < 520 ? 14 : 74;
+    const y = this.width < 520 ? 96 : compact ? 35 : 44;
+    const barW = compact ? 148 : 205;
     const xRight = this.width - rightPad;
     const xLeft = xRight - barW;
 
@@ -211,7 +207,7 @@ export class HorizonCanvasHud {
     ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
     ctx.lineWidth = 1.5;
     for (let i = 0; i <= 8; i++) {
-      const tx = xLeft + (barW * i) / 8;
+      const tx = xLeft + barW * (TRACK_SECTORS[i]?.startFrac ?? 1);
       ctx.beginPath();
       ctx.moveTo(tx, lineY - 4);
       ctx.lineTo(tx, lineY + 4);
@@ -234,7 +230,7 @@ export class HorizonCanvasHud {
   ): void {
     const r = compact ? 52 : 76;
     const cx = (compact ? 14 : 26) + r;
-    const cy = this.height - (state.isTouch ? 120 : compact ? 20 : 26) - r;
+    const cy = this.height - (state.isTouch ? 96 : compact ? 20 : 26) - r;
 
     ctx.save();
     // 半透明圆盘底板
@@ -402,7 +398,7 @@ export class HorizonCanvasHud {
     compact: boolean,
   ): void {
     const cx = this.width * 0.5;
-    let cursorY = compact ? 74 : 26;
+    let cursorY = this.width < 520 ? 132 : compact ? 68 : 26;
 
     // 漂移连击胶囊
     if (state.vehicle.driftPoints >= 20) {
@@ -436,7 +432,17 @@ export class HorizonCanvasHud {
       const alpha = remain < 350 ? remain / 350 : 1;
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
 
-      const bw = Math.min(this.width - 32, compact ? 290 : 380);
+      if (this.height < 500) {
+        ctx.font = "bold 14px sans-serif";
+        ctx.textAlign = "center";
+        ctx.shadowColor = "#000";
+        ctx.shadowBlur = 5;
+        ctx.fillStyle = "#fff";
+        ctx.fillText(state.banner.title, cx, cursorY + 12);
+        ctx.restore();
+        return;
+      }
+      const bw = Math.min(this.width - 32, compact ? 290 : 350);
       const bh = compact ? 64 : 74;
       const bx = cx - bw / 2;
 

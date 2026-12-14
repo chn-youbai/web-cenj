@@ -5,7 +5,7 @@
  * - PMREM 天空环境反射烘焙（MeshPhysicalMaterial 清漆车漆实时倒映晚霞与太阳）
  * - 动态跟随车辆的 2048×2048 PCFSoftShadowMap 实时斜阳长投影（车身、护栏、树木、刀旗投射到沥青路面）
  * - 本地打包开源旗舰超跑 ./horizon/ferrari.glb（Draco 解码 + 真实前轮转向 + 方向盘联动 + 刹车高亮尾灯）
- * - 3.6 km 倾角起伏 PBR 沥青公路（漫反射 + 法线 + 粗糙度）+ 双侧金属 W 型防撞护栏 + 赛事荧光刀旗
+ * - 3.67 km 倾角起伏 PBR 沥青公路（漫反射 + 法线 + 粗糙度）+ 双侧金属 W 型防撞护栏 + 赛事荧光刀旗
  * - 1,400+ InstancedMesh 立体交叉松树 / 金红秋叶枫树 / 路边灌木 + 山湖盆地 + 倒影暮光湖 + 飘浮热气球
  * - 实时沥青漂移胎痕（Skid Marks）+ 胎烟粒子 + 最佳圈速幽灵超跑（Ghost Ferrari）
  */
@@ -120,7 +120,7 @@ export class HorizonScene {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly sunTarget = new THREE.Object3D();
-  private readonly sunDir = new THREE.Vector3(-0.78, 0.34, 0.52).normalize();
+  private readonly sunDir = new THREE.Vector3(0.63, 0.44, 0.75).normalize();
 
   // 玩家超跑根节点 & 动态部件
   private readonly carRoot = new THREE.Group();
@@ -153,6 +153,26 @@ export class HorizonScene {
   private camLook = new THREE.Vector3();
   private camInitialized = false;
   private elapsed = 0;
+  private readonly sky: THREE.Mesh;
+  private water: THREE.CanvasTexture | null = null;
+  private readonly trees: THREE.InstancedMesh[] = [];
+  private tier = 2;
+
+  public setQuality(tier: number) {
+    this.tier = tier;
+    this.renderer.setPixelRatio(
+      Math.min(devicePixelRatio, tier === 2 ? 1.65 : tier === 1 ? 1.15 : 0.78),
+    );
+    const res = tier === 2 ? 2048 : tier === 1 ? 1024 : 512;
+    const shadow = this.sunLight.shadow;
+    if (shadow.mapSize.x !== res) {
+      shadow.mapSize.set(res, res);
+      shadow.map?.dispose();
+      shadow.map = null;
+    }
+    for (const inst of this.trees) inst.castShadow = tier > 0;
+    this.resize();
+  }
 
   constructor(container: HTMLElement, initialPaintHex: string, initialRimHex: string) {
     this.container = container;
@@ -164,14 +184,14 @@ export class HorizonScene {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.03;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.insertBefore(this.renderer.domElement, container.firstChild);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x28334c);
-    this.scene.fog = new THREE.FogExp2(0x52485c, 0.00145);
+    this.scene.fog = new THREE.FogExp2(0xc3b9b6, 0.00164);
 
     this.camera = new THREE.PerspectiveCamera(
       58,
@@ -184,31 +204,41 @@ export class HorizonScene {
     const skyTex = createTwilightSkyTexture();
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
-    const envRT = pmrem.fromEquirectangular(skyTex);
+    // 天幕保留远山细节，反射用较小的副本以限制移动端烘焙显存。
+    const envCanvas = document.createElement("canvas");
+    envCanvas.width = 1024;
+    envCanvas.height = 512;
+    envCanvas.getContext("2d")?.drawImage(skyTex.image, 0, 0, 1024, 512);
+    const envMap = new THREE.CanvasTexture(envCanvas);
+    envMap.colorSpace = THREE.SRGBColorSpace;
+    const envRT = pmrem.fromEquirectangular(envMap);
+    envMap.dispose();
     this.scene.environment = envRT.texture;
     pmrem.dispose();
 
     const skyDome = new THREE.Mesh(
-      new THREE.SphereGeometry(1450, 32, 20),
+      new THREE.SphereGeometry(1450, 96, 48),
       new THREE.MeshBasicMaterial({
         map: skyTex,
+        toneMapped: false,
         side: THREE.BackSide,
         fog: false,
         depthWrite: false,
       }),
     );
+    this.sky = skyDome;
     this.scene.add(skyDome);
 
     // 蓝调天光 + 低角度金色斜阳平行光（开启 2048×2048 实时软阴影）
-    const hemi = new THREE.HemisphereLight(0x8ea8d8, 0x3b332c, 0.95);
+    const hemi = new THREE.HemisphereLight(0xfff8ed, 0x59647a, 1.12);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xffb978, 2.75);
+    this.sunLight = new THREE.DirectionalLight(0xffd79c, 3.15);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 360;
-    const frustum = 72;
+    const frustum = 46;
     this.sunLight.shadow.camera.left = -frustum;
     this.sunLight.shadow.camera.right = frustum;
     this.sunLight.shadow.camera.top = frustum;
@@ -220,7 +250,7 @@ export class HorizonScene {
     this.sunLight.target = this.sunTarget;
 
     // 蓝调补光（让背阴面呈柔和蓝紫色，增强电影感）
-    const fillLight = new THREE.DirectionalLight(0x6388c7, 0.55);
+    const fillLight = new THREE.DirectionalLight(0x92caff, 0.78);
     fillLight.position.set(160, 120, -180);
     this.scene.add(fillLight);
 
@@ -254,7 +284,7 @@ export class HorizonScene {
       metalness: 0.2,
     });
 
-    // 构建山湖盆地、3.6km 公路、护栏、刀旗、森林与热气球
+    // 构建山湖盆地、3.67km 公路、护栏、刀旗、森林与热气球
     this.buildTerrainAndLake();
     this.buildHighwayAndStructures();
     this.buildInstancedForest();
@@ -296,6 +326,12 @@ export class HorizonScene {
       const gltf = await loader.loadAsync("./horizon/ferrari.glb");
       const carModel = gltf.scene;
 
+      const brakeDisc = new THREE.MeshStandardMaterial({
+        color: 0x777e88,
+        metalness: 0.65,
+        roughness: 0.48,
+      });
+      const liner = new THREE.MeshStandardMaterial({ color: 0x101217, roughness: 0.8 });
       // 应用清漆金属车漆、反射玻璃、可调轮毂与高亮尾灯，开启投射阴影
       carModel.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
@@ -306,7 +342,13 @@ export class HorizonScene {
         const matName =
           !Array.isArray(obj.material) && obj.material?.name ? obj.material.name.toLowerCase() : "";
 
-        if (name === "body" || matName === "body_color") {
+        // 模型中的 brakes 是后灯组，只有轮下的 brake 才是制动盘。
+        if (matName === "taillight_glass" || name === "lights_red")
+          obj.material = this.tailLightMaterial;
+        else if (name.startsWith("brake") || (matName === "metal_gray" && name.startsWith("wheel")))
+          obj.material = brakeDisc;
+        else if (name === "plastic_gray" || name === "interior_light") obj.material = liner;
+        else if (name === "body" || matName === "body_color") {
           obj.material = this.bodyMaterial;
         } else if (name.startsWith("rim") || matName === "metal_chrome") {
           if (name.startsWith("rim")) {
@@ -317,13 +359,11 @@ export class HorizonScene {
             color: 0x0d1522,
             metalness: 0.1,
             roughness: 0.06,
-            transmission: 0.45,
+
             transparent: true,
             opacity: 0.82,
             envMapIntensity: 1.8,
           });
-        } else if (name === "lights_red" || matName === "taillight_glass") {
-          obj.material = this.tailLightMaterial;
         } else if (name === "lights" || name === "leds" || matName === "projector_glass") {
           obj.material = new THREE.MeshStandardMaterial({
             color: 0xfff8e6,
@@ -354,6 +394,30 @@ export class HorizonScene {
       }
       this.steeringWheelNode = carModel.getObjectByName("steering_wheel") ?? null;
 
+      // 车尾赛事号牌与车身一起倾斜，避免贴在 HUD 上。
+      const plate = document.createElement("canvas");
+      plate.width = 384;
+      plate.height = 96;
+      const plateCtx = plate.getContext("2d");
+      if (plateCtx) {
+        plateCtx.fillStyle = "#10161f";
+        plateCtx.fillRect(0, 0, 384, 96);
+        plateCtx.fillStyle = "#c1fc34";
+        plateCtx.fillRect(0, 0, 16, 96);
+        plateCtx.fillStyle = "white";
+        plateCtx.textAlign = "center";
+        plateCtx.font = "italic bold 67px Arial";
+        plateCtx.fillText("HZ  0458", 202, 73);
+        const map = new THREE.CanvasTexture(plate);
+        map.colorSpace = THREE.SRGBColorSpace;
+        const panel = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.508, 0.127),
+          new THREE.MeshStandardMaterial({ map, roughness: 0.58 }),
+        );
+        panel.position.set(0, 0.624, 2.254);
+        panel.rotation.x = -0.09;
+        this.carTiltGroup.add(panel);
+      }
       // 构造同款半透明荧光幽灵超跑用于最佳圈速追逐
       const ghostClone = carModel.clone(true);
       const ghostMat = new THREE.MeshBasicMaterial({
@@ -407,7 +471,7 @@ export class HorizonScene {
 
   private buildTerrainAndLake(): void {
     const size = 1650;
-    const segs = 136;
+    const segs = 268;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
@@ -420,7 +484,14 @@ export class HorizonScene {
       const z = pos.getZ(i);
       const g = queryGround(x, z);
       // 公路下方略微下沉 0.24m，彻底杜绝 Z-fighting
-      const y = g.surface === "road" ? g.height - 0.24 : g.surface === "water" ? -4.5 : g.height;
+      const y =
+        g.roadInfo.sample.zone === "bridge" && g.roadInfo.distance < 16
+          ? -4.5
+          : g.surface === "road"
+            ? g.height - 0.75
+            : g.surface === "water"
+              ? -1.8
+              : g.height;
       pos.setY(i, y);
 
       if (y < 0.8) {
@@ -457,11 +528,29 @@ export class HorizonScene {
     // 暮光湖泊反光水面（借 PMREM 环境贴图倒映夕阳晚霞与山谷）
     const lakeGeo = new THREE.PlaneGeometry(1500, 1500);
     lakeGeo.rotateX(-Math.PI / 2);
+    const ripples = document.createElement("canvas");
+    ripples.width = 256;
+    ripples.height = 256;
+    const ctx = ripples.getContext("2d");
+    const rand = mulberry32(47);
+    if (ctx) {
+      ctx.fillStyle = "#8080ff";
+      ctx.fillRect(0, 0, 256, 256);
+      for (let k = 0; k < 5400; k++) {
+        ctx.fillStyle = `rgb(128,${100 + Math.floor(rand() * 56)},255)`;
+        ctx.fillRect(rand() * 256, rand() * 256, rand() * 21, 1);
+      }
+    }
+    this.water = new THREE.CanvasTexture(ripples);
+    this.water.wrapS = this.water.wrapT = THREE.RepeatWrapping;
+    this.water.repeat.set(20, 44);
     const lakeMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2c44,
+      color: 0x397493,
+      normalMap: this.water,
+      normalScale: new THREE.Vector2(0.19, 0.19),
       roughness: 0.1,
-      metalness: 0.88,
-      envMapIntensity: 1.45,
+      metalness: 0.48,
+      envMapIntensity: 1.05,
     });
     const lake = new THREE.Mesh(lakeGeo, lakeMat);
     lake.position.y = WATER_LEVEL;
@@ -501,12 +590,21 @@ export class HorizonScene {
       const glx = s.x - s.nx * GUARDRAIL_OFFSET;
       const gly = s.y - GUARDRAIL_OFFSET * sinBank;
       const glz = s.z - s.nz * GUARDRAIL_OFFSET;
-      leftRailPos.push(glx, gly + 0.42, glz, glx, gly + 0.92, glz);
 
       const grx = s.x + s.nx * GUARDRAIL_OFFSET;
       const gry = s.y + GUARDRAIL_OFFSET * sinBank;
       const grz = s.z + s.nz * GUARDRAIL_OFFSET;
-      rightRailPos.push(grx, gry + 0.42, grz, grx, gry + 0.92, grz);
+      // W 型波纹钢板的折面分别反射天空和地面。
+      for (let fold = 0; fold < 5; fold++) {
+        const inset = fold % 2 ? 0.105 : 0;
+        const level = 0.44 + 0.108 * fold;
+        leftRailPos.push(glx + s.nx * inset, gly + level, glz + s.nz * inset);
+        rightRailPos.push(grx - s.nx * inset, gry + level, grz - s.nz * inset);
+        if (i < n && fold < 4) {
+          const k = i * 5 + fold;
+          railIdx.push(k, k + 1, k + 5, k + 1, k + 6, k + 5);
+        }
+      }
 
       if (i < n) {
         const a = i * 2;
@@ -514,7 +612,6 @@ export class HorizonScene {
         const c = a + 2;
         const d = a + 3;
         roadIdx.push(a, b, c, b, d, c);
-        railIdx.push(a, b, c, b, d, c);
       }
     }
 
@@ -528,7 +625,7 @@ export class HorizonScene {
     const roadMat = new THREE.MeshStandardMaterial({
       map: asphaltMaps.map,
       normalMap: asphaltMaps.normalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.34, 0.34),
       roughnessMap: asphaltMaps.roughnessMap,
       roughness: 0.72,
       metalness: 0.14,
@@ -537,6 +634,66 @@ export class HorizonScene {
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
     roadMesh.receiveShadow = true;
     this.scene.add(roadMesh);
+    // 连续路肩衔接防撞栏与地形；发卡弯与终弯增加红白路缘石。
+    const verge: number[] = [];
+    const colors: number[] = [];
+    const edgePoint = (i: number, offset: number, drop: number) => {
+      const s = getRoadSampleAt(i);
+      return [
+        s.x + s.nx * offset,
+        s.y + offset * Math.sin(s.bank) + 0.034 - drop,
+        s.z + s.nz * offset,
+      ];
+    };
+    for (let i = 0; i < n; i++) {
+      const s = getRoadSampleAt(i);
+      const curb = s.zone === "hairpin" || s.zone === "final" || s.zone === "maple";
+      for (const side of [-1, 1]) {
+        for (let strip = 0; strip < 2; strip++) {
+          const inner = strip ? GUARDRAIL_OFFSET + 0.4 : ROAD_HALF_WIDTH;
+          const outer = strip ? GUARDRAIL_OFFSET + 3.5 : GUARDRAIL_OFFSET + 0.4;
+          const drop = strip ? 2 : 0;
+          const a = edgePoint(i, inner * side, 0);
+          const b = edgePoint(i, outer * side, drop);
+          const c = edgePoint(i + 1, inner * side, 0);
+          const d = edgePoint(i + 1, outer * side, drop);
+          verge.push(...a, ...b, ...c, ...b, ...d, ...c);
+          const col = new THREE.Color(
+            strip ? 0x6a6747 : curb ? (i % 2 ? 0xc44532 : 0xebe1c9) : 0x827c6c,
+          );
+          for (let k = 0; k < 6; k++) colors.push(col.r, col.g, col.b);
+        }
+      }
+    }
+    const edgeGeo = new THREE.BufferGeometry();
+    edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(verge, 3));
+    edgeGeo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    edgeGeo.computeVertexNormals();
+    const edge = new THREE.Mesh(
+      edgeGeo,
+      new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+    );
+    edge.receiveShadow = true;
+    this.scene.add(edge);
+    const grid = new THREE.Group();
+    const start = getRoadSampleAt(2);
+    grid.position.set(start.x, start.y + 0.049, start.z);
+    grid.rotation.set(start.pitch, yawFromTangent(start.tx, start.tz), start.bank, "YXZ");
+    const tile = new THREE.PlaneGeometry(ROAD_HALF_WIDTH / 16, 0.49);
+    const line = new THREE.InstancedMesh(tile, new THREE.MeshLambertMaterial(), 96);
+    for (let i = 0; i < 96; i++) {
+      const row = Math.floor(i / 32);
+      line.setMatrixAt(
+        i,
+        new THREE.Matrix4()
+          .makeRotationX(-Math.PI / 2)
+          .setPosition((((i % 32) - 15.5) * ROAD_HALF_WIDTH) / 16, 0, row * 0.49 - 3.3),
+      );
+      line.setColorAt(i, new THREE.Color((i + row) % 2 ? 0xf4f1e4 : 0x191c23));
+    }
+    line.receiveShadow = true;
+    grid.add(line);
+    this.scene.add(grid);
 
     // 金属防撞护栏带
     const railMat = new THREE.MeshStandardMaterial({
@@ -549,15 +706,16 @@ export class HorizonScene {
       const rGeo = new THREE.BufferGeometry();
       rGeo.setAttribute("position", new THREE.Float32BufferAttribute(rPos, 3));
       rGeo.setIndex(railIdx);
-      rGeo.computeVertexNormals();
-      const railMesh = new THREE.Mesh(rGeo, railMat);
+      const folded = rGeo.toNonIndexed();
+      folded.computeVertexNormals();
+      const railMesh = new THREE.Mesh(folded, railMat);
       railMesh.castShadow = true;
       railMesh.receiveShadow = true;
       this.scene.add(railMesh);
     }
 
     // InstancedMesh 护栏立柱 + 橙红反光片（极大提升速度感与写实细节）
-    const postCount = Math.floor(n / 2) * 2;
+    const postCount = n * 2;
     const postGeo = new THREE.BoxGeometry(0.14, 0.96, 0.14);
     const postMat = new THREE.MeshStandardMaterial({
       color: 0x64748b,
@@ -577,7 +735,7 @@ export class HorizonScene {
 
     const dummy = new THREE.Object3D();
     let pIdx = 0;
-    for (let i = 0; i < n; i += 2) {
+    for (let i = 0; i < n; i++) {
       const s = getRoadSampleAt(i);
       const yaw = yawFromTangent(s.tx, s.tz);
       const sinBank = Math.sin(s.bank);
@@ -622,26 +780,67 @@ export class HorizonScene {
       roughness: 0.4,
     });
 
-    for (let i = 0; i < n; i += 9) {
+    for (let i = 0; i < n; i += i < 18 ? 2 : 9) {
       const s = getRoadSampleAt(i);
       if (s.zone === "tunnel" || s.zone === "bridge") continue;
       const yaw = yawFromTangent(s.tx, s.tz);
       const sinBank = Math.sin(s.bank);
-      const side = (i / 9) % 2 === 0 ? -1 : 1;
-      const bx = s.x + s.nx * side * (GUARDRAIL_OFFSET + 1.8);
-      const by = s.y + side * GUARDRAIL_OFFSET * sinBank;
-      const bz = s.z + s.nz * side * (GUARDRAIL_OFFSET + 1.8);
+      for (const side of i < 18 ? [-1, 1] : [i % 2 ? 1 : -1]) {
+        if (i === 2 || i === 0 || (i === 4 && side === 1)) continue;
+        const bx = s.x + s.nx * side * (GUARDRAIL_OFFSET + 1.8);
+        const by = s.y + side * GUARDRAIL_OFFSET * sinBank;
+        const bz = s.z + s.nz * side * (GUARDRAIL_OFFSET + 1.8);
 
-      const pole = new THREE.Mesh(flagPoleGeo, poleMat);
-      pole.position.set(bx, by + 2.55, bz);
-      pole.castShadow = true;
-      this.scene.add(pole);
+        const pole = new THREE.Mesh(flagPoleGeo, poleMat);
+        pole.position.set(bx, by + 2.55, bz);
+        pole.castShadow = true;
+        this.scene.add(pole);
 
-      const flag = new THREE.Mesh(bannerGeo, bannerMat);
-      flag.position.set(bx - s.nx * side * 0.72, by + 2.85, bz - s.nz * side * 0.72);
-      flag.rotation.y = yaw;
-      flag.castShadow = true;
-      this.scene.add(flag);
+        const flag = new THREE.Mesh(bannerGeo, bannerMat);
+        flag.position.set(bx - s.nx * side * 0.72, by + 2.85, bz - s.nz * side * 0.72);
+        flag.rotation.y = yaw + side * 0.2;
+        flag.castShadow = true;
+        this.scene.add(flag);
+      }
+    }
+
+    // 沿实际弧长放置刹车提示。
+    const signs = new Map<string, THREE.MeshBasicMaterial>();
+    const signGeo = new THREE.PlaneGeometry(2.2, 1.28);
+    for (const index of [88, 105, 208, 235, 251, 269, 287, 322, 360, 378]) {
+      const bend = getRoadSampleAt(index);
+      const side = bend.curvature > 0 ? -1 : 1;
+      for (const meters of [100, 50, 0]) {
+        const text = meters ? String(meters) : side > 0 ? "❮❮" : "❯❯";
+        if (!signs.has(text)) {
+          const canvas = document.createElement("canvas");
+          canvas.width = 256;
+          canvas.height = 144;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) continue;
+          ctx.fillStyle = "#121d28";
+          ctx.fillRect(0, 0, 256, 144);
+          ctx.fillStyle = meters ? "#ffffff" : "#dcff40";
+          ctx.font = "italic 900 99px Arial,sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(text, 128, 107);
+          const tex = new THREE.CanvasTexture(canvas);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          signs.set(text, new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+        }
+        let j = index;
+        while (j > 0 && bend.dist - getRoadSampleAt(j).dist < meters) j--;
+        const at = getRoadSampleAt(j);
+        const offset = side * (GUARDRAIL_OFFSET + 1);
+        const board = new THREE.Mesh(signGeo, signs.get(text));
+        board.position.set(
+          at.x + at.nx * offset,
+          at.y + 1.51 + offset * Math.sin(at.bank),
+          at.z + at.nz * offset,
+        );
+        board.rotation.y = yawFromTangent(at.tx, at.tz) - side * 0.16;
+        this.scene.add(board);
+      }
     }
 
     // 跨湖大桥桥墩 & 光影柱廊隧道顶棚 + 暖光灯带
@@ -764,18 +963,18 @@ export class HorizonScene {
     const mapleTex = createAutumnMapleTexture();
     const shrubTex = createShrubTexture();
 
-    const makeFoliageMat = (tex: THREE.CanvasTexture): THREE.MeshStandardMaterial =>
-      new THREE.MeshStandardMaterial({
+    const makeFoliageMat = (tex: THREE.CanvasTexture) =>
+      new THREE.MeshLambertMaterial({
         map: tex,
-        alphaTest: 0.42,
+        alphaTest: 0.34,
+        emissiveMap: tex,
+        emissive: 0x808080,
         side: THREE.DoubleSide,
-        roughness: 0.88,
-        metalness: 0.02,
       });
 
-    const pineGeo = createCrossedCardGeometry(11.5, 19.5);
-    const mapleGeo = createCrossedCardGeometry(10.5, 13.8);
-    const shrubGeo = createCrossedCardGeometry(5.6, 3.6);
+    const pineGeo = createCrossedCardGeometry(13, 17);
+    const mapleGeo = createCrossedCardGeometry(15.5, 12);
+    const shrubGeo = createCrossedCardGeometry(6.4, 2.55);
 
     const pineMatrices: THREE.Matrix4[] = [];
     const mapleMatrices: THREE.Matrix4[] = [];
@@ -789,6 +988,7 @@ export class HorizonScene {
 
       for (const side of [-1, 1]) {
         // 靠湖一侧留出开阔湖景视野，只放低矮灌木和稀疏秋树
+        if (side === 1 && (s.zone === "lakeside" || s.zone === "peak")) continue;
         const probeX = s.x + s.nx * side * 24;
         const probeZ = s.z + s.nz * side * 24;
         const gProbe = queryGround(probeX, probeZ, i);
@@ -837,24 +1037,66 @@ export class HorizonScene {
       }
     }
 
+    // 对岸密林沿等高线分布，留出湖面、赛道、桥梁净空。
+    for (let i = 0; i < 1150; i++) {
+      const x = rand() * 380 - 238;
+      const z = rand() * 150 - 200;
+      const g = queryGround(x, z);
+      if (g.height < 0.5 || g.roadInfo.distance < 18) continue;
+      dummy.position.set(x, g.height - 1, z);
+      dummy.rotation.set(0, rand() * Math.PI, 0);
+      dummy.scale.setScalar(0.42 + rand() * 0.7);
+      dummy.updateMatrix();
+      (rand() < 0.18 ? mapleMatrices : pineMatrices).push(dummy.matrix.clone());
+    }
     const addInstanced = (
       geo: THREE.BufferGeometry,
-      mat: THREE.MeshStandardMaterial,
+      mat: THREE.Material,
       mats: THREE.Matrix4[],
       castShadow: boolean,
     ): void => {
-      if (mats.length === 0) return;
-      const inst = new THREE.InstancedMesh(geo, mat, mats.length);
-      for (let i = 0; i < mats.length; i++) {
-        const m = mats[i];
-        if (m) inst.setMatrixAt(i, m);
+      // 按空间分区，让视锥剔除能跳过背后的整片森林。
+      const groups = new Map<string, THREE.Matrix4[]>();
+      for (const m of mats) {
+        const pos = new THREE.Vector3().setFromMatrixPosition(m);
+        const key = `${Math.floor(pos.x / 170)},${Math.floor(pos.z / 170)}`;
+        const group = groups.get(key) ?? [];
+        group.push(m);
+        groups.set(key, group);
       }
-      inst.castShadow = castShadow;
-      inst.receiveShadow = true;
-      inst.instanceMatrix.needsUpdate = true;
-      this.scene.add(inst);
+      for (const group of groups.values()) {
+        const inst = new THREE.InstancedMesh(geo, mat, group.length);
+        for (const [i, m] of group.entries()) {
+          inst.setMatrixAt(i, m);
+          inst.setColorAt(
+            i,
+            new THREE.Color().setRGB(
+              0.65 + rand() * 0.65,
+              0.62 + rand() * 0.55,
+              0.6 + rand() * 0.4,
+            ),
+          );
+        }
+        inst.castShadow = castShadow;
+        if (castShadow) this.trees.push(inst);
+        inst.receiveShadow = true;
+        this.scene.add(inst);
+      }
     };
 
+    const trunks = new THREE.CylinderGeometry(0.06, 0.24, 6, 6);
+    trunks.translate(0, 2.8, 0);
+    addInstanced(
+      trunks,
+      new THREE.MeshLambertMaterial({ color: 0x58402c }),
+      [...pineMatrices, ...mapleMatrices],
+      false,
+    );
+    const rocks = new THREE.DodecahedronGeometry(1, 0);
+    const boulders = shrubMatrices
+      .filter((_, i) => i % 3 === 0)
+      .map((m) => m.clone().scale(new THREE.Vector3(1.6, 0.5 + rand() * 1.7, 1.35)));
+    addInstanced(rocks, new THREE.MeshLambertMaterial({ color: 0x887666 }), boulders, false);
     addInstanced(pineGeo, makeFoliageMat(pineTex), pineMatrices, true);
     addInstanced(mapleGeo, makeFoliageMat(mapleTex), mapleMatrices, true);
     addInstanced(shrubGeo, makeFoliageMat(shrubTex), shrubMatrices, false);
@@ -1010,6 +1252,7 @@ export class HorizonScene {
     braking: boolean,
     ghostPose: GhostFrame | null,
     dt: number,
+    showcase = 0,
   ): void {
     this.elapsed += dt;
 
@@ -1040,7 +1283,7 @@ export class HorizonScene {
     }
 
     // 刹车灯爆亮反馈
-    this.tailLightMaterial.emissiveIntensity = braking ? 9.5 : vehicle.nitroActive ? 6.2 : 3.2;
+    this.tailLightMaterial.emissiveIntensity = braking ? 9.5 : vehicle.nitroActive ? 2.5 : 0.9;
 
     // 氙气前大灯照明跟随
     const fwdX = -Math.sin(vehicle.yaw);
@@ -1147,57 +1390,74 @@ export class HorizonScene {
       b.group.rotation.y = this.elapsed * 0.06 + b.phase;
     }
 
-    // 6. 电影感追尾相机（低趴广角、弯道侧滑提前量、速度动态 FOV 与轻微震动）
-    const targetFov =
-      this.cameraMode === "hood"
-        ? 68 + Math.min(18, vehicle.speedKmh * 0.05) + (vehicle.nitroActive ? 5.5 : 0)
-        : 56 + Math.min(18, vehicle.speedKmh * 0.052) + (vehicle.nitroActive ? 5.5 : 0);
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
-    this.camera.updateProjectionMatrix();
-
-    const shake = (vehicle.nitroActive ? 0.045 : 0) + vehicle.impactIntensity * 0.24;
-    const sx = shake > 0 ? (Math.random() - 0.5) * shake : 0;
-    const sy = shake > 0 ? (Math.random() - 0.5) * shake : 0;
-
-    if (this.cameraMode === "hood") {
-      this.camera.position.set(
-        vehicle.x + fwdX * 0.4 + sx,
-        vehicle.y + 1.24 + sy,
-        vehicle.z + fwdZ * 0.4,
-      );
-      this.camera.lookAt(
-        vehicle.x + fwdX * 42,
-        vehicle.y + 1.05 + Math.sin(vehicle.bodyPitch) * 35,
-        vehicle.z + fwdZ * 42,
-      );
+    // 相机绕车体旋转而非滞后跟踪世界坐标，高速时也保持车身尺寸。
+    const hood = this.cameraMode === "hood";
+    const close = this.cameraMode === "close";
+    const portrait = this.camera.aspect <= 1;
+    const speed = Math.min(1, vehicle.speedKmh / 300);
+    const turn = vehicle.angularVel;
+    const angle = showcase * (0.87 + 0.09 * Math.sin(this.elapsed * 0.28));
+    const heading = vehicle.yaw - angle;
+    const fx = -Math.sin(heading);
+    const fz = -Math.cos(heading);
+    const trackDist = (close ? 5.55 : 6.35) + speed * 0.36;
+    const dist = THREE.MathUtils.lerp(hood ? -0.42 : trackDist, 6.75, showcase);
+    const height = THREE.MathUtils.lerp(
+      hood ? 1.25 : close ? 1.53 : 2.12,
+      portrait ? 1.84 : 1.61,
+      showcase,
+    );
+    const pitch = Math.sin(vehicle.roadPitch);
+    const shake = vehicle.impactIntensity * 0.09 + (vehicle.nitroActive ? 0.009 : 0);
+    const side = THREE.MathUtils.clamp(vehicle.driftAngle * 1.3, -1, 1) * (1 - showcase);
+    const offset = new THREE.Vector3(
+      -fx * dist + rightX * side,
+      height - pitch * dist * (1 - showcase),
+      -fz * dist + rightZ * side,
+    );
+    const lookDist = THREE.MathUtils.lerp(hood ? 36 : 10, 0, showcase);
+    const lead = THREE.MathUtils.clamp(turn * 2, -2.25, 2.25) * (1 - showcase);
+    const look = new THREE.Vector3(
+      fx * lookDist - rightX * lead,
+      THREE.MathUtils.lerp(hood ? 1.12 : 1.16, portrait ? 0.87 : 1.04, showcase) + pitch * lookDist,
+      fz * lookDist - rightZ * lead,
+    );
+    if (!this.camInitialized || showcase > 0 || dt >= 0.14) {
+      this.camPos.copy(offset);
+      this.camLook.copy(look);
+      this.camInitialized = true;
     } else {
-      const dist = this.cameraMode === "close" ? 5.6 : 7.4;
-      const height = this.cameraMode === "close" ? 2.05 : 2.65;
-      const driftLead = Math.max(-1.35, Math.min(1.35, vehicle.driftAngle * 2.1));
-      const desiredPos = new THREE.Vector3(
-        vehicle.x - fwdX * dist + rightX * driftLead,
-        vehicle.y + height - Math.sin(vehicle.roadPitch) * 2.2,
-        vehicle.z - fwdZ * dist + rightZ * driftLead,
-      );
-      const desiredLook = new THREE.Vector3(
-        vehicle.x + fwdX * 15,
-        vehicle.y + 1.05 + Math.sin(vehicle.roadPitch) * 8,
-        vehicle.z + fwdZ * 15,
-      );
-
-      if (!this.camInitialized) {
-        this.camPos.copy(desiredPos);
-        this.camLook.copy(desiredLook);
-        this.camInitialized = true;
-      } else {
-        this.camPos.lerp(desiredPos, 1 - Math.exp(-9.5 * dt));
-        this.camLook.lerp(desiredLook, 1 - Math.exp(-13 * dt));
-      }
-
-      this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
-      this.camera.lookAt(this.camLook);
+      this.camPos.lerp(offset, 1 - Math.exp(-dt * 12));
+      this.camLook.lerp(look, 1 - Math.exp(-dt * 17));
     }
-
+    const origin = new THREE.Vector3(vehicle.x, vehicle.y, vehicle.z);
+    this.camera.position.copy(origin).add(this.camPos);
+    this.camera.position.y += Math.sin(this.elapsed * 88) * shake;
+    this.camera.lookAt(look.addVectors(origin, this.camLook));
+    const drivingFov =
+      (hood ? 68 : portrait ? 67 : 47) + speed * 10 + (vehicle.nitroActive ? 4 : 0);
+    const menuFov = THREE.MathUtils.radToDeg(
+      2 * Math.atan((portrait ? 0.495 : 0.73) / this.camera.aspect),
+    );
+    const desired = THREE.MathUtils.lerp(drivingFov, menuFov, showcase);
+    this.camera.fov +=
+      (desired - this.camera.fov) * (showcase > 0 || dt >= 0.14 ? 1 : 1 - Math.exp(-8 * dt));
+    this.camera.updateProjectionMatrix();
+    this.camera.projectionMatrix.elements[8] = portrait ? 0 : -0.393 * showcase;
+    this.camera.projectionMatrix.elements[9] = THREE.MathUtils.lerp(
+      hood ? 0 : -0.105,
+      portrait ? -0.04 : 0.108,
+      showcase,
+    );
+    this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
+    this.sky.position.copy(this.camera.position);
+    if (this.water) this.water.offset.y = this.elapsed * 0.014;
+    for (const patch of this.trees) {
+      const bounds = patch.boundingSphere;
+      if (bounds)
+        patch.visible =
+          bounds.center.distanceToSquared(origin) < (bounds.radius + 230 + this.tier * 130) ** 2;
+    }
     this.renderer.render(this.scene, this.camera);
   }
 

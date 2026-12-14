@@ -1,11 +1,12 @@
 /**
  * 地平线 · 暮光湖环线 — 主控制器
- * - 电影感黄昏 / 蓝调时刻 3.6 km 起伏山湖公路 + 本地旗舰 Ferrari 458 GT 实模
+ * - 电影感黄昏 / 蓝调时刻 3.67 km 起伏山湖公路 + 本地旗舰 Ferrari 458 GT 实模
  * - 无缝双态（圈速计时赛 / 自由漫游）+ 最佳圈速幽灵超跑（Ghost Ferrari）追逐 + 金银铜牌目标
  * - 极简通透 Canvas 2D 竞速 HUD + 测速门 / 漂移连击 / 风景打卡 + Cloudflare D1 全站排行榜
  */
 
 import { initAppShell } from "@/core/shell";
+import { getStorageItem, setStorageItem } from "@/core/storage";
 import { showToast } from "@/core/toast";
 import type { HorizonCarId, HorizonCategory, HorizonLeaderboardsMap } from "@shared/types";
 import { HorizonAudioEngine } from "./audio";
@@ -39,14 +40,9 @@ import {
   stepVehiclePhysics,
   teleportVehicle,
 } from "./physics";
+import { AdaptiveQuality, RaceClock, STEP_MS, SectorProgress } from "./race";
 import { HorizonScene } from "./scene";
-import {
-  LANDMARKS,
-  MEDAL_TARGETS,
-  SPEED_TRAPS,
-  getRoadSampleAt,
-  yawFromTangent,
-} from "./world-data";
+import { LANDMARKS, MEDAL_TARGETS, SPEED_TRAPS } from "./world-data";
 
 function byId<T extends HTMLElement>(id: string): T | null {
   return document.getElementById(id) as T | null;
@@ -88,9 +84,18 @@ function initHorizonPage(): void {
   let mode: "time_trial" | "free_roam" = "time_trial";
   let paused = true;
   let booted = false;
-  let lapStartPerf = performance.now();
+  const clock = new RaceClock();
+  const sectors = new SectorProgress();
+  let menu: "intro" | "pause" | "finished" = "intro";
+  let result = "";
+  let showcase = 1;
+  let transition = 0;
+  let modalFromDriving = false;
+  const previous = { ...vehicle };
+  const visual = { ...vehicle };
+  let alpha = 0;
   let lapElapsedMs = 0;
-  let maxLapFractionReached = 0;
+
   let recordingFrames: GhostFrame[] = [];
   let lastGhostRecordMs = -999;
   const speedTrapCooldown = new Map<string, number>();
@@ -113,14 +118,72 @@ function initHorizonPage(): void {
   const startOverlay = byId<HTMLElement>("hzStartOverlay");
   const speedVignette = byId<HTMLElement>("hzSpeedVignette");
   const touchHud = byId<HTMLElement>("hzTouchHud");
-  const btnHzMode = byId<HTMLButtonElement>("btnHzMode");
+
   const btnHudAudio = byId<HTMLButtonElement>("btnHudAudio");
   const btnHzFullscreen = byId<HTMLButtonElement>("btnHzFullscreen");
   const nicknameInput = byId<HTMLInputElement>("hzNicknameInput");
 
-  if (isTouchDevice && touchHud) {
-    touchHud.hidden = false;
+  const countdown = byId("hzCountdown");
+  const pauseButton = byId("btnHudPause");
+  const adaptive = new AdaptiveQuality(isTouchDevice);
+  const tiers = ["自动", "低", "中", "高"];
+  const prefix = "cenj_horizon_";
+  let quality = Number(getStorageItem(`${prefix}quality`));
+  if (!Number.isInteger(quality) || !tiers[quality]) quality = 0;
+  let assist = getStorageItem(`${prefix}assist`) !== "0";
+  let ghostEnabled = getStorageItem(`${prefix}ghost`) !== "0";
+  audio.setMuted(getStorageItem(`${prefix}mute`) === "1");
+  function label(id: string, message: string) {
+    const el = byId(id);
+    if (el) el.textContent = message;
   }
+  function refreshPreferences() {
+    label("btnQuality", `画质 · ${tiers[quality]}`);
+    label("btnAssist", `辅助转向 · ${assist ? "开" : "关"}`);
+    label("btnGhost", `幽灵车 · ${ghostEnabled ? "开" : "关"}`);
+    label("btnHudAudio", `音效 · ${audio.isMuted() ? "关" : "开"}`);
+  }
+  function applyQuality() {
+    scene.setQuality(quality === 0 ? adaptive.level : quality - 1);
+  }
+  refreshPreferences();
+  applyQuality();
+  byId("btnQuality")?.addEventListener("click", () => {
+    quality = (quality + 1) % tiers.length;
+    setStorageItem(`${prefix}quality`, String(quality));
+    applyQuality();
+    refreshPreferences();
+  });
+  byId("btnAssist")?.addEventListener("click", () => {
+    assist = !assist;
+    setStorageItem(`${prefix}assist`, assist ? "1" : "0");
+    refreshPreferences();
+  });
+  byId("btnGhost")?.addEventListener("click", () => {
+    ghostEnabled = !ghostEnabled;
+    setStorageItem(`${prefix}ghost`, ghostEnabled ? "1" : "0");
+    refreshPreferences();
+  });
+  function refreshPaint() {
+    for (const btn of document.querySelectorAll<HTMLButtonElement>("#hzLivery button")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.color === currentPaint));
+    }
+  }
+  for (const paint of HORIZON_PAINTS) {
+    const button = document.createElement("button");
+    button.dataset.color = paint.hex;
+    button.title = paint.name;
+    button.setAttribute("aria-label", paint.name);
+    button.style.backgroundColor = paint.hex;
+    button.addEventListener("click", () => {
+      currentPaint = paint.hex;
+      scene.updateCarAppearance(currentPaint, currentRim);
+      saveGaragePrefs({ carId: currentCar.id, paintHex: currentPaint, rimHex: currentRim });
+      refreshPaint();
+    });
+    byId("hzLivery")?.append(button);
+  }
+  refreshPaint();
 
   let activeBanner: HudBanner | null = null;
   function showBanner(
@@ -138,13 +201,6 @@ function initHorizonPage(): void {
       expiresAt: performance.now() + durationMs,
     };
   }
-
-  function syncModeButton(): void {
-    if (btnHzMode) {
-      btnHzMode.textContent = mode === "time_trial" ? "计时赛 T" : "漫游中 T";
-    }
-  }
-  syncModeButton();
 
   function resizeAll(): void {
     scene.resize();
@@ -198,82 +254,96 @@ function initHorizonPage(): void {
     });
   }
 
+  function setPaused(value: boolean) {
+    paused = value;
+    if (touchHud) touchHud.hidden = value || !isTouchDevice;
+    if (pauseButton) pauseButton.hidden = value;
+    hudCanvas?.toggleAttribute("hidden", value);
+    if (value) {
+      keys.clear();
+      for (const key of Object.keys(touchState) as (keyof typeof touchState)[])
+        touchState[key] = false;
+      for (const btn of document.querySelectorAll(".hz-touch-btn")) btn.classList.remove("pressed");
+      if (countdown) countdown.hidden = true;
+      audio.silence();
+    }
+  }
+
   function openModal(id: string): void {
+    if (!hasOpenModal()) modalFromDriving = !paused;
     closeAllModals();
     if (startOverlay) startOverlay.hidden = true;
     const modal = byId(id);
     if (modal) {
       modal.hidden = false;
-      paused = true;
-      keys.clear();
+      setPaused(true);
     }
     if (id === "hzGarageModal") renderGarageModal();
     if (id === "hzTeleportModal") renderTeleportModal();
     if (id === "hzLeaderboardModal") renderLeaderboardModal();
   }
-
-  function resumeDriving(): void {
+  function dismissModal() {
+    closeAllModals();
+    if (modalFromDriving) resumeDriving();
+    else showMenu(menu);
+  }
+  function resumeDriving() {
     closeAllModals();
     if (startOverlay) startOverlay.hidden = true;
-    paused = false;
-    // 暂停恢复后平滑补偿计时起点，不把暂停时间算入圈速
-    lapStartPerf = performance.now() - lapElapsedMs;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setPaused(false);
+    clock.resume(performance.now());
     audio.unlock();
   }
-
-  function openPauseMenu(): void {
+  function showMenu(kind: typeof menu) {
+    menu = kind;
     closeAllModals();
-    paused = true;
-    keys.clear();
-    if (startOverlay) startOverlay.hidden = false;
-  }
-
-  function resetLapTracking(repositionToStart: boolean): void {
-    if (repositionToStart) {
-      const s = getRoadSampleAt(2);
-      teleportVehicle(vehicle, s.x, s.z, yawFromTangent(s.tx, s.tz));
-      scene.resetCameraSnap();
+    setPaused(true);
+    if (startOverlay) {
+      startOverlay.hidden = false;
+      startOverlay.classList.toggle("intro", kind === "intro");
     }
-    lapStartPerf = performance.now();
-    lapElapsedMs = 0;
-    maxLapFractionReached = 0;
+    byId("btnContinue")?.toggleAttribute("hidden", kind !== "pause");
+    label("hzBest", localBests.lap_time ? formatLapTimeMs(localBests.lap_time) : "--:--.---");
+    refreshPaint();
+    if (kind !== "intro") {
+      label("hzTitle", kind === "finished" ? `冲线 · ${formatLapTimeMs(lapElapsedMs)}` : "已暂停");
+      label(
+        "hzStats",
+        kind === "finished"
+          ? result
+          : mode === "time_trial"
+            ? `计时赛  /  ${formatLapTimeMs(lapElapsedMs)}`
+            : "自由漫游",
+      );
+      label("btnStartRace", kind === "finished" ? "再跑一圈  →" : "重新挑战");
+    }
+  }
+  function startTimeTrial() {
+    mode = "time_trial";
+    Object.assign(vehicle, createInitialVehicleState());
+    Object.assign(previous, vehicle);
+    scene.resetCameraSnap();
+    activeBanner = null;
+    sectors.reset();
     recordingFrames = [];
     lastGhostRecordMs = -999;
-  }
-
-  function startTimeTrial(): void {
-    mode = "time_trial";
-    syncModeButton();
-    resetLapTracking(true);
+    lapElapsedMs = 0;
+    transition = menu === "intro" && paused && showcase > 0 ? 1 : 0;
+    clock.reset(performance.now(), 3000);
     resumeDriving();
     audio.playChime("checkpoint");
-    showBanner(
-      "TIME TRIAL · 3.6 KM",
-      "暮光湖环线发车！",
-      bestGhost
-        ? `最佳幽灵车已就位（${formatLapTimeMs(bestGhost.lapMs)}）`
-        : `冲击金牌目标 ${formatLapTimeMs(MEDAL_TARGETS.gold)}`,
-      "#c1fc34",
-      2600,
-    );
   }
-
-  function startFreeRoam(): void {
+  function startFreeRoam() {
     mode = "free_roam";
-    syncModeButton();
-    lapStartPerf = performance.now();
+    transition = menu === "intro" && paused && showcase > 0 ? 1 : 0;
+    clock.reset(performance.now());
     lapElapsedMs = 0;
+    activeBanner = null;
+    Object.assign(previous, vehicle);
     resumeDriving();
-    showBanner(
-      "FREE ROAM",
-      "自由漫游模式",
-      "沿湖兜风打卡风景点 · 随时按 T 开启圈速计时赛",
-      "#38f2ff",
-      2400,
-    );
   }
 
-  // 车库弹窗渲染
   function renderGarageModal(): void {
     const grid = byId("hzCarGrid");
     const paintList = byId("hzPaintList");
@@ -366,10 +436,10 @@ function initHorizonPage(): void {
         const lm = LANDMARKS.find((item) => item.id === btn.dataset.tpId);
         if (!lm) return;
         mode = "free_roam";
-        syncModeButton();
+
         teleportVehicle(vehicle, lm.x, lm.z, lm.spawnYaw);
         scene.resetCameraSnap();
-        resumeDriving();
+        startFreeRoam();
         showToast(`已传送至 ${lm.name}`);
       });
     }
@@ -487,16 +557,8 @@ function initHorizonPage(): void {
     void refreshLeaderboards();
   });
 
-  btnHzMode?.addEventListener("click", () => {
-    if (mode === "time_trial") startFreeRoam();
-    else startTimeTrial();
-  });
-  byId("btnHzGarage")?.addEventListener("click", () => openModal("hzGarageModal"));
+  byId("btnContinue")?.addEventListener("click", resumeDriving);
   byId("btnHzTeleport")?.addEventListener("click", () => openModal("hzTeleportModal"));
-  byId("btnHzLeaderboard")?.addEventListener("click", () => {
-    openModal("hzLeaderboardModal");
-    void refreshLeaderboards();
-  });
   byId("btnHudCam")?.addEventListener("click", () => {
     const cam = scene.cycleCameraMode();
     const label = cam === "chase" ? "追尾远景" : cam === "close" ? "低趴近景" : "引擎盖视角";
@@ -504,18 +566,13 @@ function initHorizonPage(): void {
   });
   btnHudAudio?.addEventListener("click", () => {
     audio.unlock();
-    const muted = audio.toggleMute();
-    btnHudAudio.textContent = muted ? "静音" : "音效";
+    setStorageItem(`${prefix}mute`, audio.toggleMute() ? "1" : "0");
+    refreshPreferences();
   });
   btnHzFullscreen?.addEventListener("click", () => void toggleFullscreen());
-  byId("btnHudPause")?.addEventListener("click", () => {
-    if (paused && !hasOpenModal()) resumeDriving();
-    else openPauseMenu();
-  });
-
-  for (const closeBtn of document.querySelectorAll<HTMLButtonElement>("[data-close-modal]")) {
-    closeBtn.addEventListener("click", () => resumeDriving());
-  }
+  pauseButton?.addEventListener("click", () => showMenu("pause"));
+  for (const btn of document.querySelectorAll("[data-close-modal]"))
+    btn.addEventListener("click", dismissModal);
 
   for (const tabBtn of document.querySelectorAll<HTMLButtonElement>("[data-lb-tab]")) {
     tabBtn.addEventListener("click", () => {
@@ -552,29 +609,34 @@ function initHorizonPage(): void {
     }
     if (!booted) return;
 
+    if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
     if (e.code === "Escape") {
-      if (hasOpenModal()) resumeDriving();
-      else if (paused) resumeDriving();
-      else openPauseMenu();
+      if (hasOpenModal()) dismissModal();
+      else if (!paused) showMenu("pause");
+      else if (menu === "pause") resumeDriving();
       return;
     }
-    if (e.code === "Enter" && paused && !hasOpenModal()) {
-      startTimeTrial();
+    if (
+      target?.closest("button,a") &&
+      (e.code === "Enter" || e.code === "Space") &&
+      (paused || hasOpenModal())
+    )
+      return;
+    if (hasOpenModal()) return;
+    if (e.code === "Enter" && paused) {
+      if (menu === "pause") resumeDriving();
+      else startTimeTrial();
       return;
     }
     if (e.code === "KeyG") {
       e.preventDefault();
-      if (byId("hzGarageModal")?.hidden === false) resumeDriving();
-      else openModal("hzGarageModal");
+      openModal("hzGarageModal");
       return;
     }
     if (e.code === "KeyL") {
       e.preventDefault();
-      if (byId("hzLeaderboardModal")?.hidden === false) resumeDriving();
-      else {
-        openModal("hzLeaderboardModal");
-        void refreshLeaderboards();
-      }
+      openModal("hzLeaderboardModal");
+      void refreshLeaderboards();
       return;
     }
     if (e.code === "KeyT") {
@@ -591,22 +653,21 @@ function initHorizonPage(): void {
     }
     if (e.code === "KeyR" && !paused) {
       resetVehicleToRoad(vehicle);
+      Object.assign(previous, vehicle);
       scene.resetCameraSnap();
       showToast("已复位至公路中心线");
       return;
     }
-    if (e.code === "KeyM") {
-      audio.unlock();
-      const muted = audio.toggleMute();
-      if (btnHudAudio) btnHudAudio.textContent = muted ? "静音" : "音效";
-      return;
-    }
-
+    if (e.code === "KeyM") btnHudAudio?.click();
+    if (e.code === "KeyF") void toggleFullscreen();
     if (DRIVE_KEYS.has(e.code)) {
-      if (!paused) e.preventDefault();
-      keys.add(e.code);
-      if (paused && !hasOpenModal() && startOverlay && !startOverlay.hidden) {
-        resumeDriving();
+      if (paused && (e.code === "KeyW" || e.code === "ArrowUp")) {
+        if (menu === "pause") resumeDriving();
+        else startTimeTrial();
+      }
+      if (!paused) {
+        e.preventDefault();
+        keys.add(e.code);
       }
     }
   });
@@ -615,8 +676,13 @@ function initHorizonPage(): void {
     keys.delete(e.code);
   });
 
-  window.addEventListener("blur", () => {
-    keys.clear();
+  function pauseOnLeave() {
+    if (!paused) showMenu("pause");
+    else if (hasOpenModal()) modalFromDriving = false;
+  }
+  window.addEventListener("blur", pauseOnLeave);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pauseOnLeave();
   });
 
   // 触屏操控
@@ -626,6 +692,8 @@ function initHorizonPage(): void {
     const onDown = (e: Event) => {
       e.preventDefault();
       audio.unlock();
+      if (paused) return;
+      if (e instanceof PointerEvent) btn.setPointerCapture(e.pointerId);
       touchState[prop] = true;
       btn.classList.add("pressed");
     };
@@ -637,7 +705,7 @@ function initHorizonPage(): void {
     btn.addEventListener("pointerdown", onDown);
     btn.addEventListener("pointerup", onUp);
     btn.addEventListener("pointercancel", onUp);
-    btn.addEventListener("pointerleave", onUp);
+    btn.addEventListener("lostpointercapture", onUp);
   }
 
   bindTouchHold("touchLeft", "left");
@@ -662,7 +730,7 @@ function initHorizonPage(): void {
         showBanner(
           "SPEED TRAP",
           `${vehicle.speedKmh} KM/H`,
-          `${trap.name} · 已同步 D1 全站测速榜`,
+          `${trap.name} · 测速挑战`,
           "#38f2ff",
           2600,
         );
@@ -676,6 +744,7 @@ function initHorizonPage(): void {
       if (Math.hypot(vehicle.x - lm.x, vehicle.z - lm.z) <= lm.radius) {
         discoveredLandmarks.add(lm.id);
         saveDiscoveredLandmarks(discoveredLandmarks);
+        if (mode === "time_trial" && lapElapsedMs < 2000) continue;
         audio.playChime("discovery");
         showBanner(
           `LANDMARK ${discoveredLandmarks.size} / ${LANDMARKS.length}`,
@@ -687,12 +756,11 @@ function initHorizonPage(): void {
       }
     }
 
-    // 3. 圈速完赛冲线判定（需完整覆盖至少 82% 赛道进度，防止倒车作弊）
-    if (vehicle.lapFraction > maxLapFractionReached && vehicle.lapFraction < 0.96) {
-      maxLapFractionReached = vehicle.lapFraction;
-    }
-
-    if (crossedStartLine && maxLapFractionReached >= 0.82 && lapElapsedMs >= 15_000) {
+    if (
+      mode === "time_trial" &&
+      sectors.advance(vehicle.sectorIndex, crossedStartLine) &&
+      lapElapsedMs >= 15000
+    ) {
       const finishedMs = Math.round(lapElapsedMs);
       const medal =
         finishedMs <= MEDAL_TARGETS.gold
@@ -711,17 +779,17 @@ function initHorizonPage(): void {
       }
 
       audio.playChime("record");
-      showBanner(
-        `LAP COMPLETE · ${medal}`,
-        formatLapTimeMs(finishedMs),
-        "已更新最佳幽灵车并提交全站圈速榜",
-        "#c1fc34",
-        3800,
-      );
+      const old = localBests.lap_time;
+      result = `${medal}  /  ${
+        old
+          ? `${
+              (finishedMs < old ? "刷新最佳  −" : "距最佳  +") +
+              (Math.abs(finishedMs - old) / 1000).toFixed(3)
+            } s`
+          : "首次完赛"
+      }`;
       void recordChallengeScore("lap_time", finishedMs);
-
-      // 连续不停表进入下一飞驰圈
-      resetLapTracking(false);
+      showMenu("finished");
     }
   }
 
@@ -729,7 +797,12 @@ function initHorizonPage(): void {
   let lastFrame = performance.now();
 
   function tick(now: number): void {
-    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
+    const delta = now - lastFrame;
+    const dt = Math.min(0.15, Math.max(0.001, delta / 1000));
+    if (quality === 0 && booted && !document.hidden && (!paused || showcase === 1)) {
+      const next = adaptive.sample(delta);
+      if (next !== undefined) scene.setQuality(next);
+    }
     lastFrame = now;
 
     const input: VehicleInput = {
@@ -746,49 +819,92 @@ function initHorizonPage(): void {
     let ghostDeltaMs: number | null = null;
 
     if (!paused && booted) {
-      lapElapsedMs = now - lapStartPerf;
-      const stepEvents = stepVehiclePhysics(vehicle, input, currentCar, dt);
-
-      // 以 20 Hz 录制当前圈幽灵车轨迹
-      if (lapElapsedMs - lastGhostRecordMs >= 50 && recordingFrames.length < 3600) {
-        lastGhostRecordMs = lapElapsedMs;
-        recordingFrames.push({
-          t: lapElapsedMs,
-          x: vehicle.x,
-          y: vehicle.y,
-          z: vehicle.z,
-          yaw: vehicle.yaw,
-          pitch: vehicle.bodyPitch,
-          roll: vehicle.bodyRoll,
-          frac: vehicle.lapFraction,
-        });
+      const remaining = clock.countdown;
+      const frame = clock.tick(now);
+      alpha = frame.alpha;
+      lapElapsedMs = clock.elapsed;
+      transition = Math.max(0, transition - Math.max(0, delta) / 1150);
+      showcase = transition * transition * (3 - 2 * transition);
+      if (remaining > 0 && Math.ceil(remaining / 1000) !== Math.ceil(clock.countdown / 1000))
+        audio.playChime(clock.countdown ? "checkpoint" : "bank");
+      if (countdown) {
+        countdown.hidden = mode !== "time_trial" || lapElapsedMs > 700;
+        countdown.textContent = clock.countdown ? String(Math.ceil(clock.countdown / 1000)) : "GO";
       }
+      for (let i = 0; i < frame.steps && !paused; i++) {
+        Object.assign(previous, vehicle);
+        const stepEvents = stepVehiclePhysics(vehicle, input, currentCar, STEP_MS / 1000, assist);
+        const stamp = lapElapsedMs - (frame.steps - 1 - i + alpha) * STEP_MS;
+        // 以 20 Hz 录制当前圈幽灵车轨迹
+        if (
+          mode === "time_trial" &&
+          stamp - lastGhostRecordMs >= 49.99 &&
+          recordingFrames.length < 3600
+        ) {
+          lastGhostRecordMs = stamp;
+          recordingFrames.push({
+            t: stamp,
+            x: vehicle.x,
+            y: vehicle.y,
+            z: vehicle.z,
+            yaw: vehicle.yaw,
+            pitch: vehicle.bodyPitch,
+            roll: vehicle.bodyRoll,
+            frac: vehicle.lapFraction,
+          });
+        }
 
-      if (mode === "time_trial" && bestGhost) {
+        if (stepEvents.driftChainBroken) {
+          showBanner(
+            "CHAIN BROKEN",
+            "护栏碰撞打断漂移",
+            "顺滑走线以结算高倍连击分",
+            "#ff3b5c",
+            1700,
+          );
+        }
+        if (stepEvents.bankedDriftScore >= 120) {
+          audio.playChime("bank");
+          showBanner(
+            "DRIFT BANKED",
+            `+${stepEvents.bankedDriftScore.toLocaleString()} PTS`,
+            "漂移连击已入账",
+            "#c1fc34",
+            2100,
+          );
+          void recordChallengeScore("drift_score", stepEvents.bankedDriftScore);
+        }
+
+        checkWorldEvents(now, stepEvents.crossedStartLine);
+      }
+      if (mode === "time_trial" && ghostEnabled && !clock.countdown && bestGhost) {
         ghostPose = sampleGhostAtTime(bestGhost, lapElapsedMs);
         ghostDeltaMs = computeGhostDeltaMs(bestGhost, vehicle.lapFraction, lapElapsedMs);
       }
 
-      if (stepEvents.driftChainBroken) {
-        showBanner("CHAIN BROKEN", "护栏碰撞打断漂移", "顺滑走线以结算高倍连击分", "#ff3b5c", 1700);
-      }
-      if (stepEvents.bankedDriftScore >= 120) {
-        audio.playChime("bank");
-        showBanner(
-          "DRIFT BANKED",
-          `+${stepEvents.bankedDriftScore.toLocaleString()} PTS`,
-          "漂移连击已入账",
-          "#c1fc34",
-          2100,
+      if (!paused)
+        audio.update(
+          vehicle.rpm,
+          vehicle.speedKmh,
+          vehicle.drifting,
+          vehicle.nitroActive,
+          vehicle.gear,
+          vehicle.sectorIndex === 6,
         );
-        void recordChallengeScore("drift_score", stepEvents.bankedDriftScore);
-      }
-
-      checkWorldEvents(now, stepEvents.crossedStartLine);
-      audio.update(vehicle.rpm, vehicle.speedKmh, vehicle.drifting, vehicle.nitroActive);
     }
 
-    scene.render(vehicle, input.brake > 0, ghostPose, paused ? 0.001 : dt);
+    Object.assign(visual, vehicle);
+    for (const key of ["x", "y", "z", "yaw", "bodyPitch", "bodyRoll", "wheelSpin"] as const) {
+      visual[key] = previous[key] + (vehicle[key] - previous[key]) * alpha;
+    }
+    if (booted)
+      scene.render(
+        visual,
+        !paused && input.brake > 0,
+        ghostPose,
+        paused && showcase === 0 ? 0 : dt,
+        showcase,
+      );
 
     if (speedVignette) {
       const vigAlpha = Math.max(
@@ -798,31 +914,35 @@ function initHorizonPage(): void {
       speedVignette.style.opacity = vigAlpha.toFixed(2);
     }
 
-    hud.render({
-      mode,
-      lapElapsedMs,
-      bestLapMs: localBests.lap_time,
-      ghostDeltaMs,
-      ghostPose,
-      vehicle,
-      carLabel: currentCar.name,
-      discoveredCount: discoveredLandmarks.size,
-      totalLandmarks: LANDMARKS.length,
-      banner: activeBanner,
-      nowMs: now,
-      isTouch: isTouchDevice,
-    });
+    if (!paused)
+      hud.render({
+        mode,
+        lapElapsedMs,
+        bestLapMs: localBests.lap_time,
+        ghostDeltaMs,
+        ghostPose,
+        vehicle,
+        carLabel: currentCar.name,
+        discoveredCount: discoveredLandmarks.size,
+        totalLandmarks: LANDMARKS.length,
+        banner: activeBanner,
+        nowMs: now,
+        isTouch: isTouchDevice,
+      });
 
     window.requestAnimationFrame(tick);
   }
 
-  // 监听工作区尺寸变化（包括侧边栏折叠展开时的实时适配！）
+  // 监听方向、全屏和视口尺寸变化。
   const resizeObserver = new ResizeObserver(() => resizeAll());
   resizeObserver.observe(viewport);
   window.addEventListener("resize", resizeAll);
-  window.addEventListener("pagehide", () => {
+  window.addEventListener("pagehide", (event) => {
+    pauseOnLeave();
+    if (event.persisted) return;
     resizeObserver.disconnect();
     audio.dispose();
+    scene.dispose();
   });
 
   // 异步加载旗舰超跑 GLB 与 D1 榜单，随后淡出启动屏
@@ -837,7 +957,7 @@ function initHorizonPage(): void {
         bootOverlay.hidden = true;
       }, 380);
     }
-    if (startOverlay) startOverlay.hidden = false;
+    showMenu("intro");
   })();
 
   void refreshLeaderboards();

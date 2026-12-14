@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#faf9f5">
-  <meta name="description" content="地平线 · 暮光湖环线：电影感黄昏 3.6 km 起伏山湖公路、旗舰超跑实模清漆反射、幽灵车圈速追逐与 Cloudflare D1 全站排行榜。">
+  <meta name="description" content="地平线 · 暮光湖环线：电影感黄昏 3.67 km 起伏山湖公路、旗舰超跑实模清漆反射、幽灵车圈速追逐与 Cloudflare D1 全站排行榜。">
   <title>地平线 · 暮光湖环线 · Cenj</title>
   <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
   <script>
@@ -25,17 +25,8 @@
       <!-- 高速边缘速度线氛围层 -->
       <div class="hz-speed-vignette" id="hzSpeedVignette" aria-hidden="true"></div>
 
-      <!-- 右上角轻巧浮空控制条（不遮挡主视野） -->
-      <div class="hz-top-actions">
-        <button type="button" class="hz-pill-btn" id="btnHzMode" title="切换计时赛 / 自由漫游 (T)">计时赛 T</button>
-        <button type="button" class="hz-pill-btn" id="btnHzGarage" title="车库调校与涂装 (G)">车库 G</button>
-        <button type="button" class="hz-pill-btn" id="btnHzTeleport" title="快速传送与风景打卡">传送</button>
-        <button type="button" class="hz-pill-btn" id="btnHzLeaderboard" title="全站 D1 排行榜 (L)">榜单</button>
-        <button type="button" class="hz-pill-btn" id="btnHudCam" title="切换视角 (C)">视角</button>
-        <button type="button" class="hz-pill-btn" id="btnHudAudio" title="开关音效 (M)">音效</button>
-        <button type="button" class="hz-pill-btn" id="btnHzFullscreen" title="全屏沉浸">全屏</button>
-        <button type="button" class="hz-pill-btn icon" id="btnHudPause" title="暂停菜单 (Esc)" aria-label="暂停菜单">II</button>
-      </div>
+      <button type="button" id="btnHudPause" aria-label="暂停游戏" hidden>Ⅱ</button>
+      <div id="hzCountdown" hidden></div>
 
       <!-- 移动端触屏操控浮层（触屏设备自动显示） -->
       <div class="hz-touch-hud" id="hzTouchHud" hidden>
@@ -62,42 +53,39 @@
         <div class="hz-boot-status" id="hzBootStatus">正在准备暮光湖环线与旗舰超跑…</div>
       </div>
 
-      <!-- 开场 / 暂停主菜单浮层 -->
-      <div class="hz-start-overlay" id="hzStartOverlay" hidden>
-        <div class="hz-start-card">
-          <div class="hz-start-head">
-            <div class="hz-start-eyebrow">TWILIGHT LAKE CIRCUIT · 3.6 KM · 8 SECTORS</div>
-            <h1 class="hz-start-title">地平线 <span>暮光湖环线</span></h1>
-            <p class="hz-start-desc">
-              黄昏蓝调时刻起伏山湖公路 · 旗舰 458 GT 实时清漆反射与斜阳长投影。<br>
-              冲刺 <strong>01:04.000</strong> 金牌圈速、追逐你的最佳幽灵车，或沿湖自由漫游刷爆漂移连击。
-            </p>
+      <section class="hz-start-overlay" id="hzStartOverlay" hidden aria-label="比赛菜单">
+        <header class="hz-mast">
+          <a href="./index.html"><span aria-hidden="true">←</span> 返回首页</a>
+          <span>HORIZON &nbsp; / &nbsp; 01</span>
+        </header>
+        <div class="hz-hero">
+          <div class="hz-kicker"><i></i> TWILIGHT LAKE CIRCUIT</div>
+          <h1 class="hz-wordmark" aria-label="Horizon">HORIZ<span>ON</span></h1>
+          <h2 id="hzTitle">地平线 <em>/</em> 暮光湖环线</h2>
+          <div class="hz-stats" id="hzStats"><b>3.67 KM</b> · 8 赛段 · 金牌 01:04.000</div>
+          <div id="hzLivery" aria-label="选择车漆"></div>
+          <div class="hz-launch">
+            <button id="btnContinue" class="hz-race" hidden>继续驾驶 <span>▶</span></button>
+            <button id="btnStartRace" class="hz-race">开始挑战 <span>→</span></button>
+            <button id="btnStartFreeRoam">自由漫游</button>
           </div>
-
-          <div class="hz-start-medals">
-            <div class="hz-medal-chip gold"><span>金牌目标</span><strong>01:04.000</strong></div>
-            <div class="hz-medal-chip silver"><span>银牌目标</span><strong>01:14.000</strong></div>
-            <div class="hz-medal-chip bronze"><span>铜牌目标</span><strong>01:28.000</strong></div>
-          </div>
-
-          <div class="hz-start-actions">
-            <button type="button" class="hz-lime-btn primary" id="btnStartRace">开始圈速计时赛</button>
-            <button type="button" class="hz-lime-btn" id="btnStartFreeRoam">自由漫游兜风</button>
-            <button type="button" class="hz-lime-btn" id="btnStartGarage">车库调校与涂装</button>
-            <button type="button" class="hz-lime-btn" id="btnStartBoard">全站 D1 排行榜</button>
-          </div>
-
-          <div class="hz-keyhints">
-            <span><kbd>WASD</kbd> / <kbd>↑↓←→</kbd> 驾驶</span>
-            <span><kbd>Space</kbd> 手刹漂移</span>
-            <span><kbd>Shift</kbd> 氮气</span>
-            <span><kbd>C</kbd> 视角</span>
-            <span><kbd>G</kbd> 车库</span>
-            <span><kbd>R</kbd> 复位</span>
-            <span><kbd>Esc</kbd> 暂停</span>
-          </div>
+          <div class="hz-best">个人最佳 <strong id="hzBest">--:--.---</strong></div>
         </div>
-      </div>
+        <footer class="hz-bottom">
+          <div class="hz-guide">WASD 驾驶　 SPACE 手刹　 SHIFT 氮气　 C 视角　 R 复位　 ESC 暂停</div>
+          <div class="hz-tools">
+            <button id="btnStartGarage">车库</button>
+            <button id="btnStartBoard">排行榜</button>
+            <button id="btnHzTeleport">传送</button>
+            <button id="btnHudCam">视角</button>
+            <button id="btnAssist">辅助转向 · 开</button>
+            <button id="btnGhost">幽灵车 · 开</button>
+            <button id="btnQuality">画质 · 自动</button>
+            <button id="btnHudAudio">音效 · 开</button>
+            <button id="btnHzFullscreen">全屏</button>
+          </div>
+        </footer>
+      </section>
 
       <!-- 车库调校与清漆涂装弹窗 -->
       <div class="hz-modal-backdrop" id="hzGarageModal" hidden>
@@ -124,7 +112,7 @@
           </div>
 
           <div class="hz-modal-foot">
-            <button type="button" class="hz-lime-btn primary" data-close-modal="hzGarageModal">应用并回到赛道</button>
+            <button type="button" class="hz-lime-btn primary" data-close-modal="hzGarageModal">完成调校</button>
           </div>
         </div>
       </div>
@@ -148,7 +136,7 @@
         <div class="hz-modal-card" role="dialog" aria-modal="true" aria-label="全站竞速排行榜">
           <div class="hz-modal-head">
             <div>
-              <div class="hz-modal-eyebrow">CLOUDFLARE D1 GLOBAL LEADERBOARD</div>
+              <div class="hz-modal-eyebrow">GLOBAL LEADERBOARD</div>
               <h3>暮光湖环线 · 全站排行榜</h3>
             </div>
             <button type="button" class="hz-modal-close" data-close-modal="hzLeaderboardModal" aria-label="关闭">×</button>

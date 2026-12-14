@@ -185,6 +185,7 @@ export function stepVehiclePhysics(
   input: VehicleInput,
   car: HorizonCarSpec,
   dtRaw: number,
+  assist = false,
 ): PhysicsStepEvents {
   const dt = Math.min(0.05, Math.max(0.001, dtRaw));
   const events: PhysicsStepEvents = {
@@ -210,7 +211,8 @@ export function stepVehiclePhysics(
 
   // 平滑可视化前轮转向角
   const targetSteer = Math.max(-1, Math.min(1, input.steer));
-  state.steerVisual += (targetSteer - state.steerVisual) * Math.min(1, dt * 13);
+  const response = input.handbrake ? 18 : targetSteer === 0 ? 14 : 9;
+  state.steerVisual += (targetSteer - state.steerVisual) * (1 - Math.exp(-dt * response));
 
   // 氮气消耗与漂移自动回充
   const wantsNitro = input.nitro && input.throttle > 0.1 && state.nitro > 1.5;
@@ -265,7 +267,19 @@ export function stepVehiclePhysics(
   const steerAuthority = Math.min(1, speedAbs / 7.5) * (1 / (1 + speedAbs * 0.009));
   const dirSign = vForward >= -0.2 ? 1 : -1;
   const driftTurnBoost = input.handbrake ? 1.44 : 1.0;
-  const targetAngVel = targetSteer * car.steerRate * steerAuthority * driftTurnBoost * dirSign;
+  // 转向与轮胎可视角共用渐进响应，松开方向键时仅做小幅车头回正。
+  let correction = 0;
+  if (assist && !input.handbrake && vForward > 6 && targetSteer === 0) {
+    const road = getRoadSampleAt(state.roadSampleIndex);
+    const error = yawFromTangent(road.tx, road.tz) - state.yaw;
+    if (Math.cos(error) > 0.75)
+      correction = Math.max(
+        -0.22,
+        Math.min(0.22, Math.sin(error) * 1.8 + state.roadOffset * 0.022),
+      );
+  }
+  const targetAngVel =
+    state.steerVisual * car.steerRate * steerAuthority * driftTurnBoost * dirSign + correction;
   state.angularVel += (targetAngVel - state.angularVel) * Math.min(1, dt * 11.5);
   state.yaw += state.angularVel * dt;
 
@@ -294,7 +308,7 @@ export function stepVehiclePhysics(
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
-  // 投影回 3.6 km 山湖公路，处理连续金属护栏柔和碰撞滑移
+  // 投影回 3.67 km 山湖公路，处理连续金属护栏柔和碰撞滑移
   const roadInfo = queryClosestRoad(state.x, state.z, state.roadSampleIndex);
   const maxAllowedOffset = GUARDRAIL_OFFSET - CAR_HALF_WIDTH;
 
