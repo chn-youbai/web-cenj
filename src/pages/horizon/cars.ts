@@ -1,5 +1,6 @@
 /**
- * 霓虹地平线 — 车库车型、性能参数与霓虹涂装配置
+ * 霓虹地平线 / 暮光湖环线 — 旗舰超跑性能调校、清漆涂装与轮毂配色配置
+ * 保持 HorizonCarId 与 /api/horizon D1 排行榜完全兼容
  */
 
 import type { HorizonCarId } from "@shared/types";
@@ -10,8 +11,8 @@ export interface HorizonCarSpec {
   subtitle: string;
   tag: string;
   defaultPaint: string;
-  defaultUnderglow: string;
-  /** 极速 (m/s)，屏幕表显 = m/s * 3.6 */
+  defaultRim: string;
+  /** 极速 (m/s)，表显 = m/s * 3.6 */
   maxSpeed: number;
   /** 氮气极速加成 (m/s) */
   nitroBonusSpeed: number;
@@ -19,24 +20,20 @@ export interface HorizonCarSpec {
   accel: number;
   /** 制动减速度 (m/s^2) */
   brake: number;
-  /** 转向角速度基准 (rad/s) */
+  /** 转向灵敏度基准 (rad/s) */
   steerRate: number;
   /** 常规侧向抓地力 */
   grip: number;
-  /** 手刹漂移侧向抓地力（越低横滑越飘逸） */
+  /** 手刹漂移侧向抓地力（越低越适合长滑） */
   driftGrip: number;
-  /** 越野路面速度保持率 (0..1) */
-  offroadFactor: number;
-  /** 氮气推进倍率 */
+  /** 氮气推进加速度 */
   nitroAccel: number;
-  /** 车身造型比例 */
-  bodyStyle: "gt" | "hyper" | "drift" | "rally";
   /** 车库面板展示评分 (0..100) */
   stats: {
     speed: number;
     accel: number;
+    grip: number;
     drift: number;
-    offroad: number;
   };
 }
 
@@ -44,108 +41,113 @@ export interface HorizonPaintSwatch {
   id: string;
   name: string;
   hex: string;
-  accent: string;
+  metalness: number;
+  roughness: number;
+}
+
+export interface HorizonRimSwatch {
+  id: string;
+  name: string;
+  hex: string;
 }
 
 export const HORIZON_CARS: readonly HorizonCarSpec[] = [
   {
     id: "apex_gtr",
-    name: "APEX GT-R",
-    subtitle: "均衡街头超跑 · 全能操控",
-    tag: "街头 GT",
-    defaultPaint: "#00e5ff",
-    defaultUnderglow: "#00f0ff",
-    maxSpeed: 84, // ~302 km/h (nitro ~342 km/h)
+    name: "458 GT · 公路均衡",
+    subtitle: "黄金比例抓地与出弯推背 · 全路段稳健刷圈",
+    tag: "GT 均衡",
+    defaultPaint: "#c8102e",
+    defaultRim: "#2d3340",
+    maxSpeed: 84, // ~302 km/h (nitro ~345 km/h)
     nitroBonusSpeed: 12,
     accel: 34,
-    brake: 54,
+    brake: 56,
     steerRate: 2.35,
-    grip: 9.2,
+    grip: 9.8,
     driftGrip: 2.55,
-    offroadFactor: 0.78,
     nitroAccel: 22,
-    bodyStyle: "gt",
-    stats: { speed: 84, accel: 85, drift: 84, offroad: 65 },
+    stats: { speed: 86, accel: 86, grip: 90, drift: 82 },
   },
   {
     id: "spectre_v12",
-    name: "SPECTRE V12",
-    subtitle: "极速终极超跑 · 直线之王",
-    tag: "Hypercar",
-    defaultPaint: "#ff3b5c",
-    defaultUnderglow: "#ff2a6d",
+    name: "458 CORSA · 极速赛道",
+    subtitle: "高下压力与激进齿比 · 冲击 1 分 18 秒金牌利器",
+    tag: "S+ 赛道",
+    defaultPaint: "#e07b1c",
+    defaultRim: "#c8a45d",
     maxSpeed: 93, // ~335 km/h (nitro ~385 km/h)
     nitroBonusSpeed: 14,
     accel: 39,
-    brake: 58,
-    steerRate: 2.15,
-    grip: 10.0,
-    driftGrip: 2.95,
-    offroadFactor: 0.7,
-    nitroAccel: 27,
-    bodyStyle: "hyper",
-    stats: { speed: 98, accel: 96, drift: 76, offroad: 52 },
+    brake: 62,
+    steerRate: 2.25,
+    grip: 11.0,
+    driftGrip: 3.1,
+    nitroAccel: 26,
+    stats: { speed: 98, accel: 96, grip: 96, drift: 74 },
   },
   {
     id: "drift_rx9",
-    name: "DRIFT RX-9",
-    subtitle: "弯道漂移神车 · 丝滑长横滑",
-    tag: "漂移专精",
-    defaultPaint: "#b84dff",
-    defaultUnderglow: "#d946ef",
-    maxSpeed: 80, // ~288 km/h (nitro ~330 km/h)
+    name: "458 DRIFT · 山路横滑",
+    subtitle: "超大转向角与后驱甩尾调校 · 发卡弯拉满连击",
+    tag: "漂移特调",
+    defaultPaint: "#1347a8",
+    defaultRim: "#c1fc34",
+    maxSpeed: 81, // ~292 km/h
     nitroBonusSpeed: 12,
-    accel: 35,
-    brake: 52,
+    accel: 36,
+    brake: 54,
     steerRate: 2.75,
     grip: 8.2,
-    driftGrip: 1.95,
-    offroadFactor: 0.76,
+    driftGrip: 1.85,
     nitroAccel: 24,
-    bodyStyle: "drift",
-    stats: { speed: 80, accel: 86, drift: 99, offroad: 62 },
+    stats: { speed: 82, accel: 88, grip: 76, drift: 99 },
   },
   {
     id: "nomad_rally",
-    name: "NOMAD RALLY",
-    subtitle: "沙丘全地形战车 · 越野不减速",
-    tag: "越野拉力",
-    defaultPaint: "#22e58a",
-    defaultUnderglow: "#22e58a",
-    maxSpeed: 78, // ~281 km/h (offroad almost full speed)
-    nitroBonusSpeed: 13,
-    accel: 37,
-    brake: 50,
-    steerRate: 2.5,
-    grip: 8.6,
-    driftGrip: 2.35,
-    offroadFactor: 0.96,
-    nitroAccel: 25,
-    bodyStyle: "rally",
-    stats: { speed: 78, accel: 90, drift: 86, offroad: 99 },
+    name: "458 TOURING · 暮光巡航",
+    subtitle: "柔顺转向与宽容容错 · 惬意兜风打卡湖岸线",
+    tag: "舒适巡航",
+    defaultPaint: "#b8c4d4",
+    defaultRim: "#dce3ec",
+    maxSpeed: 79, // ~284 km/h
+    nitroBonusSpeed: 11,
+    accel: 32,
+    brake: 55,
+    steerRate: 2.1,
+    grip: 10.6,
+    driftGrip: 2.8,
+    nitroAccel: 20,
+    stats: { speed: 80, accel: 82, grip: 94, drift: 78 },
   },
 ] as const;
 
 export const HORIZON_PAINTS: readonly HorizonPaintSwatch[] = [
-  { id: "cyan", name: "电光青", hex: "#00e5ff", accent: "#7df9ff" },
-  { id: "crimson", name: "绯红炽焰", hex: "#ff3358", accent: "#ff7a90" },
-  { id: "violet", name: "赛博紫", hex: "#a855f7", accent: "#e879f9" },
-  { id: "amber", name: "熔岩金", hex: "#ff9e1b", accent: "#ffd166" },
-  { id: "emerald", name: "霓虹绿", hex: "#10e88a", accent: "#6ee7b7" },
-  { id: "pearl", name: "极光白", hex: "#e8eef7", accent: "#94a3b8" },
-  { id: "obsidian", name: "暗夜黑", hex: "#1e2433", accent: "#38bdf8" },
+  { id: "rosso", name: "跃马绯红", hex: "#c8102e", metalness: 0.42, roughness: 0.16 },
+  { id: "silver", name: "暮光液银", hex: "#b8c4d4", metalness: 0.85, roughness: 0.14 },
+  { id: "blue", name: "蓝调深蓝", hex: "#1347a8", metalness: 0.68, roughness: 0.16 },
+  { id: "amber", name: "落日琥珀", hex: "#e07b1c", metalness: 0.64, roughness: 0.18 },
+  { id: "lime", name: "赛道荧光", hex: "#a8e61e", metalness: 0.48, roughness: 0.18 },
+  { id: "pearl", name: "极光珍珠白", hex: "#eef2f6", metalness: 0.25, roughness: 0.14 },
+  { id: "obsidian", name: "曜石炭黑", hex: "#171a21", metalness: 0.78, roughness: 0.16 },
 ] as const;
 
-export const HORIZON_UNDERGLOWS: readonly { id: string; name: string; hex: string }[] = [
-  { id: "cyan", name: "冰蓝霓虹", hex: "#00f0ff" },
-  { id: "magenta", name: "赛博洋红", hex: "#ff2a9d" },
-  { id: "amber", name: "炽热橙金", hex: "#ff9900" },
-  { id: "emerald", name: "极光翠绿", hex: "#00ff9d" },
-  { id: "off", name: "关闭底灯", hex: "" },
+export const HORIZON_RIMS: readonly HorizonRimSwatch[] = [
+  { id: "gunmetal", name: "赛道枪灰", hex: "#2d3340" },
+  { id: "gold", name: "锻造暗金", hex: "#c8a45d" },
+  { id: "silver", name: "镀铬亮银", hex: "#dce3ec" },
+  { id: "carbon", name: "曜石碳黑", hex: "#12151c" },
+  { id: "lime", name: "荧光黄绿", hex: "#c1fc34" },
 ] as const;
 
 export function getCarSpec(id: string): HorizonCarSpec {
   const found = HORIZON_CARS.find((c) => c.id === id);
   if (found) return found;
   return HORIZON_CARS[0] as HorizonCarSpec;
+}
+
+export function getPaintSwatch(hex: string): HorizonPaintSwatch {
+  const found = HORIZON_PAINTS.find((p) => p.hex.toLowerCase() === hex.toLowerCase());
+  if (found) return found;
+  return HORIZON_PAINTS[0] as HorizonPaintSwatch;
 }

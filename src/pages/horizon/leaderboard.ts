@@ -1,5 +1,5 @@
 /**
- * 霓虹地平线 — 本地最佳纪录 + Cloudflare D1 全站排行榜同步客户端
+ * 地平线 · 暮光湖环线 — 本地最佳纪录、幽灵车轨迹持久化、车库配置 + Cloudflare D1 全站排行榜同步
  */
 
 import { postJson, requestJson } from "@/core/api";
@@ -11,11 +11,13 @@ import type {
   HorizonLeaderboardsMap,
   HorizonSubmitResponse,
 } from "@shared/types";
+import type { GhostRun } from "./physics";
 
 const KEY_NICKNAME = "cenj_horizon_nick_v1";
-const KEY_LOCAL_BEST = "cenj_horizon_best_v1";
-const KEY_GARAGE = "cenj_horizon_garage_v1";
-const KEY_DISCOVERED = "cenj_horizon_landmarks_v1";
+const KEY_LOCAL_BEST = "cenj_horizon_best_v2";
+const KEY_GARAGE = "cenj_horizon_garage_v2";
+const KEY_DISCOVERED = "cenj_horizon_landmarks_v2";
+const KEY_BEST_GHOST = "cenj_horizon_ghost_v2";
 
 export interface LocalBestScores {
   speed_trap: number | null;
@@ -26,7 +28,7 @@ export interface LocalBestScores {
 export interface GaragePrefs {
   carId: HorizonCarId;
   paintHex: string;
-  underglowHex: string;
+  rimHex: string;
 }
 
 export function formatHorizonScore(category: HorizonCategory, score: number | null): string {
@@ -93,6 +95,47 @@ export function saveLocalBest(
   return { updated: improved, bests };
 }
 
+export function loadBestGhost(): GhostRun | null {
+  try {
+    const raw = getStorageItem(KEY_BEST_GHOST);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as GhostRun;
+    if (
+      parsed &&
+      typeof parsed.lapMs === "number" &&
+      Array.isArray(parsed.frames) &&
+      parsed.frames.length >= 4
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupt ghost
+  }
+  return null;
+}
+
+export function saveBestGhost(run: GhostRun): void {
+  try {
+    // 压缩数值精度，单圈约 15KB，安全存入 localStorage
+    const compact: GhostRun = {
+      lapMs: Math.round(run.lapMs),
+      frames: run.frames.map((f) => ({
+        t: Math.round(f.t),
+        x: Math.round(f.x * 100) / 100,
+        y: Math.round(f.y * 100) / 100,
+        z: Math.round(f.z * 100) / 100,
+        yaw: Math.round(f.yaw * 1000) / 1000,
+        pitch: Math.round(f.pitch * 1000) / 1000,
+        roll: Math.round(f.roll * 1000) / 1000,
+        frac: Math.round(f.frac * 10000) / 10000,
+      })),
+    };
+    setStorageItem(KEY_BEST_GHOST, JSON.stringify(compact));
+  } catch {
+    // storage quota fallback
+  }
+}
+
 export function loadGaragePrefs(): GaragePrefs {
   try {
     const raw = getStorageItem(KEY_GARAGE);
@@ -102,14 +145,14 @@ export function loadGaragePrefs(): GaragePrefs {
         return {
           carId: parsed.carId,
           paintHex: parsed.paintHex,
-          underglowHex: typeof parsed.underglowHex === "string" ? parsed.underglowHex : "#00f0ff",
+          rimHex: typeof parsed.rimHex === "string" ? parsed.rimHex : "#2d3340",
         };
       }
     }
   } catch {
     // fallback default
   }
-  return { carId: "apex_gtr", paintHex: "#00e5ff", underglowHex: "#00f0ff" };
+  return { carId: "apex_gtr", paintHex: "#c8102e", rimHex: "#2d3340" };
 }
 
 export function saveGaragePrefs(prefs: GaragePrefs): void {

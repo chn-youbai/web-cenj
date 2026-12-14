@@ -54,6 +54,7 @@ web-cenj/
 │
 ├── public/
 │   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
+│   ├── horizon/                  # 地平线旗舰超跑本地资产（ferrari.glb + draco/ WASM 解码器）
 │   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径）
 │
 ├── shared/
@@ -78,7 +79,7 @@ web-cenj/
 │   │   ├── models/               # main.ts, manifest.ts（3D 展厅模型清单与切换/全屏控制）
 │   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, controls.ts, renderer.ts, sync.ts
 │   │   ├── sign/                 # main.ts, stroke-math.ts, canvas-renderer.ts, sync.ts（无限画布签名展板与 D1 增量同步）
-│   │   ├── horizon/              # main.ts, cars.ts, world-data.ts, physics.ts, scene.ts, audio.ts, leaderboard.ts（霓虹地平线 3D 竞速）
+│   │   ├── horizon/              # main.ts, cars.ts, world-data.ts, physics.ts, textures.ts, scene.ts, hud.ts, audio.ts, leaderboard.ts（地平线暮光湖环线）
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
@@ -222,7 +223,7 @@ python scripts/verify_vocab.py
   - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式），点餐台支持页头一键切换「**纸感清单**（默认无卡片 1px 细线双列清单）」与「**平台点餐**（店铺门头 + 左竖排分类滚动联动 + 右分组餐品卡片 + 原地 `−/+` 步进器与选规格角标 + 移动端黑金/赤陶悬浮购物车胶囊与上拉抽屉）」两套 UI；内置「沙县小吃」与「馍到 · 脆皮肉夹馍」完整菜单并支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、双微信文案（给店家合并下单 vs 给群友分账）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 版本号（`revision`）强一致同步并自动从旧 KV 无损迁移。
   - **方块世界多人共创体素沙盒（[`voxel.html`](./voxel.html) / `src/pages/voxel/*` / [`functions/api/voxel.ts`](./functions/api/voxel.ts)）**：在侧边栏「04 游乐场」新增独立全屏页面（`three` 经 Vite Rollup 自动独立拆包，不影响全站其他页面体积）；实现 `16×64×16` Chunk 分块管理、Face Culling 邻面剔除 + Per-Vertex AO 角落光影 + 三通道材质（不透明 / 镂空树叶 / 半透明水与玻璃）、零外部图片依赖的程序化 16×16 像素贴图图集与 3D 等轴测方块缩略图（16 种方块）、确定性 2D Perlin 梯度噪声地形（丘陵、湖泊、跨区块无缝树木与飘浮云层）、动态昼夜光影循环、3D DDA 精确射线拾取、AABB 碰撞行走/游泳/双击空格自由飞行；视口内采用经典 Minecraft 像素立体 UI（第一人称右下角手持 3D 方块 [`hand.ts`](./src/pages/voxel/hand.ts) 含走路晃动/切块下沉/挥手动画、反色十字准星、水下蓝雾滤镜、基岩版坐标条 + `F3` Java 调试屏、经典灰石纹理游戏菜单与跳动黄色标语、厚白 3D 选框 9 格快捷栏 + `···` 入口、`#c6c6c6` 灰石创造模式物品栏 + 快捷栏编排 + 黑紫悬浮提示条，以及 MCPE 像素十字方向盘与方块触屏键，兼容原生/WebKit 与 CSS 沉浸全屏）；后端通过 Cloudflare D1 `voxel_worlds` + `voxel_blocks` 实现公共沙盒增量同步（500ms 防抖批量提交 ≤ 100 块、3.5 秒周期增量轮询多人共创、`?world=` 分享链接、管理员一键锁定只读展览/重置世界/删除世界，以及无 D1 时的 `localStorage` 离线自动降级）。
   - **签名展板无限画布（[`sign.html`](./sign.html) / `src/pages/sign/*` / [`functions/api/sign.ts`](./functions/api/sign.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增全站共享单画布无限矢量签名墙；支持钢笔（速度+压感动态出锋）/ 马克笔 / 荧光笔三笔刷、自适应明暗主题反色主墨与 5 组色板+自选色、点阵/方格/纯白三底纹、视锥包围盒裁剪渲染与高 DPR 自适应、指针为中心滚轮缩放 + 空格/中键/右键拖移 + 移动端单指书写/双指缩放防误触撤点、可折叠交互式雷达缩略图、一键回原点/全览墨迹/`?x=&y=&z=` 分享视角链接/PNG 导出与跨端沉浸全屏；完全开放公共整笔橡皮擦与本地撤销/重做（可跨云端恢复被擦笔迹），并通过 Cloudflare D1 `sign_board_meta` + `sign_strokes` 实现 400ms 防抖批量 `put/delete` 与 3.5 秒 `deletedIds` 墓碑增量同步（支持管理员一键锁定只读展览、清空并递增 `epoch` 通知全端重置、导出完整 JSON 备份及无 D1 离线降级）。
-  - **霓虹地平线 3D 开放公路竞速（[`horizon.html`](./horizon.html) / `src/pages/horizon/*` / [`functions/api/horizon.ts`](./functions/api/horizon.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增《极限竞速：地平线》风格霓虹夜景开放世界 3D 赛车游戏；构建 2.3 km 湿滑反光沥青闭环公路，串联霓虹都市主干道、跨海悬索大桥、脉冲光环隧道、赛博海岸发卡弯与红岩沙丘越野公园（含 3 座特技跳台、2 道激光测速门、5 处自由漫游打卡点与快速传送）；支持 4 款风格差异化赛车（`APEX GT-R` / `SPECTRE V12` / `DRIFT RX-9` / `NOMAD RALLY`）与 7 种车身涂装 + 4 色底盘霓虹灯、真实车灯聚光 + 3D 尾灯拖尾光带 + 漂移胎烟与氮气火焰 + 动态速度感 FOV 与三视角切换 + Web Audio 合成引擎声；内置 Forza 风格手刹漂移连击积分（`1×–5×`）、12 检查点环道计时赛、雷达小地图、移动端触屏按键、沉浸全屏及 Cloudflare D1 `horizon_scores` 全站三大榜单（`speed_trap` / `drift_score` / `lap_time`）。
+  - **地平线 · 暮光湖环线 3D 竞速（[`horizon.html`](./horizon.html) / `src/pages/horizon/*` / `public/horizon/` / [`functions/api/horizon.ts`](./functions/api/horizon.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板提供满视口无页头沉浸式 3D 赛车体验；采用电影感黄昏 / 蓝调时刻光影，内置 `PMREMGenerator` 天空环境反射、动态跟随车辆的 `2048×2048 PCFSoftShadowMap` 实时斜阳长投影，并本地打包开源旗舰超跑 `./horizon/ferrari.glb`（Draco WASM 解码、`MeshPhysicalMaterial` 清漆车漆反射、可转向旋转四轮、驾驶舱方向盘联动、刹车爆亮尾灯、4 套性能调校与 7 色清漆/5 色轮毂定制）；构建 3.6 km 真实海拔起伏与弯道倾角（Banking）山湖公路闭环（8 个命名路段、1024px PBR 沥青漫反射/法线/粗糙度贴图、双侧连续金属 W 型防撞护栏与反光柱、赛事荧光刀旗、1,400+ `InstancedMesh` 立体交叉松树/金红秋叶枫树/灌木、倒影暮光湖、跨湖大桥、光影长廊隧道、飘浮热气球与实时路面漂移胎痕）；视口内搭载高 DPI 极简通透 Canvas 2D 竞速 HUD（[`hud.ts`](./src/pages/horizon/hud.ts)：36 段弧形 LED 转速表、8 路段刻度进度条、极细环线雷达、最佳圈速幽灵超跑 Ghost Ferrari 同屏追逐与实时时间差），支持圈速计时赛（金/银/铜牌目标）与自由漫游双态切换、测速门、漂移连击积分及 Cloudflare D1 `horizon_scores` 全站三大榜单。
 - **待收尾 / 可选清理事项**：
   1. **仓库内历史遗留冗余资产（非功能阻塞，但可择机清理）**：
      - [`src/styles/index.css`](./src/styles/index.css#L974-L1229) 末尾仍残留约 250 行旧版游乐场（`.g2048-*`、`.puzzle-*`、`.memory-*`）CSS 样式；游乐场已独立使用 [`src/styles/games.css`](./src/styles/games.css)。

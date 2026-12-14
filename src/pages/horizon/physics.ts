@@ -1,26 +1,20 @@
 /**
- * 霓虹地平线 — 纯函数街机拟真车辆物理引擎（零 DOM 依赖）
- *
- * 特性：
- * - 速度与车头朝向解耦（真实的侧滑角与可控手刹漂移）
- * - 6 挡自动变速箱与转速模拟（驱动数字转速表与合成引擎声）
- * - 氮气推进与漂移/腾空充能循环
- * - 跳台抛物线腾空与着陆弹跳计算
- * - 连续 Forza 风格漂移技能连击积分（1x–5x 倍率）
+ * 地平线 · 暮光湖环线 — 3D 坡度/弯道倾角贴合车辆物理 + 金属护栏滑移反馈 + 幽灵车轨迹回放（零 DOM 依赖）
  */
 
 import type { HorizonCarSpec } from "./cars";
 import {
-  WORLD_HALF_EXTENT,
-  WORLD_OBSTACLES,
+  GUARDRAIL_OFFSET,
+  ROAD_HALF_WIDTH,
+  ROAD_SAMPLES,
   getDefaultSpawn,
+  getRoadSampleAt,
   queryClosestRoad,
-  queryGround,
+  yawFromTangent,
 } from "./world-data";
 
 export const SPEED_TO_KMH = 3.6;
-const GRAVITY = 24;
-const CAR_COLLISION_RADIUS = 1.65;
+const CAR_HALF_WIDTH = 0.96;
 
 export interface VehicleInput {
   throttle: number; // 0..1
@@ -35,57 +29,74 @@ export interface VehicleState {
   y: number;
   z: number;
   vx: number;
-  vy: number;
   vz: number;
   yaw: number; // rad, 0 = -Z, positive = turn left
   angularVel: number;
-  steerVisual: number; // -1..1 front wheel angle
-  bodyRoll: number; // rad
-  bodyPitch: number; // rad
-  wheelSpin: number; // rad
+  steerVisual: number; // -1..1 front wheel visual steer
+  roadPitch: number; // road slope along car forward
+  roadBank: number; // road lateral banking roll
+  bodyRoll: number; // total visual body roll (suspension + road bank)
+  bodyPitch: number; // total visual body pitch (squat/dive + road slope)
+  wheelSpin: number;
   speed: number; // signed forward speed (m/s)
   speedKmh: number;
   gear: number; // -1 (R), 1..6
-  rpm: number; // 0.15..1.0
+  rpm: number; // 0.16..1.0
   nitro: number; // 0..100
   nitroActive: boolean;
-  grounded: boolean;
-  surface: "road" | "offroad" | "ramp" | "water";
   drifting: boolean;
-  driftAngle: number; // rad
-  // 连续漂移技能链
+  driftAngle: number;
   driftPoints: number;
   driftMultiplier: number;
   driftChainTimer: number;
-  // 腾空特技
-  airTime: number;
-  airStartX: number;
-  airStartZ: number;
-  // 碰撞反馈强度 (0..1)
-  impactIntensity: number;
+  wallRubIntensity: number; // 0..1 guardrail scrape feedback
+  impactIntensity: number; // 0..1 camera shake feedback
+  // 环线位置追踪
+  roadSampleIndex: number;
+  roadOffset: number; // signed lateral offset from centerline
+  lapFraction: number; // 0..1
+  sectorIndex: number; // 0..7
 }
 
 export interface PhysicsStepEvents {
   bankedDriftScore: number;
   driftChainBroken: boolean;
-  landedJumpMeters: number;
-  landedJumpBonus: number;
+  crossedStartLine: boolean;
+  wallHit: boolean;
+}
+
+export interface GhostFrame {
+  t: number; // elapsed ms
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  frac: number; // 0..1
+}
+
+export interface GhostRun {
+  lapMs: number;
+  frames: GhostFrame[];
 }
 
 export function createInitialVehicleState(): VehicleState {
   const spawn = getDefaultSpawn();
+  const sample = getRoadSampleAt(spawn.sampleIndex);
   return {
     x: spawn.x,
     y: spawn.y,
     z: spawn.z,
     vx: 0,
-    vy: 0,
     vz: 0,
     yaw: spawn.yaw,
     angularVel: 0,
     steerVisual: 0,
-    bodyRoll: 0,
-    bodyPitch: 0,
+    roadPitch: sample.pitch,
+    roadBank: sample.bank,
+    bodyRoll: sample.bank,
+    bodyPitch: sample.pitch,
     wheelSpin: 0,
     speed: 0,
     speedKmh: 0,
@@ -93,65 +104,69 @@ export function createInitialVehicleState(): VehicleState {
     rpm: 0.18,
     nitro: 100,
     nitroActive: false,
-    grounded: true,
-    surface: "road",
     drifting: false,
     driftAngle: 0,
     driftPoints: 0,
     driftMultiplier: 1,
     driftChainTimer: 0,
-    airTime: 0,
-    airStartX: spawn.x,
-    airStartZ: spawn.z,
+    wallRubIntensity: 0,
     impactIntensity: 0,
+    roadSampleIndex: sample.index,
+    roadOffset: 0,
+    lapFraction: sample.frac,
+    sectorIndex: sample.sectorIndex,
   };
 }
 
 export function teleportVehicle(state: VehicleState, x: number, z: number, yaw: number): void {
-  const ground = queryGround(x, z);
+  const info = queryClosestRoad(x, z);
   state.x = x;
-  state.y = ground.height + 0.05;
+  state.y = info.roadY + 0.03;
   state.z = z;
   state.vx = 0;
-  state.vy = 0;
   state.vz = 0;
   state.yaw = yaw;
   state.angularVel = 0;
-  state.bodyRoll = 0;
-  state.bodyPitch = 0;
+  state.steerVisual = 0;
+  state.roadPitch = info.pitch;
+  state.roadBank = info.bank;
+  state.bodyRoll = info.bank;
+  state.bodyPitch = info.pitch;
   state.speed = 0;
   state.speedKmh = 0;
   state.gear = 1;
   state.rpm = 0.18;
-  state.grounded = true;
-  state.surface = ground.surface;
   state.drifting = false;
   state.driftAngle = 0;
-  state.airTime = 0;
+  state.driftPoints = 0;
+  state.driftMultiplier = 1;
+  state.driftChainTimer = 0;
+  state.wallRubIntensity = 0;
   state.impactIntensity = 0;
+  state.roadSampleIndex = info.sampleIndex;
+  state.roadOffset = info.signedOffset;
+  state.lapFraction = info.sample.frac;
+  state.sectorIndex = info.sample.sectorIndex;
 }
 
-/** 将车辆复位到最近的公路中心线 */
 export function resetVehicleToRoad(state: VehicleState): void {
-  const closest = queryClosestRoad(state.x, state.z);
+  const closest = queryClosestRoad(state.x, state.z, state.roadSampleIndex);
   const s = closest.sample;
-  const yaw = Math.atan2(-s.tx, -s.tz);
-  teleportVehicle(state, s.x, s.z, yaw);
+  teleportVehicle(state, s.x, s.z, yawFromTangent(s.tx, s.tz));
 }
 
-/** 6 挡自动挡位与转速计算 */
 export function computeGearAndRpm(
   forwardSpeed: number,
   maxSpeed: number,
   nitroActive: boolean,
 ): { gear: number; rpm: number } {
-  if (forwardSpeed < -0.8) {
-    const revNorm = Math.min(1, Math.abs(forwardSpeed) / 24);
-    return { gear: -1, rpm: 0.25 + revNorm * 0.65 };
+  if (forwardSpeed < -0.6) {
+    const revNorm = Math.min(1, Math.abs(forwardSpeed) / 22);
+    return { gear: -1, rpm: 0.24 + revNorm * 0.66 };
   }
   const absSpd = Math.max(0, forwardSpeed);
-  const ratio = Math.min(1.15, absSpd / Math.max(1, maxSpeed));
-  const thresholds = [0, 0.18, 0.34, 0.52, 0.7, 0.87, 1.2];
+  const ratio = Math.min(1.16, absSpd / Math.max(1, maxSpeed));
+  const thresholds = [0, 0.17, 0.33, 0.5, 0.68, 0.86, 1.22];
   let gear = 1;
   for (let g = 1; g <= 6; g++) {
     if (ratio >= (thresholds[g - 1] ?? 0)) {
@@ -159,10 +174,10 @@ export function computeGearAndRpm(
     }
   }
   const lo = thresholds[gear - 1] ?? 0;
-  const hi = thresholds[gear] ?? 1.2;
+  const hi = thresholds[gear] ?? 1.22;
   const local = Math.max(0, Math.min(1, (ratio - lo) / Math.max(0.05, hi - lo)));
-  const rpmBase = 0.22 + local * 0.72 + (nitroActive ? 0.08 : 0);
-  return { gear, rpm: Math.min(1, Math.max(0.18, rpmBase)) };
+  const rpm = Math.min(1, Math.max(0.18, 0.22 + local * 0.72 + (nitroActive ? 0.08 : 0)));
+  return { gear, rpm };
 }
 
 export function stepVehiclePhysics(
@@ -175,261 +190,191 @@ export function stepVehiclePhysics(
   const events: PhysicsStepEvents = {
     bankedDriftScore: 0,
     driftChainBroken: false,
-    landedJumpMeters: 0,
-    landedJumpBonus: 0,
+    crossedStartLine: false,
+    wallHit: false,
   };
 
-  state.impactIntensity = Math.max(0, state.impactIntensity - dt * 3.5);
+  state.impactIntensity = Math.max(0, state.impactIntensity - dt * 3.8);
+  state.wallRubIntensity = Math.max(0, state.wallRubIntensity - dt * 5.0);
 
-  // 当前朝向的前进单位向量与右向单位向量
+  const prevFrac = state.lapFraction;
+
+  // 当前朝向的前进 / 右向单位向量
   const fwdX = -Math.sin(state.yaw);
   const fwdZ = -Math.cos(state.yaw);
   const rightX = Math.cos(state.yaw);
   const rightZ = -Math.sin(state.yaw);
 
   let vForward = state.vx * fwdX + state.vz * fwdZ;
-  let vLateral = state.vx * rightX + state.vz * rightZ;
+  const vLateral = state.vx * rightX + state.vz * rightZ;
 
-  // 平滑可视化前轮转角
+  // 平滑可视化前轮转向角
   const targetSteer = Math.max(-1, Math.min(1, input.steer));
-  state.steerVisual += (targetSteer - state.steerVisual) * Math.min(1, dt * 14);
+  state.steerVisual += (targetSteer - state.steerVisual) * Math.min(1, dt * 13);
 
-  // 氮气消耗与自动回充
+  // 氮气消耗与漂移自动回充
   const wantsNitro = input.nitro && input.throttle > 0.1 && state.nitro > 1.5;
   state.nitroActive = wantsNitro;
   if (wantsNitro) {
-    state.nitro = Math.max(0, state.nitro - dt * 26);
+    state.nitro = Math.max(0, state.nitro - dt * 25);
   } else {
-    const passiveRegen = state.drifting ? 15 : !state.grounded ? 12 : 6.5;
-    state.nitro = Math.min(100, state.nitro + dt * passiveRegen);
+    state.nitro = Math.min(100, state.nitro + dt * (state.drifting ? 16 : 6.2));
   }
 
-  const surfaceFactor =
-    state.surface === "offroad" ? car.offroadFactor : state.surface === "water" ? 0.45 : 1.0;
-  const topSpeed = (car.maxSpeed + (state.nitroActive ? car.nitroBonusSpeed : 0)) * surfaceFactor;
+  // 轻微路肩抓地差异（驶上外缘路肩会有微弱减速）
+  const onShoulder = Math.abs(state.roadOffset) > ROAD_HALF_WIDTH - 0.5;
+  const shoulderDrag = onShoulder ? 0.55 : 0.2;
+  const topSpeed = car.maxSpeed + (state.nitroActive ? car.nitroBonusSpeed : 0);
 
-  if (state.grounded) {
-    // 加速与制动
-    if (input.throttle > 0) {
-      const speedRatio = Math.max(0, vForward / Math.max(1, topSpeed));
-      const torqueCurve = Math.max(0.18, 1 - speedRatio * 0.72);
-      const boost = state.nitroActive ? car.nitroAccel : 0;
-      vForward += (car.accel * torqueCurve * input.throttle + boost) * dt;
-    }
+  // 加速与制动（含温和坡度重力影响，上坡更有扭矩感，下坡速度更澎湃）
+  const slopeAccel = -Math.sin(state.roadPitch) * 6.5;
+  vForward += slopeAccel * dt;
 
-    if (input.brake > 0) {
-      if (vForward > 1.5) {
-        vForward = Math.max(0, vForward - car.brake * input.brake * dt);
-      } else {
-        vForward = Math.max(-24, vForward - car.accel * 0.58 * input.brake * dt);
-      }
-    }
+  if (input.throttle > 0) {
+    const speedRatio = Math.max(0, vForward / Math.max(1, topSpeed));
+    const torqueCurve = Math.max(0.2, 1 - speedRatio * 0.68);
+    const boost = state.nitroActive ? car.nitroAccel : 0;
+    vForward += (car.accel * torqueCurve * input.throttle + boost) * dt;
+  }
 
-    if (input.handbrake) {
-      vForward *= Math.max(0, 1 - dt * 0.9);
-    }
-
-    // 空气阻力与滚动阻力
-    const drag = state.surface === "offroad" ? 0.55 : state.surface === "water" ? 2.4 : 0.22;
-    if (input.throttle <= 0 && input.brake <= 0) {
-      vForward *= Math.max(0, 1 - (drag + 0.35) * dt);
+  if (input.brake > 0) {
+    if (vForward > 1.2) {
+      vForward = Math.max(0, vForward - car.brake * input.brake * dt);
     } else {
-      vForward *= Math.max(0, 1 - drag * 0.45 * dt);
+      vForward = Math.max(-22, vForward - car.accel * 0.55 * input.brake * dt);
     }
-
-    // 限速柔化
-    if (vForward > topSpeed) {
-      vForward += (topSpeed - vForward) * Math.min(1, dt * 3.5);
-    }
-
-    // 转向与漂移横摆角速度
-    const speedAbs = Math.hypot(vForward, vLateral);
-    const steerAuthority = Math.min(1, speedAbs / 8) * (1 / (1 + speedAbs * 0.0085));
-    const dirSign = vForward >= -0.2 ? 1 : -1;
-    const driftTurnBoost = input.handbrake ? 1.42 : 1.0;
-    const targetAngVel = targetSteer * car.steerRate * steerAuthority * driftTurnBoost * dirSign;
-    state.angularVel += (targetAngVel - state.angularVel) * Math.min(1, dt * 11);
-    state.yaw += state.angularVel * dt;
-
-    // 漂移 vs 正常抓地力的侧向速度衰减
-    const effectiveGrip = input.handbrake
-      ? car.driftGrip
-      : state.surface === "offroad"
-        ? car.grip * 0.62
-        : car.grip;
-
-    // 旋转车体后，重新投影保持惯性滑行感（这就是“甩尾”物理来源）
-    const nextFwdX = -Math.sin(state.yaw);
-    const nextFwdZ = -Math.cos(state.yaw);
-    const nextRightX = Math.cos(state.yaw);
-    const nextRightZ = -Math.sin(state.yaw);
-
-    // 由旧局部速度合成世界速度，再投影到新朝向
-    const worldVx = fwdX * vForward + rightX * vLateral;
-    const worldVz = fwdZ * vForward + rightZ * vLateral;
-    let newFwd = worldVx * nextFwdX + worldVz * nextFwdZ;
-    let newLat = worldVx * nextRightX + worldVz * nextRightZ;
-
-    // 侧向抓地力收敛侧滑速度
-    const lateralDamp = Math.exp(-effectiveGrip * dt);
-    newLat *= lateralDamp;
-
-    // 手刹漂移时维持一定向前的推进动量，手感更爽快像 Forza
-    if (input.handbrake && Math.abs(newLat) > 4 && input.throttle > 0.2) {
-      newFwd += Math.abs(newLat) * 0.12 * dt;
-    }
-
-    state.vx = nextFwdX * newFwd + nextRightX * newLat;
-    state.vz = nextFwdZ * newFwd + nextRightZ * newLat;
-    vForward = newFwd;
-    vLateral = newLat;
-  } else {
-    // 空中微调姿态
-    state.yaw += targetSteer * 0.45 * dt;
-    state.vx *= 1 - 0.05 * dt;
-    state.vz *= 1 - 0.05 * dt;
-    state.vy -= GRAVITY * dt;
   }
+
+  if (input.handbrake) {
+    vForward *= Math.max(0, 1 - dt * 0.85);
+  }
+
+  // 空气阻力与滚动阻力
+  if (input.throttle <= 0 && input.brake <= 0) {
+    vForward *= Math.max(0, 1 - (shoulderDrag + 0.34) * dt);
+  } else {
+    vForward *= Math.max(0, 1 - shoulderDrag * 0.42 * dt);
+  }
+
+  if (vForward > topSpeed) {
+    vForward += (topSpeed - vForward) * Math.min(1, dt * 3.8);
+  }
+
+  // 速度自适应转向 + 漂移横摆惯性
+  const speedAbs = Math.hypot(vForward, vLateral);
+  const steerAuthority = Math.min(1, speedAbs / 7.5) * (1 / (1 + speedAbs * 0.009));
+  const dirSign = vForward >= -0.2 ? 1 : -1;
+  const driftTurnBoost = input.handbrake ? 1.44 : 1.0;
+  const targetAngVel = targetSteer * car.steerRate * steerAuthority * driftTurnBoost * dirSign;
+  state.angularVel += (targetAngVel - state.angularVel) * Math.min(1, dt * 11.5);
+  state.yaw += state.angularVel * dt;
+
+  // 重新投影速度以形成真实的漂移侧滑角
+  const nextFwdX = -Math.sin(state.yaw);
+  const nextFwdZ = -Math.cos(state.yaw);
+  const nextRightX = Math.cos(state.yaw);
+  const nextRightZ = -Math.sin(state.yaw);
+
+  const worldVx = fwdX * vForward + rightX * vLateral;
+  const worldVz = fwdZ * vForward + rightZ * vLateral;
+  let newFwd = worldVx * nextFwdX + worldVz * nextFwdZ;
+  let newLat = worldVx * nextRightX + worldVz * nextRightZ;
+
+  const effectiveGrip = input.handbrake ? car.driftGrip : onShoulder ? car.grip * 0.78 : car.grip;
+  newLat *= Math.exp(-effectiveGrip * dt);
+
+  if (input.handbrake && Math.abs(newLat) > 4 && input.throttle > 0.2) {
+    newFwd += Math.abs(newLat) * 0.1 * dt;
+  }
+
+  state.vx = nextFwdX * newFwd + nextRightX * newLat;
+  state.vz = nextFwdZ * newFwd + nextRightZ * newLat;
 
   // 推进位置
   state.x += state.vx * dt;
   state.z += state.vz * dt;
-  state.y += state.vy * dt;
 
-  // 地图外边界柔性反弹
-  let collided = false;
-  if (state.x < -WORLD_HALF_EXTENT) {
-    state.x = -WORLD_HALF_EXTENT;
-    state.vx = Math.abs(state.vx) * 0.45;
-    collided = true;
-  } else if (state.x > WORLD_HALF_EXTENT) {
-    state.x = WORLD_HALF_EXTENT;
-    state.vx = -Math.abs(state.vx) * 0.45;
-    collided = true;
-  }
-  if (state.z < -WORLD_HALF_EXTENT) {
-    state.z = -WORLD_HALF_EXTENT;
-    state.vz = Math.abs(state.vz) * 0.45;
-    collided = true;
-  } else if (state.z > WORLD_HALF_EXTENT) {
-    state.z = WORLD_HALF_EXTENT;
-    state.vz = -Math.abs(state.vz) * 0.45;
-    collided = true;
-  }
+  // 投影回 3.6 km 山湖公路，处理连续金属护栏柔和碰撞滑移
+  const roadInfo = queryClosestRoad(state.x, state.z, state.roadSampleIndex);
+  const maxAllowedOffset = GUARDRAIL_OFFSET - CAR_HALF_WIDTH;
 
-  // 建筑与巨岩 AABB 滑移碰撞（绝不卡死）
-  for (const ob of WORLD_OBSTACLES) {
-    const dx = state.x - ob.x;
-    const dz = state.z - ob.z;
-    const limX = ob.halfW + CAR_COLLISION_RADIUS;
-    const limZ = ob.halfD + CAR_COLLISION_RADIUS;
-    if (Math.abs(dx) < limX && Math.abs(dz) < limZ && state.y < ob.height + 1.5) {
-      const penX = limX - Math.abs(dx);
-      const penZ = limZ - Math.abs(dz);
-      if (penX < penZ) {
-        const sign = dx >= 0 ? 1 : -1;
-        state.x = ob.x + sign * limX;
-        state.vx = sign * Math.max(3, Math.abs(state.vx) * 0.3);
-        state.vz *= 0.82;
-      } else {
-        const sign = dz >= 0 ? 1 : -1;
-        state.z = ob.z + sign * limZ;
-        state.vz = sign * Math.max(3, Math.abs(state.vz) * 0.3);
-        state.vx *= 0.82;
-      }
-      collided = true;
-    }
-  }
+  if (Math.abs(roadInfo.signedOffset) > maxAllowedOffset) {
+    const sign = roadInfo.signedOffset >= 0 ? 1 : -1;
+    const clampedOffset = sign * maxAllowedOffset;
+    const s = roadInfo.sample;
 
-  if (collided) {
-    const impactSpeed = Math.hypot(state.vx, state.vz);
-    state.impactIntensity = Math.min(1, Math.max(state.impactIntensity, impactSpeed / 45));
-    // 严重撞击打断当前漂移连击
-    if (impactSpeed > 18 && state.driftPoints > 0) {
-      state.driftPoints = 0;
-      state.driftMultiplier = 1;
-      state.driftChainTimer = 0;
-      events.driftChainBroken = true;
-    }
-  }
+    // 柔和回拉至护栏内侧
+    state.x = s.x + s.nx * clampedOffset;
+    state.z = s.z + s.nz * clampedOffset;
 
-  // 地形高度贴合与跳台腾空检测
-  const ground = queryGround(state.x, state.z);
-  state.surface = ground.surface;
+    // 速度沿护栏切线滑移，消去向外法向分量（绝不卡墙）
+    const vAlong = state.vx * s.tx + state.vz * s.tz;
+    const vNormal = state.vx * s.nx + state.vz * s.nz;
+    if (vNormal * sign > 0) {
+      const impact = Math.abs(vNormal);
+      const damp = impact > 14 ? 0.78 : 0.91;
+      const bounceNormal = -sign * Math.min(4.5, impact * 0.22);
+      state.vx = s.tx * vAlong * damp + s.nx * bounceNormal;
+      state.vz = s.tz * vAlong * damp + s.nz * bounceNormal;
 
-  const wasGrounded = state.grounded;
-  if (state.y <= ground.height + 0.08 && state.vy <= 0.5) {
-    state.y = ground.height;
-    if (!wasGrounded && state.airTime > 0.35) {
-      const dist = Math.hypot(state.x - state.airStartX, state.z - state.airStartZ);
-      if (dist >= 12) {
-        events.landedJumpMeters = Math.round(dist);
-        events.landedJumpBonus = Math.round(dist * 18);
-        state.driftPoints += events.landedJumpBonus;
-        state.driftChainTimer = 2.6;
-        state.impactIntensity = Math.max(state.impactIntensity, 0.35);
+      state.wallRubIntensity = Math.min(1, Math.max(state.wallRubIntensity, impact / 22));
+      state.impactIntensity = Math.min(1, Math.max(state.impactIntensity, impact / 32));
+      events.wallHit = true;
+
+      if (impact > 15 && state.driftPoints > 0) {
+        state.driftPoints = 0;
+        state.driftMultiplier = 1;
+        state.driftChainTimer = 0;
+        events.driftChainBroken = true;
       }
     }
-    state.vy = 0;
-    state.grounded = true;
-    state.airTime = 0;
-
-    // 驶过跳台坡面时赋予向上弹射速度
-    if (ground.inRamp && vForward > 16) {
-      const rampFwdX = -Math.sin(ground.rampYaw);
-      const rampFwdZ = -Math.cos(ground.rampYaw);
-      const align = Math.max(0, state.vx * rampFwdX + state.vz * rampFwdZ);
-      if (align > 14) {
-        const launchVy = align * ground.rampSlope * 1.15;
-        if (launchVy > 5.5) {
-          state.vy = launchVy;
-          state.grounded = false;
-          state.airStartX = state.x;
-          state.airStartZ = state.z;
-          state.airTime = 0;
-        }
-      }
-    }
-  } else {
-    if (wasGrounded) {
-      state.airStartX = state.x;
-      state.airStartZ = state.z;
-      state.airTime = 0;
-    }
-    state.grounded = false;
-    state.airTime += dt;
   }
 
-  // 重新计算最终速度与侧滑角
-  const finalFwdX = -Math.sin(state.yaw);
-  const finalFwdZ = -Math.cos(state.yaw);
-  const finalRightX = Math.cos(state.yaw);
-  const finalRightZ = -Math.sin(state.yaw);
-  const finalFwd = state.vx * finalFwdX + state.vz * finalFwdZ;
-  const finalLat = state.vx * finalRightX + state.vz * finalRightZ;
-  const totalHorizSpeed = Math.hypot(state.vx, state.vz);
+  // 更新最终公路高程、倾角与分段进度
+  const finalRoad = queryClosestRoad(state.x, state.z, roadInfo.sampleIndex);
+  state.roadSampleIndex = finalRoad.sampleIndex;
+  state.roadOffset = finalRoad.signedOffset;
+  state.lapFraction = finalRoad.sample.frac;
+  state.sectorIndex = finalRoad.sample.sectorIndex;
+  state.y = finalRoad.roadY + 0.02;
+
+  // 检测顺向冲过起点/终点龙门（从 >0.88 跨越至 <0.12）
+  if (prevFrac > 0.88 && state.lapFraction < 0.12 && newFwd > 3) {
+    events.crossedStartLine = true;
+  }
+
+  // 计算车辆朝向下的真实坡度与横向倾角
+  const alignDot = nextFwdX * finalRoad.sample.tx + nextFwdZ * finalRoad.sample.tz;
+  const targetRoadPitch = finalRoad.pitch * alignDot;
+  const targetRoadBank = finalRoad.bank * alignDot;
+  state.roadPitch += (targetRoadPitch - state.roadPitch) * Math.min(1, dt * 10);
+  state.roadBank += (targetRoadBank - state.roadBank) * Math.min(1, dt * 10);
+
+  // 最终速度与挡位转速
+  const finalFwd = state.vx * nextFwdX + state.vz * nextFwdZ;
+  const finalLat = state.vx * nextRightX + state.vz * nextRightZ;
+  const totalSpeed = Math.hypot(state.vx, state.vz);
 
   state.speed = finalFwd;
-  state.speedKmh = Math.round(totalHorizSpeed * SPEED_TO_KMH);
-  state.wheelSpin += finalFwd * dt * 2.2;
+  state.speedKmh = Math.round(totalSpeed * SPEED_TO_KMH);
+  state.wheelSpin += finalFwd * dt * 2.55;
 
   const { gear, rpm } = computeGearAndRpm(finalFwd, car.maxSpeed, state.nitroActive);
   state.gear = gear;
   state.rpm = rpm;
 
-  // 漂移状态判定与连续积分链
-  const slipAngle = totalHorizSpeed > 8 ? Math.atan2(finalLat, Math.max(1, Math.abs(finalFwd))) : 0;
+  // 漂移连击判定（1x–5x）
+  const slipAngle = totalSpeed > 9 ? Math.atan2(finalLat, Math.max(1, Math.abs(finalFwd))) : 0;
   state.driftAngle = slipAngle;
-  const isDriftingNow =
-    state.grounded && totalHorizSpeed > 13 && Math.abs(slipAngle) > 0.19 && finalFwd > 5;
+  const isDriftingNow = totalSpeed > 14 && Math.abs(slipAngle) > 0.18 && finalFwd > 6;
   state.drifting = isDriftingNow;
 
   if (isDriftingNow) {
-    const angleWeight = Math.min(1.8, Math.abs(slipAngle) * 1.6);
-    const speedWeight = Math.min(2.5, totalHorizSpeed / 26);
-    const earned = Math.round(angleWeight * speedWeight * 165 * dt);
+    const angleWeight = Math.min(1.85, Math.abs(slipAngle) * 1.65);
+    const speedWeight = Math.min(2.5, totalSpeed / 25);
+    const earned = Math.round(angleWeight * speedWeight * 175 * dt);
     state.driftPoints += Math.max(1, earned);
-    state.driftChainTimer = 2.2;
+    state.driftChainTimer = 2.3;
     state.driftMultiplier = Math.min(5, 1 + Math.floor(state.driftPoints / 1200));
   } else if (state.driftPoints > 0) {
     state.driftChainTimer -= dt;
@@ -441,21 +386,87 @@ export function stepVehiclePhysics(
     }
   }
 
-  // 车身动态侧倾与俯仰
-  const targetRoll = state.grounded
-    ? Math.max(-0.14, Math.min(0.14, -finalLat * 0.008 - targetSteer * 0.04))
-    : 0;
-  const targetPitch = !state.grounded
-    ? Math.max(-0.35, Math.min(0.35, state.vy * 0.025))
-    : ground.inRamp
-      ? 0.2
-      : input.throttle > 0 && state.nitroActive
-        ? 0.055
-        : input.brake > 0 && finalFwd > 5
-          ? -0.055
+  // 动态悬架俯仰（加速抬头 / 刹车点头）与侧倾（弯道重心转移 + 路面倾角）
+  const suspRoll = Math.max(-0.085, Math.min(0.085, -finalLat * 0.0055 - targetSteer * 0.028));
+  const suspPitch =
+    input.throttle > 0 && state.nitroActive
+      ? 0.038
+      : input.throttle > 0 && finalFwd < topSpeed * 0.8
+        ? 0.018
+        : input.brake > 0 && finalFwd > 4
+          ? -0.042
           : 0;
-  state.bodyRoll += (targetRoll - state.bodyRoll) * Math.min(1, dt * 10);
-  state.bodyPitch += (targetPitch - state.bodyPitch) * Math.min(1, dt * 8);
+
+  state.bodyRoll += (state.roadBank + suspRoll - state.bodyRoll) * Math.min(1, dt * 11);
+  state.bodyPitch += (state.roadPitch + suspPitch - state.bodyPitch) * Math.min(1, dt * 10);
 
   return events;
+}
+
+/** 按时间插值采样幽灵车位姿 */
+export function sampleGhostAtTime(ghost: GhostRun, elapsedMs: number): GhostFrame | null {
+  const frames = ghost.frames;
+  if (frames.length === 0) return null;
+  const first = frames[0];
+  const last = frames[frames.length - 1];
+  if (!first || !last) return null;
+  if (elapsedMs <= first.t) return first;
+  if (elapsedMs >= last.t) return last;
+
+  let lo = 0;
+  let hi = frames.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    const f = frames[mid];
+    if (f && f.t <= elapsedMs) lo = mid;
+    else hi = mid;
+  }
+
+  const a = frames[lo] as GhostFrame;
+  const b = frames[hi] as GhostFrame;
+  const span = Math.max(1, b.t - a.t);
+  const t = Math.max(0, Math.min(1, (elapsedMs - a.t) / span));
+
+  // 最短角度差插值 yaw
+  let dYaw = b.yaw - a.yaw;
+  while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+  while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+
+  return {
+    t: elapsedMs,
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+    yaw: a.yaw + dYaw * t,
+    pitch: a.pitch + (b.pitch - a.pitch) * t,
+    roll: a.roll + (b.roll - a.roll) * t,
+    frac: a.frac + (b.frac - a.frac) * t,
+  };
+}
+
+/** 计算当前圈速与最佳幽灵车在相同路段进度下的实时时间差（负数=领先，正数=落后） */
+export function computeGhostDeltaMs(
+  ghost: GhostRun | null,
+  currentFrac: number,
+  currentElapsedMs: number,
+): number | null {
+  if (!ghost || ghost.frames.length < 4) return null;
+  if (currentFrac < 0.01 || currentFrac > 0.995) return null;
+
+  for (let i = 1; i < ghost.frames.length; i++) {
+    const a = ghost.frames[i - 1];
+    const b = ghost.frames[i];
+    if (!a || !b) continue;
+    if (currentFrac >= a.frac && currentFrac <= b.frac) {
+      const span = Math.max(1e-5, b.frac - a.frac);
+      const t = (currentFrac - a.frac) / span;
+      const ghostTimeAtFrac = a.t + (b.t - a.t) * t;
+      return Math.round(currentElapsedMs - ghostTimeAtFrac);
+    }
+  }
+  return null;
+}
+
+export function getSampleCount(): number {
+  return ROAD_SAMPLES.length;
 }

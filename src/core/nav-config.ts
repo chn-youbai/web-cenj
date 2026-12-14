@@ -224,9 +224,9 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
   },
   {
     id: "horizon",
-    label: "霓虹地平线",
+    label: "地平线",
     shortLabel: "地平线",
-    subtitle: "霓虹夜景 3D 开放公路 · 漂移测速",
+    subtitle: "暮光湖环线 3.6km · 旗舰超跑",
     href: "./horizon.html",
     group: "playground",
     keywords: [
