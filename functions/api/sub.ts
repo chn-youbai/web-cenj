@@ -42,7 +42,8 @@ async function relayBajie(
     const res = await fetch(upstream.href, {
       method: head ? "HEAD" : "GET",
       headers: { "User-Agent": userAgent, Accept: "*/*" },
-      redirect: "error",
+      // 不跟随上游跳转，避免把订阅令牌发送到其他地址。
+      redirect: "manual",
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok || res.headers.get("content-type")?.includes("text/html")) {

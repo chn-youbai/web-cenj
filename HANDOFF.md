@@ -1,6 +1,6 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-15，基于 `main` 的 `86a3755`，新增八戒私人订阅中继。
+> **最近核对**：2026-12-15，基于 `main` 的 `1ac36b5`，修复八戒订阅中继的 Cloudflare 兼容性。
 > **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、129 个用例），本地打包的代理已只读连通线上点赞、方块世界列表和网盘。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
@@ -199,7 +199,7 @@ npm run format && npm run check
 | `/api/horizon` | `GET`, `POST` | 公开（匿名提交与查询） | 地平线全站 D1 竞速排行榜（`speed_trap` 测速、`drift_score` 漂移连击、`lap_time` 环道单圈前 10 榜与自动前 50 裁剪） |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
-八戒永久中继使用 `/api/sub?type=bajie&key=<独立中继密钥>`。D1 的 `private_sub_sources` 保存上游 URL 和中继密钥，`id` 为 `bajie`。表尚未配置或密钥错误时拒绝访问。上游必须支持可验证的 HTTPS，禁用重定向并设置 10 秒超时。EdgeOne 上使用 `format=v2ray` 显式选择 v2ray 格式。
+八戒永久中继使用 `/api/sub?type=bajie&key=<独立中继密钥>`。D1 的 `private_sub_sources` 保存上游 URL 和中继密钥，`id` 为 `bajie`。表尚未配置或密钥错误时拒绝访问。上游使用八戒官方面板域名的 HTTPS 接口。Cloudflare Fetch 使用 `redirect: "manual"`，将重定向视为失败，并设置 10 秒超时。EdgeOne 上使用 `format=v2ray` 显式选择 v2ray 格式。
 
 ### D1 数据库初始化与词库脚本（[`data/schema.sql`](./data/schema.sql)）
 D1 核心表：`textbook_words`、`word_derivatives`、`site_stats`、`videos`、`clash_control`、`recite_sync`、`guestbook_messages`，以及按需幂等自动创建的网盘表（`pan_files`、`pan_blobs`、`pan_folders`、`pan_api_keys`、`pan_meta`、`pan_clips` via [`ensurePanTables`](./functions/_lib/db.ts) & [`ensurePanClipsTable`](./functions/_lib/db.ts)）、画廊媒体表（`media_items`、`media_blobs`、`media_thumbs`、`media_meta` via [`ensureGalleryTables`](./functions/_lib/db.ts)）、临时订阅链接表 `sub_temp_links`（[`ensureSubLinksTable`](./functions/_lib/db.ts)）、外卖账本表 `takeout_ledger`（[`ensureTakeoutTable`](./functions/_lib/db.ts)）、方块世界公共沙盒表 `voxel_worlds` / `voxel_blocks`（[`ensureVoxelTables`](./functions/_lib/db.ts)）、游乐场小游戏纪录表 `game_records`（[`ensureGameRecordsTable`](./functions/_lib/db.ts)）、签名展板表 `sign_board_meta` / `sign_strokes`（[`ensureSignTables`](./functions/_lib/db.ts)）与地平线排行榜表 `horizon_scores`（[`ensureHorizonTables`](./functions/_lib/db.ts)）。初始化与词库维护命令：

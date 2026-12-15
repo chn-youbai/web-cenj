@@ -285,7 +285,7 @@ it("requires a private Bajie key before contacting the configured upstream", asy
     const res = await route(`&key=${key}&format=v2ray`);
     expect(fetcher).toHaveBeenCalledWith(
       upstreamUrl,
-      expect.objectContaining({ redirect: "error" }),
+      expect.objectContaining({ redirect: "manual" }),
     );
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(res.headers.get("Content-Type")).toContain("text/plain");
