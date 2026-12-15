@@ -261,3 +261,36 @@ describe("functions /api/sub-links and /api/sub temporary links", () => {
     }
   });
 });
+
+it("requires a private Bajie key before contacting the configured upstream", async () => {
+  const { vi } = await import("vitest");
+  const key = "a".repeat(48);
+  const upstreamUrl = "https://example.net/sub";
+  const db = {
+    prepare() {
+      return {
+        bind: () => ({ first: async () => ({ upstream_url: upstreamUrl, relay_key: key }) }),
+      };
+    },
+  } as unknown as D1Database;
+  const route = (query: string) =>
+    handleSub(
+      makeCtx(new Request(`https://example.com/api/sub?type=bajie${query}`), { DB: db }).ctx,
+    );
+  const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("proxies: []"));
+  try {
+    expect((await route("")).status).toBe(403);
+    expect((await route(`&key=${"b".repeat(48)}`)).status).toBe(403);
+    expect(fetcher).not.toHaveBeenCalled();
+    const res = await route(`&key=${key}&format=v2ray`);
+    expect(fetcher).toHaveBeenCalledWith(
+      upstreamUrl,
+      expect.objectContaining({ redirect: "error" }),
+    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(res.headers.get("Content-Type")).toContain("text/plain");
+    expect(await res.text()).toBe("proxies: []");
+  } finally {
+    fetcher.mockRestore();
+  }
+});

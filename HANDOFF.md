@@ -1,7 +1,7 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-15，基于 `main` 的 `da75aec`，新增地平线扩展任务书，仅更新文档。
-> **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、128 个用例），本地打包的代理已只读连通线上点赞、方块世界列表和网盘。
+> **最近核对**：2026-12-15，基于 `main` 的 `86a3755`，新增八戒私人订阅中继。
+> **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、129 个用例），本地打包的代理已只读连通线上点赞、方块世界列表和网盘。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -199,6 +199,8 @@ npm run format && npm run check
 | `/api/horizon` | `GET`, `POST` | 公开（匿名提交与查询） | 地平线全站 D1 竞速排行榜（`speed_trap` 测速、`drift_score` 漂移连击、`lap_time` 环道单圈前 10 榜与自动前 50 裁剪） |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
+八戒永久中继使用 `/api/sub?type=bajie&key=<独立中继密钥>`。D1 的 `private_sub_sources` 保存上游 URL 和中继密钥，`id` 为 `bajie`。表尚未配置或密钥错误时拒绝访问。上游必须支持可验证的 HTTPS，禁用重定向并设置 10 秒超时。EdgeOne 上使用 `format=v2ray` 显式选择 v2ray 格式。
+
 ### D1 数据库初始化与词库脚本（[`data/schema.sql`](./data/schema.sql)）
 D1 核心表：`textbook_words`、`word_derivatives`、`site_stats`、`videos`、`clash_control`、`recite_sync`、`guestbook_messages`，以及按需幂等自动创建的网盘表（`pan_files`、`pan_blobs`、`pan_folders`、`pan_api_keys`、`pan_meta`、`pan_clips` via [`ensurePanTables`](./functions/_lib/db.ts) & [`ensurePanClipsTable`](./functions/_lib/db.ts)）、画廊媒体表（`media_items`、`media_blobs`、`media_thumbs`、`media_meta` via [`ensureGalleryTables`](./functions/_lib/db.ts)）、临时订阅链接表 `sub_temp_links`（[`ensureSubLinksTable`](./functions/_lib/db.ts)）、外卖账本表 `takeout_ledger`（[`ensureTakeoutTable`](./functions/_lib/db.ts)）、方块世界公共沙盒表 `voxel_worlds` / `voxel_blocks`（[`ensureVoxelTables`](./functions/_lib/db.ts)）、游乐场小游戏纪录表 `game_records`（[`ensureGameRecordsTable`](./functions/_lib/db.ts)）、签名展板表 `sign_board_meta` / `sign_strokes`（[`ensureSignTables`](./functions/_lib/db.ts)）与地平线排行榜表 `horizon_scores`（[`ensureHorizonTables`](./functions/_lib/db.ts)）。初始化与词库维护命令：
 ```bash
@@ -215,6 +217,7 @@ python scripts/verify_vocab.py
 - **待开发**：新赛道和独立车模的建议方案见[地平线扩展任务书](./docs/Gemini-Carbon-Horizon.md)。
 
 - **已完成并已验证通过的功能**：
+  - 八戒可通过独立密钥访问私人订阅中继，两站共用 D1 配置。
   - 增加 EdgeOne API 代理和上传直连，沿用原有数据库与文件存储，无需迁移或重新初始化。
   - 全站 15 个 MPA 入口迁移与全栈 TypeScript 强类型改造。
   - 首页 Claude 纸感布局：6 时段日出日落精细问候（无个人姓名）、Omnibox 即输即查（支持 `/api/vocab` 失败时降级读 `./data/vocab.json`）、心形点赞胶囊、桌面与手机顶部主题切换按钮。
@@ -319,5 +322,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 27 文件 128 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 27 文件 129 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

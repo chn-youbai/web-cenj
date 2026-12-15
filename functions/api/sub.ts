@@ -1,3 +1,4 @@
+import { safeEqual } from "../_lib/auth";
 import { ensureSubLinksTable, getClashPayloadJson } from "../_lib/db";
 import { type Env, getEnvString } from "../_lib/env";
 import { getErrorMessage, noContentOptions } from "../_lib/http";
@@ -12,6 +13,55 @@ interface TempLinkRow {
   max_uses: number | null;
   used_count: number;
   revoked: number;
+}
+
+async function relayBajie(
+  db: D1Database | undefined,
+  key: string,
+  head: boolean,
+  userAgent: string,
+  isV2ray: boolean,
+): Promise<Response> {
+  const headers = new Headers({ "Cache-Control": "private, no-store" });
+  const error = (message: string, status: number) =>
+    new Response(head ? null : message, { status, headers });
+  if (!db || !/^[0-9a-f]{48}$/.test(key)) return error("订阅链接无效", 403);
+
+  try {
+    const config = await db
+      .prepare("SELECT upstream_url, relay_key FROM private_sub_sources WHERE id = ?")
+      .bind("bajie")
+      .first<{ upstream_url: string; relay_key: string }>();
+    if (!config || !safeEqual(key, config.relay_key)) return error("订阅链接无效", 403);
+
+    const upstream = new URL(config.upstream_url);
+    if (upstream.protocol !== "https:" || upstream.username || upstream.password) {
+      return error("八戒上游地址配置有误", 502);
+    }
+
+    const res = await fetch(upstream.href, {
+      method: head ? "HEAD" : "GET",
+      headers: { "User-Agent": userAgent, Accept: "*/*" },
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok || res.headers.get("content-type")?.includes("text/html")) {
+      return error("八戒上游未返回有效订阅", 502);
+    }
+
+    headers.set("Content-Type", isV2ray ? "text/plain; charset=utf-8" : "text/yaml; charset=utf-8");
+    for (const name of [
+      "subscription-userinfo",
+      "profile-update-interval",
+      "content-disposition",
+    ]) {
+      const value = res.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    return new Response(head ? null : res.body, { headers });
+  } catch {
+    return error("暂时无法连接八戒订阅上游", 502);
+  }
 }
 
 export const onRequest: PagesFunction<Env> = async (context) => {
@@ -101,6 +151,19 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     : clientUA.toLowerCase().includes("clash")
       ? clientUA
       : CLASH_UA;
+
+  if (airportType === "bajie") {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response(null, { status: 405, headers: { Allow: "GET, HEAD, OPTIONS" } });
+    }
+    return relayBajie(
+      env.DB,
+      url.searchParams.get("key") || "",
+      request.method === "HEAD",
+      upstreamUA,
+      isV2rayClient,
+    );
+  }
 
   if (airportType === "djjc" || airportType === "dingji") {
     const d1Config = await getClashPayloadJson<{ token?: string }>(env.DB, "djjc_config");
