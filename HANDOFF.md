@@ -1,6 +1,6 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-15，基于 `main` 的 `9635fe3`，为 EdgeOne 站点接入原 Cloudflare Pages 后端。
+> **最近核对**：2026-12-15，基于 `main` 的 `da75aec`，新增地平线扩展任务书，仅更新文档。
 > **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、128 个用例），本地打包的代理已只读连通线上点赞、方块世界列表和网盘。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
@@ -104,6 +104,7 @@ web-cenj/
 │                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sign, sub,
 │                                 # sub-links, subscription, takeout, upload-asset, video, videos, vocab, voxel, [[catchall]]
 │
+├── docs/Gemini-Carbon-Horizon.md  # 地平线新地图与新车开发任务书
 ├── data/
 │   ├── schema.sql                # D1 7 张表建表 SQL
 │   ├── vocab.json                # 1.1 万词离线词库（Vite dev/build 自动复制到 /data/）
@@ -211,6 +212,8 @@ python scripts/verify_vocab.py
 
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
+- **待开发**：新赛道和独立车模的建议方案见[地平线扩展任务书](./docs/Gemini-Carbon-Horizon.md)。
+
 - **已完成并已验证通过的功能**：
   - 增加 EdgeOne API 代理和上传直连，沿用原有数据库与文件存储，无需迁移或重新初始化。
   - 全站 15 个 MPA 入口迁移与全栈 TypeScript 强类型改造。
@@ -300,6 +303,8 @@ python scripts/verify_vocab.py
 ---
 
 ## 6. 给下一个 Agent 的首步行动指令
+
+接手赛车扩展时，先读 [Gemini Carbon 任务书](./docs/Gemini-Carbon-Horizon.md)，核对当前车模、赛道和存档结构。
 
 双站回归检查：对比 `cenjing.edgeone.dev` 和 `web-cenj.pages.dev` 的 `/api/click`、`/api/voxel?action=worlds`、`/api/pan` 业务结果。仅看 HTTP 200 无法发现 `local_only` 或未绑定数据库。
 
