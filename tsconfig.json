@@ -19,6 +19,7 @@
     }
   },
   "include": [
+    "edge-functions/**/*.ts",
     "src/**/*.ts",
     "shared/**/*.ts",
     "tests/**/*.ts",

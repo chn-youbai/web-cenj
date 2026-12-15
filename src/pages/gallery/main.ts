@@ -1,3 +1,4 @@
+import { storageOrigin } from "@shared/backend";
 import "@/core/fonts";
 import { escapeHtml, optById } from "@/core/dom";
 import { initAppShell } from "@/core/shell";
@@ -440,7 +441,7 @@ function xhrUpload(
 ): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", url, true);
+    xhr.open("POST", storageOrigin(window.location.origin) + url, true);
     for (const [k, v] of Object.entries(headers)) {
       xhr.setRequestHeader(k, v);
     }

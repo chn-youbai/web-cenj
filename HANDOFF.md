@@ -1,7 +1,7 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-14，基于 `main` 的 `4e155fa`，本次修复「方块世界」手机视口高度和转屏时的画布重设。
-> **本地验证**：`npm run check` 通过（26 个测试文件、122 个用例），另用 WebKit 和 Chromium 测试手机视口、工具栏高度变化和横竖屏切换，使用本地离线世界。
+> **最近核对**：2026-12-15，基于 `main` 的 `9635fe3`，为 EdgeOne 站点接入原 Cloudflare Pages 后端。
+> **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、128 个用例），本地打包的代理已只读连通线上点赞、方块世界列表和网盘。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -16,6 +16,7 @@
 - **前端多页应用（Vite 6 MPA）**：纯原生 TypeScript（`strict: true` + `noUncheckedIndexedAccess: true`）+ 模块化 CSS + `@fontsource` 本地打包字体（`Newsreader`、`Noto Serif SC Variable`、`Plus Jakarta Sans`、`IBM Plex Mono`，已移除外部 `fonts.loli.net` CDN 依赖）。无 React/Vue 运行时框架。
 - **全站统一外壳（App Shell & Quick Pick）**：除 `upload.html` 兼容跳转外，14 个页面均通过 `initAppShell({ activePage })` 注入左侧导航栏、移动端顶栏/抽屉、明暗主题自动同步、以及 **VS Code 风格 Quick Pick 全局命令面板（`⌘K` / `⌘⇧P`）**。
 - **边缘后端（Cloudflare Pages Functions）**：位于 [`functions/`](./functions/)，包含全局中间件 `_middleware.ts`、公共库 `_lib/*` 和 28 个 `/api/*` 路由文件（含 `[[catchall]].ts` 兜底），另有独立的 `/dav/*` WebDAV 路由。
+- **EdgeOne Pages**：第二个站点入口，`edge-functions/` 将同源 `/api/*` 转发到 `web-cenj.pages.dev`，两个入口共用 Cloudflare 的鉴权、D1 和 KV。浏览器缓存和离线数据仍按域名隔离。
 - **前后端共享契约**：[`shared/types.ts`](./shared/types.ts) 定义前后端共用数据结构，前后端分别使用 [`tsconfig.json`](./tsconfig.json) 与 [`tsconfig.functions.json`](./tsconfig.functions.json) 校验。
 - **持久化与离线缓存**：
   - **Cloudflare D1 (`DB` / `web-vocab-db`)**：`data/schema.sql` 初始化 7 张基础表，其他业务表由 `functions/_lib/db.ts` 按需创建。基础表覆盖的业务包括词库、词根衍生、站点点击、视频元数据、Clash 与订阅配置、2050 过词同步、秘密留言板。
@@ -59,6 +60,7 @@ web-cenj/
 │   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径）
 │
 ├── shared/
+│   ├── backend.ts                # Cloudflare 后端地址和 EdgeOne 存储直连规则
 │   └── types.ts                  # 前后端共享接口与数据契约
 │
 ├── src/
@@ -93,6 +95,7 @@ web-cenj/
 │   │
 │   └── styles/                   # base.css + shell.css + 各页面独立 CSS（含 voxel.css、sign.css、horizon.css）
 │
+├── edge-functions/api/[[path]].ts # EdgeOne 同源 API 转发入口
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
 │   ├── _lib/                     # auth.ts, db.ts, env.ts, http.ts, pan-auth.ts, pan-storage.ts
@@ -109,7 +112,7 @@ web-cenj/
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
 ├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具
-├── tests/                        # Vitest 单元测试（含 voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
+├── tests/                        # Vitest 单元测试（含 edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
 ├── vite.config.ts                # 15 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
 ├── wrangler.jsonc                # Pages 构建目录 dist + D1 (web-vocab-db) + KV (CLICKS_KV) 绑定配置
@@ -142,6 +145,11 @@ npx wrangler pages dev dist --port 8788
 npm run format && npm run check
 # check 依次执行: biome check . -> tsc 前端 & Functions 双校验 -> vitest run -> vite build
 ```
+
+### EdgeOne Pages 部署
+- `cenjing.edgeone.dev` 使用项目根目录、`npm run build` 和 `dist`。保留独立的 `edge-functions/` 目录，避免平台回退到直接执行依赖 Cloudflare 绑定的 `functions/`。
+- 只在 Cloudflare 配置数据库、KV 和密钥。EdgeOne 通过固定 HTTPS 上游调用原有接口，保留查询参数、必要鉴权头和 Range，禁止共享缓存或自动跟随重定向。
+- EdgeOne 边缘函数请求体上限 1 MB，不支持 PROPFIND。网盘上传、剪贴板图片、图库上传及分片和 WebDAV 地址使用 `storageOrigin` 直连 Cloudflare。若添加自定义域名，需同步更新域名判断与测试。
 
 ### 环境变量与绑定配置（Cloudflare Pages）
 所有密钥**不能写进代码或配置文件**，必须在 **Cloudflare Dashboard → `web-cenj` → Settings → Variables and secrets**（本地用 `.dev.vars`，已被 `.gitignore` 忽略）中注入后，执行 **Retry deployment** 生效：
@@ -204,6 +212,7 @@ python scripts/verify_vocab.py
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
 - **已完成并已验证通过的功能**：
+  - 增加 EdgeOne API 代理和上传直连，沿用原有数据库与文件存储，无需迁移或重新初始化。
   - 全站 15 个 MPA 入口迁移与全栈 TypeScript 强类型改造。
   - 首页 Claude 纸感布局：6 时段日出日落精细问候（无个人姓名）、Omnibox 即输即查（支持 `/api/vocab` 失败时降级读 `./data/vocab.json`）、心形点赞胶囊、桌面与手机顶部主题切换按钮。
   - **首页专属可折叠细长图标窄栏** + 非首页保留标准桌面可折叠侧边栏与手机端顶栏抽屉（已移除侧边栏与手机抽屉内搜索触发框，替换为横线分割 `.app-sidebar-divider`；打开手机抽屉时通过 `drawer-open` 类与遮罩 `touchmove` 拦截锁定背景页面滚动）。
@@ -242,6 +251,8 @@ python scripts/verify_vocab.py
 ---
 
 ## 5. 核心逻辑与高风险避坑指南
+
+**双站部署**：保持 EdgeOne 上游固定为 Cloudflare 源站，避免转回自身。变更请求头时同步检查 CORS 白名单与代理。不要自动重试写操作。
 
 1. **首页专属窄栏 vs 子页标准布局的强耦合（`data-active-page="index"`）**
    - **约束文件**：[`src/core/shell.ts`](./src/core/shell.ts#L74-L165)、[`src/styles/shell.css`](./src/styles/shell.css#L14-L68)。
@@ -290,6 +301,8 @@ python scripts/verify_vocab.py
 
 ## 6. 给下一个 Agent 的首步行动指令
 
+双站回归检查：对比 `cenjing.edgeone.dev` 和 `web-cenj.pages.dev` 的 `/api/click`、`/api/voxel?action=worlds`、`/api/pan` 业务结果。仅看 HTTP 200 无法发现 `local_only` 或未绑定数据库。
+
 方块世界回归检查：用手机深色模式从 390×660 切换到 390×742、844×339，检查根元素、body、main、游戏容器和画布均占满可见区域，菜单、物品栏、进入和暂停可操作。
 
 ### 建议推进路线
@@ -301,5 +314,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 26 文件 122 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 27 文件 128 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

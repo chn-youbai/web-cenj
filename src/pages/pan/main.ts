@@ -1,3 +1,4 @@
+import { storageOrigin } from "@shared/backend";
 import "@/core/fonts";
 import { copyToClipboard, escapeHtml, optById } from "@/core/dom";
 import { initAppShell } from "@/core/shell";
@@ -788,7 +789,7 @@ function xhrUpload(
 ): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", url, true);
+    xhr.open("POST", storageOrigin(window.location.origin) + url, true);
     for (const [k, v] of Object.entries(headers)) {
       xhr.setRequestHeader(k, v);
     }
@@ -998,7 +999,7 @@ function openEditModal(file: PanFileItem): void {
 }
 
 function renderApiDocs(): void {
-  const origin = window.location.origin;
+  const origin = storageOrigin(window.location.origin);
   const davCode = optById("davEndpointCode");
   const uploadCode = optById("uploadSnippetCode");
   const directCode = optById("directLinkSnippetCode");
@@ -1427,7 +1428,7 @@ function bindEvents(): void {
   }
 
   optById("btnCopyDavUrl")?.addEventListener("click", () => {
-    void copyToClipboard(`${window.location.origin}/dav/`).then((ok) => {
+    void copyToClipboard(`${storageOrigin(window.location.origin)}/dav/`).then((ok) => {
       showToast(ok ? "WebDAV 挂载地址已复制" : "复制失败");
     });
   });
@@ -2169,7 +2170,7 @@ function bindEvents(): void {
         fd.append("ttlMinutes", String(ttlMinutes));
         if (burnAfterRead) fd.append("burn_after_read", "1");
         fd.append("visibility", visibility);
-        resp = await fetch("/api/pan-clips", {
+        resp = await fetch(`${storageOrigin(window.location.origin)}/api/pan-clips`, {
           method: "POST",
           headers: getAuthHeaders(),
           body: fd,
