@@ -1,7 +1,8 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-16，分支 `feat/horizon-car-rework`（基于 `main` 的 `a09affc`）：第 1 阶段车模返工已完成（砾石 RS / 岬湾 GT 重建），第 2 阶段潮汐海岸地图未动。
-> **本地验证**：`npm run format && npm run check` 通过（28 个测试文件、139 个用例）。
+> **最近核对**：2026-12-16，为 3D 展厅添加地平线三辆赛车的模型查看入口。
+> **上次核对**：2026-12-16，分支 `feat/horizon-car-rework`（基于 `main` 的 `a09affc`）：第 1 阶段车模返工已完成（砾石 RS / 岬湾 GT 重建），第 2 阶段潮汐海岸地图未动。
+> **本地验证**：`npm run format && npm run check` 通过（28 个测试文件、141 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -44,6 +45,7 @@ web-cenj/
 ├── upload.html                   # 5. 兼容重定向页（自动跳转 ./gallery.html?upload=1）
 ├── pan.html                      # 6. 云端文件库网盘（分级上传/下载、公开私密双模式、在线预览）
 ├── games.html                    # 7. 独立摸鱼游乐场（2048 / 航拍拼图 / 记忆翻卡，支持 ?tab=）
+├── car-viewer.html               # 赛车模型独立展台（GLB、Draco、旋转缩放）
 ├── models.html                   # 8. 3D 展厅（Three.js 多文件模型独立展台，?model= 切换 + 一键全屏）
 ├── voxel.html                    # 9. 方块世界（Three.js 第一人称多人共创体素沙盒，D1 增量云同步 + 昼夜光影）
 ├── sign.html                     # 10. 签名展板（全站共享无限矢量画布签名墙，D1 增量同步 + 开放整笔橡皮擦）
@@ -79,7 +81,7 @@ web-cenj/
 │   ├── pages/                    # 各页面独立状态机与交互模块（每页均有 main.ts）
 │   │   ├── index/                # main.ts, omnibox.ts（6 时段日出日落问候+即时查词）, likes.ts
 │   │   ├── games/                # main.ts, games.ts（Tab 与侧栏同步）, records.ts（本地+云端纪录）, game-2048.ts, game-puzzle.ts, game-memory.ts
-│   │   ├── models/               # main.ts, manifest.ts（3D 展厅模型清单与切换/全屏控制）
+│   │   ├── models/               # main.ts, manifest.ts, car-viewer.ts（展厅清单、切换与赛车模型展台）
 │   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, builder.ts, controls.ts, renderer.ts, sync.ts
 │   │   ├── sign/                 # main.ts, stroke-math.ts, canvas-renderer.ts, sync.ts（无限画布签名展板与 D1 增量同步）
 │   │   ├── horizon/              # main.ts, cars.ts, world-data.ts, physics.ts, race.ts, textures.ts, scene.ts, hud.ts, audio.ts, leaderboard.ts（地平线：多赛道数据 world-data.ts、车型/调校 cars.ts、场景与车库展示 scene.ts）
@@ -244,7 +246,7 @@ python scripts/verify_vocab.py
   - **网盘临时共享剪切板（[`functions/api/pan-clips.ts`](./functions/api/pan-clips.ts) / [`pan.html`](./pan.html) `#clipModal`）**：页头新增「临时剪切板」按钮（带实时有效条目角标，支持 `?clip=1` 直达），支持纯文本/代码/链接及 `Ctrl+V` 直接粘贴或选图上传截图（≤5 MB 存 D1 `pan_clips` 表）、可选有效期（`10 分钟 / 1 小时 / 24 小时 / 7 天 / 永久有效`）与**阅后即焚**（列表中隐藏正文与图片，提取一次即原子销毁），并沿用网盘公开可看可发、管理员（`ADMIN_PASSWORD`）可发私密条目与删除任意条目的权限边界。
   - **网盘可视化文件夹与目录树管理（与 WebDAV `/dav/` 实时同步）**：[`functions/api/pan.ts`](./functions/api/pan.ts) 在 `GET /api/pan` 返回 `folders` 清单，并新增 `POST ?action=mkdir`（创建多级公开/私密目录）、`PATCH ?action=rename_folder`（递归重命名/移动目录与子文件）及 `DELETE ?folder=...`（递归删除目录与子文件）；[`pan.html`](./pan.html) 与 [`src/pages/pan/main.ts`](./src/pages/pan/main.ts) 新增面包屑导航栏（`#panBreadcrumbBar`，支持 `?folder=` URL 同步）、文件夹置顶卡片、新建/重命名弹窗（`#folderModal`）、进入目录后自动上传/添加外链至当前目录，以及编辑弹窗目录路径 `<datalist>` 自动补全。
   - **网盘批量管理与 ZIP 打包下载（[`src/pages/pan/zip.ts`](./src/pages/pan/zip.ts) / [`functions/api/pan.ts`](./functions/api/pan.ts) `?action=batch`）**：面包屑栏新增「批量管理」开关与「全选当前页」，支持同时勾选文件与文件夹并在底部浮出 `#panBatchBar` 操作栏；访客可使用零依赖纯 TS ZIP 打包下载（`≤ 50 MB`，自动保留子目录结构）与批量复制直链，管理员解锁后额外支持批量移动到指定目录（`#batchMoveModal`）、批量切换公开/私密与批量递归删除。
-  - **3D 展厅独立展示页（[`models.html`](./models.html) / [`src/pages/models/manifest.ts`](./src/pages/models/manifest.ts) / `public/models/`）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增「3D 展厅」入口，支持将多文件 HTML + Three.js + `.glb`/`.gltf` 模型原样放入 `public/models/<slug>/` 并在 `MODELS` 清单注册，提供模型切换栏（`?model=` 路由）、重新加载、新窗口打开与一键全屏查看；已接入首个展品 `signature-pen`（零伍 · 直液式精密签字笔）。
+  - **3D 展厅独立展示页（[`models.html`](./models.html) / [`src/pages/models/manifest.ts`](./src/pages/models/manifest.ts) / `public/models/`）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增「3D 展厅」入口，支持将多文件 HTML + Three.js + `.glb`/`.gltf` 模型原样放入 `public/models/<slug>/` 并在 `MODELS` 清单注册，提供模型切换栏（`?model=` 路由）、重新加载、新窗口打开与一键全屏查看；已接入赛车模型 `ferrari-458`、`cape-gt`、`gravel-rs`（直接引用 `public/horizon/` GLB，复用本地 Draco 解码器）及展品 `signature-pen`（零伍 · 直液式精密签字笔）。
   - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式），点餐台支持页头一键切换「**纸感清单**（默认无卡片 1px 细线双列清单）」与「**平台点餐**（店铺门头 + 左竖排分类滚动联动 + 右分组餐品卡片 + 原地 `−/+` 步进器与选规格角标 + 移动端黑金/赤陶悬浮购物车胶囊与上拉抽屉）」两套 UI；内置「沙县小吃」与「馍到 · 脆皮肉夹馍」完整菜单并支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、双微信文案（给店家合并下单 vs 给群友分账）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 快照同步（`revision` 记录版本），支持旧 KV 迁移。
   - **方块世界多人共创体素沙盒（[`voxel.html`](./voxel.html) / [前端](./src/pages/voxel/) / [API](./functions/api/voxel.ts)）**：全屏开场从当前世界出生点上方展示可拖动的日落全景。根页面、舞台和游戏区域同步占满动态视口，旋转屏幕后在渲染帧内更新画布。菜单使用本地 Fusion Pixel 12px、程序生成的灰石纹理和像素方格物品栏。桌面鼠标锁定，触屏方向盘与拖动视角，均支持暂停、飞行、建造、视距与灵敏度设置。Three.js 按帧率自适应分辨率与阴影，保留区块、昼夜、手持方块、准星与 F3 信息。支持放置预览、64 步撤销/重做和本地快捷栏。公共世界保留 `?world=` 分享、蓝图导出、管理员保护及无 D1 时的本地存档。
   - **签名展板无限画布（[`sign.html`](./sign.html) / `src/pages/sign/*` / [`functions/api/sign.ts`](./functions/api/sign.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增全站共享单画布无限矢量签名墙；支持钢笔（速度+压感动态出锋）/ 马克笔 / 荧光笔三笔刷、自适应明暗主题反色主墨与 5 组色板+自选色、点阵/方格/纯白三底纹、视锥包围盒裁剪渲染与高 DPR 自适应、指针为中心滚轮缩放 + 空格/中键/右键拖移 + 移动端单指书写/双指缩放防误触撤点、可折叠交互式雷达缩略图、一键回原点/全览墨迹/`?x=&y=&z=` 分享视角链接/PNG 导出与跨端沉浸全屏；完全开放公共整笔橡皮擦与本地撤销/重做（可跨云端恢复被擦笔迹），并通过 Cloudflare D1 `sign_board_meta` + `sign_strokes` 实现 400ms 防抖批量 `put/delete` 与 3.5 秒 `deletedIds` 墓碑增量同步（支持管理员一键锁定只读展览、清空并递增 `epoch` 通知全端重置、导出完整 JSON 备份及无 D1 离线降级）。
@@ -335,5 +337,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 28 文件 139 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 28 文件 141 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

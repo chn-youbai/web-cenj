@@ -18,4 +18,22 @@ export const MODELS: readonly ModelEntry[] = [
     subtitle: "0.5mm 机械拆解 · 拔帽尾插 · 26 阶控墨观察 · 棉浆纸面实时签名试写",
     entryUrl: "./models/signature-pen/index.html",
   },
+  {
+    id: "ferrari-458",
+    title: "458 Italia",
+    subtitle: "地平线 · 中置 V8 超跑",
+    entryUrl: "./car-viewer.html?model=ferrari-458",
+  },
+  {
+    id: "cape-gt",
+    title: "岬湾 GT",
+    subtitle: "地平线 · 双门 GT 跑车",
+    entryUrl: "./car-viewer.html?model=cape-gt",
+  },
+  {
+    id: "gravel-rs",
+    title: "砾石 RS",
+    subtitle: "地平线 · 宽体拉力赛车",
+    entryUrl: "./car-viewer.html?model=gravel-rs",
+  },
 ];

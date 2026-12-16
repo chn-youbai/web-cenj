@@ -56,6 +56,7 @@ export default defineConfig({
         key: resolve(__dirname, "key.html"),
         games: resolve(__dirname, "games.html"),
         models: resolve(__dirname, "models.html"),
+        carViewer: resolve(__dirname, "car-viewer.html"),
         voxel: resolve(__dirname, "voxel.html"),
         sign: resolve(__dirname, "sign.html"),
         horizon: resolve(__dirname, "horizon.html"),
