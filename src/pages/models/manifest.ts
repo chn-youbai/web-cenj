@@ -36,4 +36,16 @@ export const MODELS: readonly ModelEntry[] = [
     subtitle: "地平线 · 宽体拉力赛车",
     entryUrl: "./car-viewer.html?model=gravel-rs",
   },
+  {
+    id: "car-concept",
+    title: "Car Concept 概念车",
+    subtitle: "Eric Chadwick · CC BY 4.0",
+    entryUrl: "./car-viewer.html?model=car-concept",
+  },
+  {
+    id: "toy-car",
+    title: "Toy Car 收藏车",
+    subtitle: "Guido Odendahl 与 Eric Chadwick · CC0 1.0",
+    entryUrl: "./car-viewer.html?model=toy-car",
+  },
 ];
