@@ -158,6 +158,7 @@ export class HorizonScene {
   private bodyMaterial: THREE.MeshPhysicalMaterial;
   private rimMaterial: THREE.MeshStandardMaterial;
   private tailLightMaterial: THREE.MeshStandardMaterial;
+  private brakeLightMaterial?: THREE.MeshStandardMaterial;
   private wheelSpinNodes: THREE.Object3D[] = [];
   private frontSteerPivots: THREE.Object3D[] = [];
   private steeringWheelNode: THREE.Object3D | null = null;
@@ -185,6 +186,8 @@ export class HorizonScene {
   private camLook = new THREE.Vector3();
   private camInitialized = false;
   private garageBlend = 0;
+  private garageStageTime = 0;
+  private wasGarageOpen = false;
   private elapsed = 0;
   private readonly sky: THREE.Mesh;
   private readonly skyMat: THREE.MeshBasicMaterial;
@@ -310,15 +313,23 @@ export class HorizonScene {
       envMapIntensity: 1.3,
     });
     this.tailLightMaterial = new THREE.MeshStandardMaterial({
-      color: 0xff1f3d,
-      emissive: 0xff1736,
-      emissiveIntensity: 3.2,
-      roughness: 0.15,
-      metalness: 0.2,
+      color: 0xb81028,
+      emissive: 0xff1633,
+      emissiveIntensity: 1.35,
+      roughness: 0.14,
+      metalness: 0.18,
+    });
+    this.brakeLightMaterial = new THREE.MeshStandardMaterial({
+      color: 0x3e060f,
+      emissive: 0xff1935,
+      emissiveIntensity: 0.08,
+      roughness: 0.2,
+      metalness: 0.24,
     });
     this.protectedMaterials.add(this.bodyMaterial);
     this.protectedMaterials.add(this.rimMaterial);
     this.protectedMaterials.add(this.tailLightMaterial);
+    this.protectedMaterials.add(this.brakeLightMaterial);
 
     this.scene.add(this.worldGroup);
     this.rebuildTrackWorld(initialTrack);
@@ -681,27 +692,46 @@ export class HorizonScene {
       roughness: 0.8,
     });
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0d1522,
-      metalness: 0.1,
-      roughness: 0.06,
+      color: 0x0b1320,
+      metalness: 0.12,
+      roughness: 0.05,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.035,
       transparent: true,
-      opacity: 0.8,
-      envMapIntensity: 1.8,
+      opacity: 0.72,
+      envMapIntensity: 1.95,
+    });
+    const lampLensMat = new THREE.MeshPhysicalMaterial({
+      color: 0x380c14,
+      metalness: 0.06,
+      roughness: 0.03,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.025,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      envMapIntensity: 2.2,
+    });
+    const mirrorGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xdce7f5,
+      metalness: 0.98,
+      roughness: 0.03,
+      envMapIntensity: 2.1,
     });
     const headlightMat = new THREE.MeshStandardMaterial({
       color: 0xfff8e6,
       emissive: 0xffe4b3,
-      emissiveIntensity: 3.4,
+      emissiveIntensity: 3.6,
       roughness: 0.1,
     });
     const drlMat = new THREE.MeshStandardMaterial({
       color: 0xf0f9ff,
       emissive: 0xd8f3ff,
-      emissiveIntensity: 3.6,
-      roughness: 0.12,
+      emissiveIntensity: 4.0,
+      roughness: 0.1,
     });
 
-    // 严格分离车漆、玻璃、轮毂、轮胎、刹车盘、卡钳、前灯和尾灯（避免换色污染玻璃和轮胎）
+    // 严格分离车漆、玻璃、灯罩、位置尾灯、局部刹车灯腔、后视镜镜片、轮毂、轮胎、刹车盘与内衬
     carModel.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       obj.castShadow = true;
@@ -711,8 +741,15 @@ export class HorizonScene {
       const matName =
         !Array.isArray(obj.material) && obj.material?.name ? obj.material.name.toLowerCase() : "";
 
-      if (matName === "taillight_glass" || name === "lights_red") {
+      if (matName === "taillight_brake" || name === "lights_brake") {
+        if (this.brakeLightMaterial) obj.material = this.brakeLightMaterial;
+      } else if (matName === "taillight_glass" || name === "lights_red") {
         obj.material = this.tailLightMaterial;
+      } else if (matName === "taillight_lens" || name === "lamp_lenses") {
+        obj.material = lampLensMat;
+        obj.castShadow = false;
+      } else if (matName === "mirror_glass" || name === "mirror_glass") {
+        obj.material = mirrorGlassMat;
       } else if (matName === "tire_rubber" || name.startsWith("tire")) {
         obj.material = tireRubberMat;
       } else if (matName === "brake_caliper" || name.startsWith("caliper")) {
@@ -727,6 +764,7 @@ export class HorizonScene {
         obj.material = this.rimMaterial;
       } else if (matName === "glass_tinted" || matName === "glass_gray" || name === "glass") {
         obj.material = glassMat;
+        obj.castShadow = false;
       } else if (matName === "drl_led" || name === "leds") {
         obj.material = drlMat;
       } else if (
@@ -735,12 +773,18 @@ export class HorizonScene {
         name === "lights"
       ) {
         obj.material = headlightMat;
-      } else if (name === "body" || matName === "body_color") {
+      } else if (
+        name === "body" ||
+        name === "body_addons" ||
+        name === "mirror_caps" ||
+        matName === "body_color"
+      ) {
         obj.material = this.bodyMaterial;
-      } else if (name === "plastic_gray" || name === "interior_light") {
+      } else if (name === "plastic_gray" || name === "interior_light" || name === "wheel_liners") {
         obj.material = linerMat;
       }
     });
+    this.garageStageTime = 0;
 
     // 分层挂载四轮滚动与前轮转向枢轴 + 方向盘联动
     const wheelNames = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"] as const;
@@ -2005,6 +2049,13 @@ export class HorizonScene {
     garageOpen = false,
   ): void {
     this.elapsed += dt;
+    if (garageOpen && !this.wasGarageOpen) {
+      this.garageStageTime = 0;
+    }
+    this.wasGarageOpen = garageOpen;
+    if (garageOpen) {
+      this.garageStageTime += dt;
+    }
     this.garageBlend += ((garageOpen ? 1 : 0) - this.garageBlend) * Math.min(1, (dt || 0.016) * 8);
 
     // 1. 实时阴影相机跟随玩家
@@ -2022,10 +2073,10 @@ export class HorizonScene {
     this.carTiltGroup.rotation.x = vehicle.bodyPitch;
     this.carTiltGroup.rotation.z = vehicle.bodyRoll;
 
-    // 车库近景展台态微打前轮角度，清晰展示锻造轮辐、通风刹车盘与卡钳细节
+    // 车库展台态微打前轮角度，清晰展示锻造轮辐、通风刹车盘与卡钳细节
     const effectiveSteer =
       this.garageBlend > 0.25 && Math.abs(vehicle.speed) < 0.2
-        ? THREE.MathUtils.lerp(vehicle.steerVisual, 0.52, this.garageBlend)
+        ? THREE.MathUtils.lerp(vehicle.steerVisual, 0.46, this.garageBlend)
         : vehicle.steerVisual;
 
     for (const pivot of this.frontSteerPivots) {
@@ -2041,8 +2092,11 @@ export class HorizonScene {
       this.steeringWheelNode.rotation.z = effectiveSteer * 0.65;
     }
 
-    // 刹车尾灯增亮，松开恢复
-    this.tailLightMaterial.emissiveIntensity = braking ? 9.5 : vehicle.nitroActive ? 2.5 : 0.9;
+    // 位置尾灯保持清晰红宝石光导，独立刹车灯腔与高位刹车灯平时呈熄灯深红晶块、制动时局部大幅增亮
+    this.tailLightMaterial.emissiveIntensity = braking ? 8.2 : vehicle.nitroActive ? 2.4 : 1.3;
+    if (this.brakeLightMaterial) {
+      this.brakeLightMaterial.emissiveIntensity = braking ? 11.5 : 0.08;
+    }
 
     const fwdX = -Math.sin(vehicle.yaw);
     const fwdZ = -Math.cos(vehicle.yaw);
@@ -2151,7 +2205,7 @@ export class HorizonScene {
       this.lighthouseBeacon.rotation.y = this.elapsed * 0.52;
     }
 
-    // 6. 逐车校准相机机位（驾驶追尾 / 低趴 / 引擎盖 + 开场环绕 + 车库低角度透视展台机位）
+    // 6. 逐车校准相机机位（驾驶追尾 / 低趴 / 引擎盖 + 开场环绕 + 车库抽屉自适应全景/近景运镜）
     const camCal = this.currentModelSpec.camera;
     const hood = this.cameraMode === "hood";
     const close = this.cameraMode === "close";
@@ -2159,23 +2213,44 @@ export class HorizonScene {
     const speed = Math.min(1, vehicle.speedKmh / 300);
     const turn = vehicle.angularVel;
 
+    const viewW = this.container.clientWidth || window.innerWidth || 1280;
+    const viewH = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
+    const compactH = viewH <= 545;
+    const drawerPx = portrait
+      ? 0
+      : Math.min(compactH ? 460 : 476, viewW * (compactH ? 0.55 : 0.47)) + 16;
+    const freeFracX = portrait ? 1 : Math.max(0.38, (viewW - drawerPx) / viewW);
+
+    const garageFov = portrait ? 48 : 38;
+    const halfTan = Math.tan(THREE.MathUtils.degToRad(garageFov * 0.5));
+    const carSpan = camCal.garageDist * 0.72;
+    const fittedGarageDist = Math.max(
+      camCal.garageDist,
+      carSpan / Math.max(0.18, freeFracX * 0.85 * 2 * halfTan * this.camera.aspect),
+    );
+
     const menuShowcase = Math.max(showcase, this.garageBlend);
     const introAngle = showcase * (0.87 + 0.09 * Math.sin(this.elapsed * 0.28));
-    // 车库低角度机位缓慢摆动，兼顾前侧轮辐/刹车盘、驾驶舱内饰与后翼子板小鸭尾高光
-    const garageAngle = 2.22 + 0.34 * Math.sin(this.elapsed * 0.36);
+    // 默认先稳定展示可看清车顶、前后轮与车尾轮廓的全景 3/4 基准角，停留后再平滑摆动并推进近景特写
+    const sweepT = Math.max(0, this.garageStageTime - 2.0);
+    const zoomWave = 0.5 - 0.5 * Math.cos(sweepT * 0.32);
+    const garageAngle = 2.24 - 0.46 * Math.sin(sweepT * 0.42);
     const angle = THREE.MathUtils.lerp(introAngle, garageAngle, this.garageBlend);
     const heading = vehicle.yaw - angle;
 
     const fx = -Math.sin(heading);
     const fz = -Math.cos(heading);
     const trackDist = (close ? camCal.closeDist : camCal.chaseDist) + speed * 0.36;
-    const stageDist = THREE.MathUtils.lerp(6.75, camCal.garageDist, this.garageBlend);
+    const dynamicGarageDist = fittedGarageDist * (1 - 0.16 * zoomWave);
+    const stageDist = THREE.MathUtils.lerp(6.75, dynamicGarageDist, this.garageBlend);
     const dist = THREE.MathUtils.lerp(hood ? camCal.hoodDist : trackDist, stageDist, menuShowcase);
 
     const driveHeight = hood ? camCal.hoodHeight : close ? camCal.closeHeight : camCal.chaseHeight;
+    const garageCamHeight =
+      (portrait ? camCal.garageHeight + 0.22 : camCal.garageHeight) * (1 - 0.12 * zoomWave);
     const stageHeight = THREE.MathUtils.lerp(
       portrait ? 1.84 : 1.61,
-      portrait ? camCal.garageHeight + 0.16 : camCal.garageHeight,
+      garageCamHeight,
       this.garageBlend,
     );
     const height = THREE.MathUtils.lerp(driveHeight, stageHeight, menuShowcase);
@@ -2220,20 +2295,20 @@ export class HorizonScene {
     const menuFov = THREE.MathUtils.radToDeg(
       2 * Math.atan((portrait ? 0.495 : 0.73) / Math.max(0.4, this.camera.aspect)),
     );
-    const garageFov = portrait ? 46 : 38;
     const stageFov = THREE.MathUtils.lerp(menuFov, garageFov, this.garageBlend);
     const desired = THREE.MathUtils.lerp(drivingFov, stageFov, menuShowcase);
     this.camera.fov +=
       (desired - this.camera.fov) * (menuShowcase > 0 || dt >= 0.14 ? 1 : 1 - Math.exp(-8 * dt));
     this.camera.updateProjectionMatrix();
 
-    // 投影构图偏移：桌面端把展台实车推到右侧无遮挡区域，手机竖屏把展台实车推到上半屏无遮挡区域
+    // 投影构图偏移：按桌面左侧抽屉实际像素宽度精确居中至右侧展台；手机竖屏推至上半屏无遮挡展台
+    const desktopStageShift = -(1 - freeFracX);
     const horizShift = portrait
       ? 0
-      : THREE.MathUtils.lerp(-0.393 * showcase, -0.44, this.garageBlend);
+      : THREE.MathUtils.lerp(-0.393 * showcase, desktopStageShift, this.garageBlend);
     const vertShift = THREE.MathUtils.lerp(
       THREE.MathUtils.lerp(hood ? 0 : -0.105, portrait ? -0.04 : 0.108, showcase),
-      portrait ? -0.42 : 0.04,
+      portrait ? -0.5 : 0.06,
       this.garageBlend,
     );
     this.camera.projectionMatrix.elements[8] = horizShift;

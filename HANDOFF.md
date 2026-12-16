@@ -1,6 +1,6 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-16，基于 `main` 的 `bd7c330`，补充 Carbon 任务书中的潮汐海岸整圈返工要求与暮光湖验收基准。
+> **最近核对**：2026-12-16，分支 `feat/horizon-car-rework`（基于 `main` 的 `a09affc`）：第 1 阶段车模返工已完成（砾石 RS / 岬湾 GT 重建），第 2 阶段潮汐海岸地图未动。
 > **本地验证**：`npm run format && npm run check` 通过（28 个测试文件、139 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
@@ -56,7 +56,7 @@ web-cenj/
 ├── public/
 │   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
 │   ├── voxel/                    # Fusion Pixel 12px 中文像素字体及 SIL OFL 1.1 许可
-│   ├── horizon/                  # 地平线车模本地资产（ferrari.glb 1.7M、cape_gt.glb 251K、gravel_rs.glb 232K、ASSETS.md 许可清单、draco/ WASM 解码器）
+│   ├── horizon/                  # 地平线车模本地资产（ferrari.glb 1.7M、cape_gt.glb 788K、gravel_rs.glb 797K、ASSETS.md 许可清单、draco/ WASM 解码器）
 │   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径）
 │
 ├── shared/
@@ -216,7 +216,8 @@ python scripts/verify_vocab.py
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
 - **地平线已修复**：最后一次选车生效，首次下载失败可重试，按每条赛道的最佳圈车型加载幽灵。Chromium 模拟了 458 首次请求失败、GT 请求延迟、458 玩家与 RS 幽灵、暂停切车及回到默认车型后的 URL 更新。
-- **待 Carbon 返工**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，以暮光湖环线为参照验收整圈路线节奏、场景衔接、地标与光照，并检查车模的座舱、车身和尾部。
+- **车模返工（第 1 阶段，已完成未经浏览器验证）**：`scripts/build_horizon_cars.py` v3 重建两车——真镂空车窗（`window_trim`/`glass`）、独立轮拱衬筒 `wheel_liners`、三件式后视镜 `mirror_caps/stalks/glass`、四层灯具（`lights_red` 位置灯 / `lights_brake` 刹车灯 / `lamp_lenses` 烟熏灯罩 / 前灯）、分叉锻造与拉力 12 辐轮毂；`scene.ts` 新增 `brakeLightMaterial`、感知抽屉的车库镜头（`garageStageTime`）；`tests/horizon-models.test.ts` 增加 GLB 体积（350KB–1.8MB）、节点与材质校验。**未验证**：游戏内车库/港口截图、手机 390×844 视觉、真实 FPS、连续切车内存、跨车型幽灵/重试回归（沙箱浏览器对 glb 返回 403、软件 WebGL 超时，仅 DOM 测量与单测）。第 2 阶段（潮汐海岸地图返工）未开始，下一步需在真实 GPU 浏览器验证。
+- **待 Carbon 返工（地图部分仍待办）**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，以暮光湖环线为参照验收整圈路线节奏、场景衔接、地标与光照，并检查车模的座舱、车身和尾部。
 - **已合并到 `main`**：新增「潮汐海岸」赛道（约 3.85 km、7 赛段、14 检查点、2 测速区、5 地标）和原创 Blender 车模「岬湾 GT」「砾石 RS」；车库可任意组合赛道与车型并实时 3D 预览；排行榜按赛道分榜。
 - **待验证（未实测）**：真机多点触控（无头浏览器无触屏仿真）；真实帧率（软件 WebGL，桌面 60 / 手机 30 FPS 目标未测）；真实 D1 与 EdgeOne 联调；车库连续切换 ≥5 次的内存增长；竖屏 390×844 车库抽屉 `box-sizing` 修复与「砾石 RS」车库特写的浏览器复测（浏览器子代理额度耗尽）。
 - **已知局限**：新车模为 Blender 程序化硬表面建模，精细度低于写实 458；`vite preview` 对非本机 Host 返回 403，本地浏览器验证请用 `python3 -m http.server --directory dist`。

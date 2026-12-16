@@ -5,8 +5,8 @@
 | 文件路径 | 对应车型 / 用途 | 来源与制作方式 | 许可证 |
 | :--- | :--- | :--- | :--- |
 | `./ferrari.glb` | **458 Italia GT**（中置 V8 经典超跑） | Three.js 官方示例资产（`webgl_materials_car` 开源示例包） | MIT License（Three.js Examples） |
-| `./cape_gt.glb` | **岬湾 GT / Cape GT**（原创前置后驱双门跑车：长车头、外扩后翼子板、小鸭尾、双圆四环尾灯、五鳍扩散器与四出排气、10 辐分叉锻造轮毂） | 本仓库使用 Blender 4.0 通过脚本 [`scripts/build_horizon_cars.py`](../../scripts/build_horizon_cars.py) 原创程序化建模导出 | CC0-1.0 / MIT 双许可（仓库原创） |
-| `./gravel_rs.glb` | **砾石 RS / Gravel RS**（原创短轴距宽体两厢拉力赛车：机盖进气口与四联拉力射灯、方扩轮拱、直立尾窗、车顶双层尾翼、四轮挡泥板、防滚架内饰与厚壁拉力胎） | 本仓库使用 Blender 4.0 通过脚本 [`scripts/build_horizon_cars.py`](../../scripts/build_horizon_cars.py) 原创程序化建模导出 | CC0-1.0 / MIT 双许可（仓库原创） |
+| `./cape_gt.glb` | **岬湾 GT / Cape GT**（原创前置后驱双门跑车：长车头、外扩后翼子板、小鸭尾、双圆四环尾灯、五鳍扩散器与四出排气、10 辐分叉锻造轮毂；v3 重建：真镂空车窗、轮拱衬筒、三件式后视镜、分层灯具；约 788 KB / 806,540 B） | 本仓库使用 Blender 4.0 通过脚本 [`scripts/build_horizon_cars.py`](../../scripts/build_horizon_cars.py) 原创程序化建模导出 | CC0-1.0 / MIT 双许可（仓库原创） |
+| `./gravel_rs.glb` | **砾石 RS / Gravel RS**（原创短轴距宽体两厢拉力赛车：机盖进气口与四联拉力射灯、方扩轮拱、直立尾窗、车顶双层尾翼、四轮挡泥板、防滚架内饰与厚壁拉力胎；v3 重建：真镂空车窗、轮拱衬筒、三件式后视镜、分层灯具含 `lights_brake`/`lamp_lenses`；约 797 KB / 816,264 B） | 本仓库使用 Blender 4.0 通过脚本 [`scripts/build_horizon_cars.py`](../../scripts/build_horizon_cars.py) 原创程序化建模导出 | CC0-1.0 / MIT 双许可（仓库原创） |
 | `./draco/draco_decoder.wasm`<br>`./draco/draco_wasm_wrapper.js` | Google Draco 几何体本地 WASM 解码器（供 `GLTFLoader` + `DRACOLoader` 离线解码） | Google Draco / Three.js `examples/jsm/libs/draco/gltf/` | Apache-2.0 License |
 
 ## 复现与二次编辑命令

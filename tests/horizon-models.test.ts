@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { HorizonScene } from "@/pages/horizon/scene";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
@@ -6,15 +8,31 @@ import { describe, expect, it, vi } from "vitest";
 function createScene() {
   const ghostRoot = new THREE.Group();
   const carTiltGroup = new THREE.Group();
+  const bodyMaterial = new THREE.MeshPhysicalMaterial();
+  const rimMaterial = new THREE.MeshStandardMaterial();
+  const tailLightMaterial = new THREE.MeshStandardMaterial();
+  const brakeLightMaterial = new THREE.MeshStandardMaterial();
   const scene: HorizonScene = Object.assign(Object.create(HorizonScene.prototype), {
     carTiltGroup,
     ghostRoot,
     ghostLoadSeq: 0,
     loadSeq: 0,
-    protectedMaterials: new Set(),
+    bodyMaterial,
+    rimMaterial,
+    tailLightMaterial,
+    brakeLightMaterial,
+    protectedMaterials: new Set([bodyMaterial, rimMaterial, tailLightMaterial, brakeLightMaterial]),
     protectedTextures: new Set(),
   });
-  return { scene, ghostRoot, carTiltGroup };
+  return {
+    scene,
+    ghostRoot,
+    carTiltGroup,
+    bodyMaterial,
+    rimMaterial,
+    tailLightMaterial,
+    brakeLightMaterial,
+  };
 }
 
 function model(name: string) {
@@ -23,6 +41,17 @@ function model(name: string) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
   root.add(mesh);
   return { root, mesh };
+}
+
+function parseGlbJson(relPath: string) {
+  const buf = readFileSync(resolve(process.cwd(), relPath));
+  expect(buf.readUInt32LE(0)).toBe(0x46546c67); // "glTF"
+  expect(buf.readUInt32LE(4)).toBe(2);
+  const chunkLen = buf.readUInt32LE(12);
+  const chunkType = buf.readUInt32LE(16);
+  expect(chunkType).toBe(0x4e4f534a); // "JSON"
+  const jsonText = buf.subarray(20, 20 + chunkLen).toString("utf8");
+  return { sizeBytes: buf.byteLength, gltf: JSON.parse(jsonText) };
 }
 
 describe("地平线车模加载", () => {
@@ -108,5 +137,78 @@ describe("地平线车模加载", () => {
     expect(ghostRoot.children).toHaveLength(0);
     await scene.setGhostModel("gravel_rs");
     expect(ghostRoot.children[0]?.name).toBe("new");
+  });
+
+  it("分离车漆、车窗玻璃、灯罩、位置尾灯、局部刹车灯腔与后视镜镜片材质", async () => {
+    const { scene, bodyMaterial, tailLightMaterial, brakeLightMaterial } = createScene();
+    const root = new THREE.Group();
+    const makePart = (meshName: string, matName: string) => {
+      const mat = new THREE.MeshStandardMaterial({ name: matName });
+      const m = new THREE.Mesh(new THREE.BoxGeometry(), mat);
+      m.name = meshName;
+      root.add(m);
+      return m;
+    };
+    const body = makePart("body", "body_color");
+    const glass = makePart("glass", "glass_tinted");
+    const lens = makePart("lamp_lenses", "taillight_lens");
+    const runTail = makePart("lights_red", "taillight_glass");
+    const brakeTail = makePart("lights_brake", "taillight_brake");
+    const mirror = makePart("mirror_glass", "mirror_glass");
+
+    scene.customGltfLoader = async () => root;
+    await scene.loadVehicleModel("gravel_rs");
+
+    expect(body.material).toBe(bodyMaterial);
+    expect(runTail.material).toBe(tailLightMaterial);
+    expect(brakeTail.material).toBe(brakeLightMaterial);
+    expect(glass.material).not.toBe(bodyMaterial);
+    expect(glass.castShadow).toBe(false);
+    expect(lens.castShadow).toBe(false);
+    expect((mirror.material as THREE.MeshStandardMaterial).metalness).toBeGreaterThan(0.9);
+  });
+
+  it("砾石 RS 与岬湾 GT 导出 GLB 包含完整车轮枢轴、方向盘、窗框与四层灯组节点", () => {
+    for (const rel of ["public/horizon/gravel_rs.glb", "public/horizon/cape_gt.glb"]) {
+      const { sizeBytes, gltf } = parseGlbJson(rel);
+      expect(sizeBytes).toBeGreaterThan(350_000);
+      expect(sizeBytes).toBeLessThan(1_800_000);
+
+      const nodeNames = new Set((gltf.nodes ?? []).map((n: { name?: string }) => n.name));
+      for (const reqNode of [
+        "body",
+        "window_trim",
+        "glass",
+        "wheel_liners",
+        "interior_cabin",
+        "mirror_caps",
+        "mirror_stalks",
+        "mirror_glass",
+        "lights_red",
+        "lights_brake",
+        "lamp_lenses",
+        "steering_wheel",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr",
+      ]) {
+        expect(nodeNames.has(reqNode), `${rel} missing node ${reqNode}`).toBe(true);
+      }
+
+      const matNames = new Set((gltf.materials ?? []).map((m: { name?: string }) => m.name));
+      for (const reqMat of [
+        "body_color",
+        "glass_tinted",
+        "rim_alloy",
+        "tire_rubber",
+        "taillight_glass",
+        "taillight_brake",
+        "taillight_lens",
+        "mirror_glass",
+      ]) {
+        expect(matNames.has(reqMat), `${rel} missing material ${reqMat}`).toBe(true);
+      }
+    }
   });
 });
