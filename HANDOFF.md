@@ -1,7 +1,7 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-16，基于 `main` 的 `cc6688e` 修复八戒上游订阅被标为 HTML 时误返回 502。
-> **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、135 个用例）。
+> **最近核对**：2026-12-16，基于 `main` 的 `4c26f86` 修复地平线选车、加载重试和幽灵回放，更新 Carbon 美术返工任务书。
+> **本地验证**：`npm run format && npm run check` 通过（28 个测试文件、139 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -104,7 +104,8 @@ web-cenj/
 │                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sign, sub,
 │                                 # sub-links, subscription, takeout, upload-asset, video, videos, vocab, voxel, [[catchall]]
 │
-├── docs/Gemini-Carbon-Horizon.md  # 地平线新地图与新车开发任务书
+├── docs/Gemini-Carbon-Horizon.md  # Carbon 返工任务书（岬湾 GT、砾石 RS、潮汐海岸）
+├── docs/horizon/                 # 首版车库与港口对照截图
 ├── data/
 │   ├── schema.sql                # D1 7 张表建表 SQL
 │   ├── vocab.json                # 1.1 万词离线词库（Vite dev/build 自动复制到 /data/）
@@ -113,7 +114,7 @@ web-cenj/
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
 ├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；build_horizon_cars.py（Blender 生成地平线新车模）
-├── tests/                        # Vitest 单元测试（含 edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
+├── tests/                        # Vitest 单元测试（含 edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
 ├── vite.config.ts                # 15 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
 ├── wrangler.jsonc                # Pages 构建目录 dist + D1 (web-vocab-db) + KV (CLICKS_KV) 绑定配置
@@ -214,7 +215,9 @@ python scripts/verify_vocab.py
 
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
-- **已合并到 `main`**：按[地平线扩展任务书](./docs/Gemini-Carbon-Horizon.md)新增「潮汐海岸」赛道（约 3.85 km、7 赛段、14 检查点、2 测速区、5 地标）和原创 Blender 车模「岬湾 GT」「砾石 RS」；车库可任意组合赛道与车型并实时 3D 预览；排行榜按赛道分榜。
+- **地平线已修复**：最后一次选车生效，首次下载失败可重试，按每条赛道的最佳圈车型加载幽灵。Chromium 模拟了 458 首次请求失败、GT 请求延迟、458 玩家与 RS 幽灵、暂停切车及回到默认车型后的 URL 更新。
+- **待 Carbon 返工**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，优先检查座舱与车身相交、车尾及发车区近景。
+- **已合并到 `main`**：新增「潮汐海岸」赛道（约 3.85 km、7 赛段、14 检查点、2 测速区、5 地标）和原创 Blender 车模「岬湾 GT」「砾石 RS」；车库可任意组合赛道与车型并实时 3D 预览；排行榜按赛道分榜。
 - **待验证（未实测）**：真机多点触控（无头浏览器无触屏仿真）；真实帧率（软件 WebGL，桌面 60 / 手机 30 FPS 目标未测）；真实 D1 与 EdgeOne 联调；车库连续切换 ≥5 次的内存增长；竖屏 390×844 车库抽屉 `box-sizing` 修复与「砾石 RS」车库特写的浏览器复测（浏览器子代理额度耗尽）。
 - **已知局限**：新车模为 Blender 程序化硬表面建模，精细度低于写实 458；`vite preview` 对非本机 Host 返回 403，本地浏览器验证请用 `python3 -m http.server --directory dist`。
 
@@ -300,7 +303,7 @@ python scripts/verify_vocab.py
    - 外壳仍执行初始化，地平线与方块世界分别通过页面专用样式隐藏常驻导航，保留返回首页入口。避免全局修改 `shell.css`。手机横竖屏均须预留 HUD 与触屏操控区域。
    - 由 `RaceClock` 排除倒计时和暂停时长。物理沿道路相邻线段投影，按固定步进更新，再插值渲染。只在计时赛按顺序通过全部赛段且正向冲线时记录圈速；传送进入漫游，不提交该圈。圈速与幽灵轨迹依赖同一路线，改动控制点时须考虑历史记录兼容。
    - **多赛道**：赛道数据全部在 [`world-data.ts`](./src/pages/horizon/world-data.ts) 的 `HorizonTrackData`（`TWILIGHT_LAKE_TRACK` v2、`TIDAL_COAST_TRACK` v1）。`queryClosestRoad` / `queryGround` / `getRoadSampleAt` / `getDefaultSpawn` 都要传 track；`queryGround` 依赖 `track.id` 区分海岸高度场。改动任一赛道的控制点、赛段或检查点**必须递增该赛道 `version`**，幽灵与最佳成绩的本地键含版本号，旧版会被自然隔离。`race.ts` 的 `CheckpointProgress` 按赛道动态检查点顺序通过，并带防抄近道/倒车检测，不要退回固定 12 点（暮光湖 12 点，潮汐海岸 14 点）。
-   - **赛道与车模解耦**：`track_id`、`model_id` 相互独立。车型差异只在 [`cars.ts`](./src/pages/horizon/cars.ts) 的 `HORIZON_MODELS` 以小幅系数（±3–5%）体现，经 `resolveEffectiveCarSpec` 与调校相乘；458 为 1.0x 基线。新车 GLB 的轮子节点位于轴心，`wheelBaseRotX=0`；`ferrari.glb` 为 `-π/2`。`scene.ts` 的 `loadVehicleModel` 带竞态保护、失败回退与重试，只加载被选中的 GLB。
+   - **赛道与车模解耦**：`track_id`、`model_id` 相互独立。车型差异只在 [`cars.ts`](./src/pages/horizon/cars.ts) 的 `HORIZON_MODELS` 以小幅系数（±3–5%）体现，经 `resolveEffectiveCarSpec` 与调校相乘；458 为 1.0x 基线。新车 GLB 的轮子节点位于轴心，`wheelBaseRotX=0`；`ferrari.glb` 为 `-π/2`。`scene.ts` 的 `loadVehicleModel` 以最后一次请求为准。加载占位车时 `getLoadedModelId()` 返回 null，重试需要重新加载 GLB。计时赛恢复时 `setGhostModel` 使用最佳圈的 `modelId`，旧记录默认 458。同车型只共享几何，异车型按需加载。切图和退出要使迟到的回放请求失效。
    - **本地存档键**：暮光湖仍用 `cenj_horizon_best_v2` 等旧键；新赛道为 `cenj_horizon_{best|ghost|landmarks}_<trackId>_v<version>`。车库偏好含 trackId/modelId，缺失时回退 `twilight_lake` + `ferrari_458`。URL `?track=tidal_coast&model=cape_gt` 可直达。
    - **车库展示 CSS**：车库为桌面左抽屉 / 竖屏手机底部抽屉。[`horizon.css`](./src/styles/horizon.css) 必须保留 `.hz-garage-showcase, .hz-garage-showcase * { box-sizing: border-box }`，否则 390 px 竖屏抽屉溢出，`×` 与返回按钮被裁切（修复已构建通过，**未在浏览器复测**）。
    - **车模再生成**：`blender -b -P scripts/build_horizon_cars.py`（Blender 4.0 + `python3-numpy`）输出 `public/horizon/{cape_gt,gravel_rs}.glb`；许可与来源见 [`public/horizon/ASSETS.md`](./public/horizon/ASSETS.md)。Blender 无头无法导入 Draco 压缩的 `ferrari.glb`，校验 GLB 结构请直接解析 JSON chunk。
@@ -316,7 +319,7 @@ python scripts/verify_vocab.py
 
 ## 6. 给下一个 Agent 的首步行动指令
 
-接手赛车扩展时，先读 [Gemini Carbon 任务书](./docs/Gemini-Carbon-Horizon.md)，核对当前车模、赛道和存档结构。
+接手赛车美术返工时，先读 [Gemini Carbon 任务书](./docs/Gemini-Carbon-Horizon.md)，对照车库和港口截图分段验收。改动 GLB 后运行 `tests/horizon-models.test.ts`，并在浏览器复核慢加载切车、断网重试、跨车型幽灵回放。
 
 双站回归检查：对比 `cenjing.edgeone.dev` 和 `web-cenj.pages.dev` 的 `/api/click`、`/api/voxel?action=worlds`、`/api/pan` 业务结果。仅看 HTTP 200 无法发现 `local_only` 或未绑定数据库。
 
@@ -331,5 +334,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 27 文件 135 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 28 文件 139 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

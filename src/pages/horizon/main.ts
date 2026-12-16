@@ -27,6 +27,7 @@ import {
   getCarSpec,
   getVehicleModelSpec,
   isValidModelId,
+  normalizeModelId,
   resolveEffectiveCarSpec,
 } from "./cars";
 import { HorizonCanvasHud, type HudBanner, buildTrackOutlineSvgPath } from "./hud";
@@ -92,7 +93,6 @@ function initHorizonPage(): void {
   const params = new URLSearchParams(window.location.search);
   const urlTrack = params.get("track");
   const urlModel = params.get("model");
-  const hasUrlQuery = urlTrack !== null || urlModel !== null;
 
   let currentTrack: HorizonTrackData = getHorizonTrack(
     isValidTrackId(urlTrack) ? urlTrack : garagePrefs.trackId,
@@ -190,15 +190,24 @@ function initHorizonPage(): void {
       paintHex: currentPaint,
       rimHex: currentRim,
     });
-    if (hasUrlQuery || currentTrack.id !== "twilight_lake" || currentModelId !== "ferrari_458") {
-      try {
-        const nextUrl = new URL(window.location.href);
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (
+        nextUrl.searchParams.has("track") ||
+        nextUrl.searchParams.has("model") ||
+        currentTrack.id !== "twilight_lake" ||
+        currentModelId !== "ferrari_458"
+      ) {
         nextUrl.searchParams.set("track", currentTrack.id);
         nextUrl.searchParams.set("model", currentModelId);
-        window.history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}`);
-      } catch {
-        // ignore history error
+        window.history.replaceState(
+          null,
+          "",
+          `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`,
+        );
       }
+    } catch {
+      // 浏览器限制 history 时，仍保留本地选择。
     }
   }
 
@@ -361,10 +370,8 @@ function initHorizonPage(): void {
     scene.setTrack(currentTrack);
     hud.setTrack(currentTrack);
     persistGaragePrefs();
-    refreshStageHeader();
-    if (!garageModal?.hidden) {
-      renderGarageModal();
-    }
+    if (isGarageOpen()) renderGarageModal();
+    else showMenu("intro");
     void refreshLeaderboards(currentTrack.id);
 
     showToast(
@@ -378,13 +385,8 @@ function initHorizonPage(): void {
    * 按需切换实车 GLB（支持快速连点只保留最后选中项，加载失败保留可驾驶旧车并提供重试按钮）
    */
   async function selectVehicleModel(nextModelId: HorizonModelId): Promise<void> {
-    if (nextModelId === currentModelId && scene.getLoadedModelId() === nextModelId) {
-      failedModelId = null;
-      refreshStageHeader();
-      return;
-    }
-
-    const wasMidSession = modalFromDriving || menu === "pause";
+    if (loadingModelId === nextModelId) return;
+    const changeModel = currentModelId !== nextModelId;
     loadingModelId = nextModelId;
     failedModelId = null;
     refreshStageHeader();
@@ -396,7 +398,7 @@ function initHorizonPage(): void {
     }
 
     loadingModelId = null;
-    if (!res.ok && res.keptPrevious) {
+    if (!res.ok) {
       failedModelId = nextModelId;
       refreshStageHeader();
       if (!garageModal?.hidden) renderGarageModal();
@@ -404,11 +406,17 @@ function initHorizonPage(): void {
       return;
     }
 
+    if (!changeModel) {
+      refreshStageHeader();
+      if (isGarageOpen()) renderGarageModal();
+      return;
+    }
+
     currentModelId = nextModelId;
     effectiveCar = resolveEffectiveCarSpec(currentCar.id, currentModelId);
 
     // 若在暂停的计时赛中途换车，为保证成绩公平，重置到当前赛道起点开启新圈
-    if (wasMidSession) {
+    if (modalFromDriving || menu === "pause") {
       modalFromDriving = false;
       menu = "intro";
       showcase = 1;
@@ -425,8 +433,8 @@ function initHorizonPage(): void {
     }
 
     persistGaragePrefs();
-    refreshStageHeader();
-    if (!garageModal?.hidden) renderGarageModal();
+    if (isGarageOpen()) renderGarageModal();
+    else if (!hasOpenModal()) showMenu(menu);
     showToast(`已切换实车：${getVehicleModelSpec(currentModelId).name}`);
   }
 
@@ -546,14 +554,26 @@ function initHorizonPage(): void {
     }
   }
 
+  function waitingForModel(): boolean {
+    if (!loadingModelId) return false;
+    showToast(`正在加载${getVehicleModelSpec(loadingModelId).name}，请稍后发车`);
+    return true;
+  }
+
   function dismissModal() {
-    closeAllModals();
-    if (modalFromDriving) resumeDriving();
+    if (modalFromDriving && loadingModelId) showMenu("pause");
+    else if (modalFromDriving) resumeDriving();
     else showMenu(menu);
   }
 
   function resumeDriving() {
+    if (waitingForModel()) return;
     closeAllModals();
+    void scene.setGhostModel(
+      mode === "time_trial" && ghostEnabled && bestGhost
+        ? normalizeModelId(bestGhost.modelId)
+        : null,
+    );
     if (startOverlay) startOverlay.hidden = true;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setPaused(false);
@@ -587,6 +607,7 @@ function initHorizonPage(): void {
   }
 
   function startTimeTrial() {
+    if (waitingForModel()) return;
     const comingFromStage = (menu === "intro" && paused && showcase > 0) || isGarageOpen();
     modalFromDriving = false;
     mode = "time_trial";
@@ -606,6 +627,7 @@ function initHorizonPage(): void {
   }
 
   function startFreeRoam(preserveCurrentPosition = false) {
+    if (waitingForModel()) return;
     const comingFromStage = (menu === "intro" && paused && showcase > 0) || isGarageOpen();
     modalFromDriving = false;
     mode = "free_roam";
@@ -793,7 +815,7 @@ function initHorizonPage(): void {
     for (const btn of listEl.querySelectorAll<HTMLButtonElement>("[data-tp-id]")) {
       btn.addEventListener("click", () => {
         const lm = currentTrack.landmarks.find((item) => item.id === btn.dataset.tpId);
-        if (!lm) return;
+        if (!lm || waitingForModel()) return;
         teleportVehicle(vehicle, lm.x, lm.z, lm.spawnYaw, currentTrack);
         checkpoints.reset();
         scene.resetCameraSnap();

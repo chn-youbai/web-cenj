@@ -166,7 +166,8 @@ export class HorizonScene {
 
   // 幽灵车（独立材质，绝不污染玩家车辆透明度）
   private readonly ghostRoot = new THREE.Group();
-  private ghostReady = false;
+  private ghostModelId: HorizonModelId | null = null;
+  private ghostLoadSeq = 0;
 
   // 胎痕池 + 粒子池 + 赛道动态景物
   private skidPool: SkidSlot[] = [];
@@ -353,7 +354,7 @@ export class HorizonScene {
   }
 
   /** 安全释放节点子树中的非共享几何、材质与贴图 */
-  private disposeObjectTree(root: THREE.Object3D): void {
+  private disposeObjectTree(root: THREE.Object3D, disposeGeometry = true): void {
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
 
@@ -363,7 +364,7 @@ export class HorizonScene {
         obj instanceof THREE.InstancedMesh ||
         obj instanceof THREE.LineSegments
       ) {
-        if (obj.geometry) geometries.add(obj.geometry);
+        if (disposeGeometry && obj.geometry) geometries.add(obj.geometry);
         const mat = obj.material;
         if (Array.isArray(mat)) {
           for (const m of mat) if (m) materials.add(m);
@@ -395,6 +396,7 @@ export class HorizonScene {
     if (this.track.id === nextTrack.id && this.worldGroup.children.length > 0) {
       return;
     }
+    this.clearGhost();
     this.clearWorldGroup();
     this.clearSkidsAndParticles();
     this.track = nextTrack;
@@ -506,6 +508,18 @@ export class HorizonScene {
     await this.loadVehicleModel(this.currentModelSpec.id, onProgress);
   }
 
+  private async loadCarAsset(spec: HorizonVehicleModelSpec): Promise<THREE.Group> {
+    if (this.customGltfLoader) return this.customGltfLoader(spec.glbPath);
+    const draco = new DRACOLoader();
+    draco.setDecoderPath("./horizon/draco/");
+    try {
+      const loader = new GLTFLoader().setDRACOLoader(draco);
+      return (await loader.loadAsync(spec.glbPath)).scene;
+    } finally {
+      draco.dispose();
+    }
+  }
+
   /**
    * 按需加载指定实车 GLB 模型（支持快速连点防竞态、加载失败保留旧可驾驶车辆、释放闲置几何材质）
    */
@@ -514,29 +528,15 @@ export class HorizonScene {
     onProgress?: (label: string) => void,
   ): Promise<VehicleLoadResult> {
     const spec = getVehicleModelSpec(modelId);
-    this.currentModelSpec = spec;
-
+    // 点回当前车也算一次新选择，必须先使在途加载失效。
+    const seq = ++this.loadSeq;
     if (this.loadedModelId === spec.id && this.activeCarObject) {
       return { ok: true, modelId: spec.id };
     }
 
-    const seq = ++this.loadSeq;
     onProgress?.(`正在加载 ${spec.name} 3D 实车模型…`);
-
-    let dracoLoader: DRACOLoader | null = null;
     try {
-      let rawScene: THREE.Group;
-      if (this.customGltfLoader) {
-        rawScene = await this.customGltfLoader(spec.glbPath);
-      } else {
-        const loader = new GLTFLoader();
-        dracoLoader = new DRACOLoader();
-        dracoLoader.setDecoderPath("./horizon/draco/");
-        loader.setDRACOLoader(dracoLoader);
-        const gltf = await loader.loadAsync(spec.glbPath);
-        rawScene = gltf.scene;
-      }
-
+      const rawScene = await this.loadCarAsset(spec);
       // 快速连点防竞态：若已有更新的选车请求，立即释放过期模型并退出
       if (seq !== this.loadSeq) {
         this.disposeObjectTree(rawScene);
@@ -544,6 +544,7 @@ export class HorizonScene {
       }
 
       this.mountLoadedVehicle(rawScene, spec);
+      this.currentModelSpec = spec;
       this.loadedModelId = spec.id;
       return { ok: true, modelId: spec.id };
     } catch (err) {
@@ -552,8 +553,7 @@ export class HorizonScene {
       }
       const message = err instanceof Error ? err.message : "模型加载失败";
       // 若场景中已有可驾驶旧车，保留旧车不破坏当前驾驶状态，并通知上层展示重试入口
-      if (this.activeCarObject && this.loadedModelId) {
-        this.currentModelSpec = getVehicleModelSpec(this.loadedModelId);
+      if (this.activeCarObject) {
         return {
           ok: false,
           modelId: spec.id,
@@ -563,15 +563,14 @@ export class HorizonScene {
       }
       // 仅首次启动且无任何旧车时，挂载精雕应急跑车以保证离线/无 WASM 仍可驾驶
       this.mountFallbackCar(spec);
-      this.loadedModelId = spec.id;
+      this.currentModelSpec = spec;
+      this.loadedModelId = null;
       return {
         ok: false,
         modelId: spec.id,
         keptPrevious: false,
         error: message,
       };
-    } finally {
-      dracoLoader?.dispose();
     }
   }
 
@@ -579,7 +578,7 @@ export class HorizonScene {
     this.wheelSpinNodes = [];
     this.frontSteerPivots = [];
     this.steeringWheelNode = null;
-    this.ghostReady = false;
+    this.clearGhost();
 
     if (this.activeCarObject) {
       this.carTiltGroup.remove(this.activeCarObject);
@@ -591,19 +590,76 @@ export class HorizonScene {
       this.disposeObjectTree(this.activePlateMesh);
       this.activePlateMesh = null;
     }
+  }
+
+  private clearGhost(): void {
+    ++this.ghostLoadSeq;
+    this.ghostRoot.visible = false;
     if (this.activeGhostObject) {
       this.ghostRoot.remove(this.activeGhostObject);
-      this.disposeObjectTree(this.activeGhostObject);
+      // 同款车复用玩家几何，只有幽灵材质需要单独释放。
+      this.disposeObjectTree(this.activeGhostObject, this.ghostModelId !== this.loadedModelId);
       this.activeGhostObject = null;
     }
+    this.ghostModelId = null;
+  }
+
+  /** 仅在开启回放时准备最佳圈记录的车型，异步加载与玩家切车互不干扰。 */
+  public async setGhostModel(modelId: HorizonModelId | null): Promise<void> {
+    if (this.ghostModelId === modelId) return;
+    this.clearGhost();
+    if (!modelId) return;
+
+    const seq = this.ghostLoadSeq;
+    this.ghostModelId = modelId;
+    let model: THREE.Object3D;
+    if (modelId === this.loadedModelId && this.activeCarObject) {
+      model = this.activeCarObject.clone(true);
+    } else {
+      const spec = getVehicleModelSpec(modelId);
+      try {
+        model = await this.loadCarAsset(spec);
+      } catch {
+        // 下次恢复驾驶时可重试。不能用玩家车型冒充历史车型。
+        if (seq === this.ghostLoadSeq) this.ghostModelId = null;
+        return;
+      }
+      if (seq !== this.ghostLoadSeq) {
+        this.disposeObjectTree(model);
+        return;
+      }
+      this.alignVehicle(model, spec);
+      this.disposeObjectTree(model, false);
+    }
+
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xc1fc34,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    model.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        obj.material = material;
+      }
+    });
+    this.ghostRoot.add(model);
+    this.activeGhostObject = model;
+  }
+
+  private alignVehicle(model: THREE.Object3D, spec: HorizonVehicleModelSpec): void {
+    model.scale.setScalar(spec.scale);
+    model.rotation.y = spec.yawOffset;
+    model.position.y = spec.groundOffset;
   }
 
   private mountLoadedVehicle(carModel: THREE.Group, spec: HorizonVehicleModelSpec): void {
     this.clearActiveVehicle();
 
-    carModel.scale.setScalar(spec.scale);
-    carModel.rotation.y = spec.yawOffset;
-    carModel.position.y = spec.groundOffset;
+    this.alignVehicle(carModel, spec);
 
     const brakeDiscMat = new THREE.MeshStandardMaterial({
       color: 0x7c8490,
@@ -685,26 +741,6 @@ export class HorizonScene {
         obj.material = linerMat;
       }
     });
-
-    // 先在原始层级上克隆幽灵车（使用完全独立的半透明材质，绝不修改玩家车辆透明度）
-    const ghostClone = carModel.clone(true);
-    const ghostMat = new THREE.MeshBasicMaterial({
-      color: 0xc1fc34,
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    ghostClone.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.castShadow = false;
-        obj.receiveShadow = false;
-        obj.material = ghostMat;
-      }
-    });
-    this.ghostRoot.add(ghostClone);
-    this.activeGhostObject = ghostClone;
-    this.ghostReady = true;
 
     // 分层挂载四轮滚动与前轮转向枢轴 + 方向盘联动
     const wheelNames = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"] as const;
@@ -2025,7 +2061,7 @@ export class HorizonScene {
     );
 
     // 3. 幽灵车同步更新（使用当前所选车型对应的幽灵实车）
-    if (this.ghostReady && ghostPose && !garageOpen) {
+    if (this.activeGhostObject && ghostPose && !garageOpen) {
       this.ghostRoot.visible = true;
       this.ghostRoot.position.set(ghostPose.x, ghostPose.y, ghostPose.z);
       this.ghostRoot.rotation.order = "YXZ";
@@ -2224,6 +2260,7 @@ export class HorizonScene {
   }
 
   public dispose(): void {
+    ++this.loadSeq;
     this.clearActiveVehicle();
     this.clearWorldGroup();
     for (const cached of this.atmosphereCache.values()) {
