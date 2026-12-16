@@ -15,6 +15,26 @@ interface TempLinkRow {
   revoked: number;
 }
 
+function isBajieSubscription(raw: string, isV2ray: boolean): boolean {
+  const text = raw.trim();
+  if (!text || text.startsWith("<")) return false;
+  if (!isV2ray) return /^proxies:[ \t]*(?:\[|\{|(?:#[^\r\n]*)?\r?$)/m.test(text);
+
+  const isNodeList = (value: string) => {
+    const nodes = value.trim().split(/\r?\n/);
+    return nodes.every((node) =>
+      /^(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|socks5?):\/\/\S+$/i.test(node.trim()),
+    );
+  };
+  if (isNodeList(text)) return true;
+
+  try {
+    return isNodeList(atob(text.replace(/-/g, "+").replace(/_/g, "/")));
+  } catch {
+    return false;
+  }
+}
+
 async function relayBajie(
   db: D1Database | undefined,
   key: string,
@@ -40,14 +60,16 @@ async function relayBajie(
     }
 
     const res = await fetch(upstream.href, {
-      method: head ? "HEAD" : "GET",
+      // 部分上游给订阅正文标 text/html，HEAD 也需要读取正文才能校验格式。
+      method: "GET",
       headers: { "User-Agent": userAgent, Accept: "*/*" },
       // 不跟随上游跳转，避免把订阅令牌发送到其他地址。
       redirect: "manual",
       signal: AbortSignal.timeout(10000),
     });
     const contentType = res.headers.get("content-type") || "";
-    if (!res.ok || contentType.toLowerCase().includes("text/html")) {
+    const body = res.ok ? await res.text() : "";
+    if (!res.ok || !isBajieSubscription(body, isV2ray)) {
       // 仅在中继密钥校验后返回诊断信息，不暴露上游 URL、跳转目标或响应内容。
       headers.set("X-Sub-Upstream-Status", String(res.status));
       const mime = contentType.split(";", 1)[0]?.trim().toLowerCase();
@@ -77,7 +99,8 @@ async function relayBajie(
       const value = res.headers.get(name);
       if (value) headers.set(name, value);
     }
-    return new Response(head ? null : res.body, { headers });
+    headers.set("X-Content-Type-Options", "nosniff");
+    return new Response(head ? null : body, { headers });
   } catch {
     return error("暂时无法连接八戒订阅上游", 502);
   }

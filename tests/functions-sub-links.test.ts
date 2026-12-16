@@ -262,7 +262,7 @@ describe("functions /api/sub-links and /api/sub temporary links", () => {
   });
 });
 
-it("requires a private Bajie key before contacting the configured upstream", async () => {
+it("requires a private Bajie key and validates subscriptions mislabeled as HTML", async () => {
   const { vi } = await import("vitest");
   const key = "a".repeat(48);
   const upstreamUrl = "https://example.net/sub";
@@ -273,11 +273,20 @@ it("requires a private Bajie key before contacting the configured upstream", asy
       };
     },
   } as unknown as D1Database;
-  const route = (query: string) =>
+  const route = (query: string, method = "GET") =>
     handleSub(
-      makeCtx(new Request(`https://example.com/api/sub?type=bajie${query}`), { DB: db }).ctx,
+      makeCtx(new Request(`https://example.com/api/sub?type=bajie${query}`, { method }), { DB: db })
+        .ctx,
     );
-  const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("proxies: []"));
+  const mislabeled = (body: string) =>
+    new Response(body, { headers: { "Content-Type": "text/html; charset=UTF-8" } });
+  const nodeList = btoa("ss://test");
+  const fetcher = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(mislabeled(nodeList))
+    .mockResolvedValueOnce(mislabeled("proxies: []"))
+    .mockResolvedValueOnce(mislabeled("proxies: []"))
+    .mockResolvedValueOnce(mislabeled("<html><body>Login</body></html>"));
   try {
     expect((await route("")).status).toBe(403);
     expect((await route(`&key=${"b".repeat(48)}`)).status).toBe(403);
@@ -287,9 +296,25 @@ it("requires a private Bajie key before contacting the configured upstream", asy
       upstreamUrl,
       expect.objectContaining({ redirect: "manual" }),
     );
+    expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(res.headers.get("Content-Type")).toContain("text/plain");
-    expect(await res.text()).toBe("proxies: []");
+    expect(await res.text()).toBe(nodeList);
+
+    const clash = await route(`&key=${key}`);
+    expect(clash.status).toBe(200);
+    expect(clash.headers.get("Content-Type")).toContain("text/yaml");
+    expect(await clash.text()).toBe("proxies: []");
+
+    const head = await route(`&key=${key}`, "HEAD");
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+
+    const loginPage = await route(`&key=${key}`);
+    expect(loginPage.status).toBe(502);
+    expect(loginPage.headers.get("X-Sub-Upstream-Status")).toBe("200");
+    expect(loginPage.headers.get("X-Sub-Upstream-Type")).toBe("text/html");
+    expect(await loginPage.text()).not.toContain("Login");
   } finally {
     fetcher.mockRestore();
   }
