@@ -1,6 +1,6 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-16，基于 `main` 的 `4c26f86` 修复地平线选车、加载重试和幽灵回放，更新 Carbon 美术返工任务书。
+> **最近核对**：2026-12-16，基于 `main` 的 `bd7c330`，补充 Carbon 任务书中的潮汐海岸整圈返工要求与暮光湖验收基准。
 > **本地验证**：`npm run format && npm run check` 通过（28 个测试文件、139 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
@@ -216,7 +216,7 @@ python scripts/verify_vocab.py
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
 - **地平线已修复**：最后一次选车生效，首次下载失败可重试，按每条赛道的最佳圈车型加载幽灵。Chromium 模拟了 458 首次请求失败、GT 请求延迟、458 玩家与 RS 幽灵、暂停切车及回到默认车型后的 URL 更新。
-- **待 Carbon 返工**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，优先检查座舱与车身相交、车尾及发车区近景。
+- **待 Carbon 返工**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，以暮光湖环线为参照验收整圈路线节奏、场景衔接、地标与光照，并检查车模的座舱、车身和尾部。
 - **已合并到 `main`**：新增「潮汐海岸」赛道（约 3.85 km、7 赛段、14 检查点、2 测速区、5 地标）和原创 Blender 车模「岬湾 GT」「砾石 RS」；车库可任意组合赛道与车型并实时 3D 预览；排行榜按赛道分榜。
 - **待验证（未实测）**：真机多点触控（无头浏览器无触屏仿真）；真实帧率（软件 WebGL，桌面 60 / 手机 30 FPS 目标未测）；真实 D1 与 EdgeOne 联调；车库连续切换 ≥5 次的内存增长；竖屏 390×844 车库抽屉 `box-sizing` 修复与「砾石 RS」车库特写的浏览器复测（浏览器子代理额度耗尽）。
 - **已知局限**：新车模为 Blender 程序化硬表面建模，精细度低于写实 458；`vite preview` 对非本机 Host 返回 403，本地浏览器验证请用 `python3 -m http.server --directory dist`。
@@ -319,7 +319,7 @@ python scripts/verify_vocab.py
 
 ## 6. 给下一个 Agent 的首步行动指令
 
-接手赛车美术返工时，先读 [Gemini Carbon 任务书](./docs/Gemini-Carbon-Horizon.md)，对照车库和港口截图分段验收。改动 GLB 后运行 `tests/horizon-models.test.ts`，并在浏览器复核慢加载切车、断网重试、跨车型幽灵回放。
+接手赛车美术返工时，先读 [Gemini Carbon 任务书](./docs/Gemini-Carbon-Horizon.md)，对照车库和港口截图分段验收，用同车、同机位比较暮光湖环线和潮汐海岸的完整圈。改动 GLB 后运行 `tests/horizon-models.test.ts`，并在浏览器复核慢加载切车、断网重试、跨车型幽灵回放。
 
 双站回归检查：对比 `cenjing.edgeone.dev` 和 `web-cenj.pages.dev` 的 `/api/click`、`/api/voxel?action=worlds`、`/api/pan` 业务结果。仅看 HTTP 200 无法发现 `local_only` 或未绑定数据库。
 
