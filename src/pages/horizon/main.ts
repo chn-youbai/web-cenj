@@ -1,17 +1,35 @@
 /**
- * 地平线 · 暮光湖环线 — 主控制器
- * - 电影感黄昏 / 蓝调时刻 3.67 km 起伏山湖公路 + 本地旗舰 Ferrari 458 GT 实模
- * - 无缝双态（圈速计时赛 / 自由漫游）+ 最佳圈速幽灵超跑（Ghost Ferrari）追逐 + 金银铜牌目标
- * - 极简通透 Canvas 2D 竞速 HUD + 测速门 / 漂移连击 / 风景打卡 + Cloudflare D1 全站排行榜
+ * 地平线（Horizon）— 多赛道 × 多实车竞赛主控制器
+ *
+ * - 支持双赛道（01 暮光湖环线 / 02 潮汐海岸）与三款实车（458 Italia / 岬湾 GT / 砾石 RS）按需加载切换
+ * - 支持 URL 直达（?track=tidal_coast&model=cape_gt），未指定时无缝兼容旧版 cenj_horizon_garage_v2
+ * - 透视展台式车库（低角度 3D 实车预览 + 赛道闭合轮廓 + 车型/调校自由组合 + 失败保留旧车重试入口 + 直接发车）
+ * - 动态检查点顺序防作弊校验、分图版本化幽灵车追逐与 Cloudflare D1 分图排行榜
  */
 
 import { initAppShell } from "@/core/shell";
 import { getStorageItem, setStorageItem } from "@/core/storage";
 import { showToast } from "@/core/toast";
-import type { HorizonCarId, HorizonCategory, HorizonLeaderboardsMap } from "@shared/types";
+import type {
+  HorizonCarId,
+  HorizonCategory,
+  HorizonLeaderboardsMap,
+  HorizonModelId,
+  HorizonTrackId,
+} from "@shared/types";
 import { HorizonAudioEngine } from "./audio";
-import { HORIZON_CARS, HORIZON_PAINTS, HORIZON_RIMS, getCarSpec } from "./cars";
-import { HorizonCanvasHud, type HudBanner } from "./hud";
+import {
+  HORIZON_CARS,
+  HORIZON_MODELS,
+  HORIZON_PAINTS,
+  HORIZON_RIMS,
+  formatCarComboBadge,
+  getCarSpec,
+  getVehicleModelSpec,
+  isValidModelId,
+  resolveEffectiveCarSpec,
+} from "./cars";
+import { HorizonCanvasHud, type HudBanner, buildTrackOutlineSvgPath } from "./hud";
 import {
   emptyLeaderboards,
   fetchHorizonLeaderboards,
@@ -40,9 +58,14 @@ import {
   stepVehiclePhysics,
   teleportVehicle,
 } from "./physics";
-import { AdaptiveQuality, RaceClock, STEP_MS, SectorProgress } from "./race";
+import { AdaptiveQuality, CheckpointProgress, RaceClock, STEP_MS } from "./race";
 import { HorizonScene } from "./scene";
-import { LANDMARKS, MEDAL_TARGETS, SPEED_TRAPS } from "./world-data";
+import {
+  HORIZON_TRACKS,
+  type HorizonTrackData,
+  getHorizonTrack,
+  isValidTrackId,
+} from "./world-data";
 
 function byId<T extends HTMLElement>(id: string): T | null {
   return document.getElementById(id) as T | null;
@@ -64,28 +87,46 @@ function initHorizonPage(): void {
   if (!viewportEl || !hudCanvas) return;
   const viewport: HTMLElement = viewportEl;
 
+  // 解析本地存档 + 可选 URL 参数直达（?track=tidal_coast&model=cape_gt）
   const garagePrefs = loadGaragePrefs();
+  const params = new URLSearchParams(window.location.search);
+  const urlTrack = params.get("track");
+  const urlModel = params.get("model");
+  const hasUrlQuery = urlTrack !== null || urlModel !== null;
+
+  let currentTrack: HorizonTrackData = getHorizonTrack(
+    isValidTrackId(urlTrack) ? urlTrack : garagePrefs.trackId,
+  );
+  let currentModelId: HorizonModelId = isValidModelId(urlModel) ? urlModel : garagePrefs.modelId;
   let currentCar = getCarSpec(garagePrefs.carId);
-  let currentPaint = garagePrefs.paintHex || currentCar.defaultPaint;
-  let currentRim = garagePrefs.rimHex || currentCar.defaultRim;
+  let currentPaint = garagePrefs.paintHex || getVehicleModelSpec(currentModelId).defaultPaint;
+  let currentRim = garagePrefs.rimHex || getVehicleModelSpec(currentModelId).defaultRim;
+  let effectiveCar = resolveEffectiveCarSpec(currentCar.id, currentModelId);
 
-  const scene = new HorizonScene(viewport, currentPaint, currentRim);
-  const hud = new HorizonCanvasHud(hudCanvas);
+  let loadingModelId: HorizonModelId | null = null;
+  let failedModelId: HorizonModelId | null = null;
+
+  const scene = new HorizonScene(viewport, currentPaint, currentRim, currentTrack, currentModelId);
+  const hud = new HorizonCanvasHud(hudCanvas, currentTrack);
   const audio = new HorizonAudioEngine();
-  const vehicle = createInitialVehicleState();
+  const vehicle = createInitialVehicleState(currentTrack);
 
-  const discoveredLandmarks = loadDiscoveredLandmarks();
-  let leaderboards: HorizonLeaderboardsMap = emptyLeaderboards();
+  let discoveredLandmarks = loadDiscoveredLandmarks(currentTrack.id);
+  const leaderboardsByTrack: Record<HorizonTrackId, HorizonLeaderboardsMap> = {
+    twilight_lake: emptyLeaderboards(),
+    tidal_coast: emptyLeaderboards(),
+  };
+  let activeLbTrackId: HorizonTrackId = currentTrack.id;
   let activeLbTab: HorizonCategory = "lap_time";
-  let localBests = loadLocalBests();
-  let bestGhost: GhostRun | null = loadBestGhost();
+  let localBests = loadLocalBests(currentTrack.id);
+  let bestGhost: GhostRun | null = loadBestGhost(currentTrack.id);
 
   // 核心模式与圈速状态
   let mode: "time_trial" | "free_roam" = "time_trial";
   let paused = true;
   let booted = false;
   const clock = new RaceClock();
-  const sectors = new SectorProgress();
+  const checkpoints = new CheckpointProgress(currentTrack);
   let menu: "intro" | "pause" | "finished" = "intro";
   let result = "";
   let showcase = 1;
@@ -118,6 +159,8 @@ function initHorizonPage(): void {
   const startOverlay = byId<HTMLElement>("hzStartOverlay");
   const speedVignette = byId<HTMLElement>("hzSpeedVignette");
   const touchHud = byId<HTMLElement>("hzTouchHud");
+  const garageModal = byId<HTMLElement>("hzGarageModal");
+  const retryModelBtn = byId<HTMLButtonElement>("btnRetryModelLoad");
 
   const btnHudAudio = byId<HTMLButtonElement>("btnHudAudio");
   const btnHzFullscreen = byId<HTMLButtonElement>("btnHzFullscreen");
@@ -133,21 +176,45 @@ function initHorizonPage(): void {
   let assist = getStorageItem(`${prefix}assist`) !== "0";
   let ghostEnabled = getStorageItem(`${prefix}ghost`) !== "0";
   audio.setMuted(getStorageItem(`${prefix}mute`) === "1");
+
   function label(id: string, message: string) {
     const el = byId(id);
     if (el) el.textContent = message;
   }
+
+  function persistGaragePrefs(): void {
+    saveGaragePrefs({
+      trackId: currentTrack.id,
+      modelId: currentModelId,
+      carId: currentCar.id,
+      paintHex: currentPaint,
+      rimHex: currentRim,
+    });
+    if (hasUrlQuery || currentTrack.id !== "twilight_lake" || currentModelId !== "ferrari_458") {
+      try {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set("track", currentTrack.id);
+        nextUrl.searchParams.set("model", currentModelId);
+        window.history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}`);
+      } catch {
+        // ignore history error
+      }
+    }
+  }
+
   function refreshPreferences() {
     label("btnQuality", `画质 · ${tiers[quality]}`);
     label("btnAssist", `辅助转向 · ${assist ? "开" : "关"}`);
     label("btnGhost", `幽灵车 · ${ghostEnabled ? "开" : "关"}`);
     label("btnHudAudio", `音效 · ${audio.isMuted() ? "关" : "开"}`);
   }
+
   function applyQuality() {
     scene.setQuality(quality === 0 ? adaptive.level : quality - 1);
   }
   refreshPreferences();
   applyQuality();
+
   byId("btnQuality")?.addEventListener("click", () => {
     quality = (quality + 1) % tiers.length;
     setStorageItem(`${prefix}quality`, String(quality));
@@ -164,11 +231,13 @@ function initHorizonPage(): void {
     setStorageItem(`${prefix}ghost`, ghostEnabled ? "1" : "0");
     refreshPreferences();
   });
+
   function refreshPaint() {
     for (const btn of document.querySelectorAll<HTMLButtonElement>("#hzLivery button")) {
       btn.setAttribute("aria-pressed", String(btn.dataset.color === currentPaint));
     }
   }
+
   for (const paint of HORIZON_PAINTS) {
     const button = document.createElement("button");
     button.dataset.color = paint.hex;
@@ -178,12 +247,194 @@ function initHorizonPage(): void {
     button.addEventListener("click", () => {
       currentPaint = paint.hex;
       scene.updateCarAppearance(currentPaint, currentRim);
-      saveGaragePrefs({ carId: currentCar.id, paintHex: currentPaint, rimHex: currentRim });
+      persistGaragePrefs();
       refreshPaint();
     });
     byId("hzLivery")?.append(button);
   }
   refreshPaint();
+
+  function formatTrackKm(track: HorizonTrackData): string {
+    return `${(track.totalLength / 1000).toFixed(2)} KM`;
+  }
+
+  function refreshStageHeader(): void {
+    const modelSpec = getVehicleModelSpec(currentModelId);
+    const combo = formatCarComboBadge(currentCar.id, currentModelId);
+    label("hzMastBadge", `HORIZON  /  ${currentTrack.numberBadge}`);
+    label("hzKickerText", currentTrack.kicker);
+    label("hzActiveCombo", combo.shortBadge);
+    label("hzBest", localBests.lap_time ? formatLapTimeMs(localBests.lap_time) : "--:--.---");
+
+    const stageInfo = byId("hzGarageStageInfo");
+    if (stageInfo) {
+      const loadNote = loadingModelId
+        ? ` · 正在加载 ${getVehicleModelSpec(loadingModelId).shortName}…`
+        : "";
+      stageInfo.textContent = `${currentTrack.name} · ${modelSpec.name} · ${currentCar.tuningName}${loadNote}`;
+    }
+    if (retryModelBtn) {
+      retryModelBtn.hidden = failedModelId === null;
+    }
+
+    if (menu === "intro") {
+      const titleEl = byId("hzTitle");
+      if (titleEl) {
+        titleEl.innerHTML = `地平线 <em>/</em> ${escapeHtml(currentTrack.name)}`;
+      }
+      const statsEl = byId("hzStats");
+      if (statsEl) {
+        statsEl.innerHTML = `<b>${formatTrackKm(currentTrack)}</b> · ${currentTrack.sectors.length} 赛段 · 金牌 ${formatLapTimeMs(currentTrack.medalTargets.gold)}`;
+      }
+      label("btnStartRace", "开始挑战  →");
+    }
+
+    renderQuickSwitchers();
+  }
+
+  function renderQuickSwitchers(): void {
+    const trackWrap = byId("hzQuickTracks");
+    if (trackWrap) {
+      trackWrap.innerHTML = HORIZON_TRACKS.map((t) => {
+        const pressed = t.id === currentTrack.id;
+        const badge = t.isNew ? '<span class="hz-new-pill">NEW</span>' : "";
+        return `<button type="button" class="hz-quick-pill" data-quick-track="${t.id}" aria-pressed="${pressed}">${escapeHtml(t.numberBadge)} ${escapeHtml(t.name)} ${badge}</button>`;
+      }).join("");
+      for (const btn of trackWrap.querySelectorAll<HTMLButtonElement>("[data-quick-track]")) {
+        btn.addEventListener("click", () => {
+          const nextId = btn.dataset.quickTrack as HorizonTrackId;
+          switchTrack(nextId);
+        });
+      }
+    }
+
+    const modelWrap = byId("hzQuickModels");
+    if (modelWrap) {
+      modelWrap.innerHTML = HORIZON_MODELS.map((m) => {
+        const pressed = m.id === currentModelId;
+        const badge = m.isNew ? '<span class="hz-new-pill">NEW</span>' : "";
+        return `<button type="button" class="hz-quick-pill" data-quick-model="${m.id}" aria-pressed="${pressed}">${escapeHtml(m.shortName)} ${badge}</button>`;
+      }).join("");
+      for (const btn of modelWrap.querySelectorAll<HTMLButtonElement>("[data-quick-model]")) {
+        btn.addEventListener("click", () => {
+          const nextModel = btn.dataset.quickModel as HorizonModelId;
+          void selectVehicleModel(nextModel);
+        });
+      }
+    }
+  }
+
+  /**
+   * 切换赛道：清理旧比赛计时与场景资源，按新赛道初始化车辆、检查点、小地图、本地成绩与幽灵车记录
+   */
+  function switchTrack(nextTrackId: HorizonTrackId): void {
+    const nextTrack = getHorizonTrack(nextTrackId);
+    if (nextTrack.id === currentTrack.id) return;
+
+    const wasMidSession = modalFromDriving || menu === "pause";
+    currentTrack = nextTrack;
+    activeLbTrackId = nextTrack.id;
+
+    // 结束旧比赛并重置车辆、计时器、检查点、测速冷却与幽灵录制
+    modalFromDriving = false;
+    menu = "intro";
+    showcase = 1;
+    transition = 0;
+    lapElapsedMs = 0;
+    clock.reset(performance.now());
+    checkpoints.setTrack(currentTrack);
+    recordingFrames = [];
+    lastGhostRecordMs = -999;
+    speedTrapCooldown.clear();
+    activeBanner = null;
+
+    Object.assign(vehicle, createInitialVehicleState(currentTrack));
+    Object.assign(previous, vehicle);
+    Object.assign(visual, vehicle);
+
+    // 切换该图独立的本地存档、打卡地标与版本化幽灵车
+    localBests = loadLocalBests(currentTrack.id);
+    bestGhost = loadBestGhost(currentTrack.id);
+    discoveredLandmarks = loadDiscoveredLandmarks(currentTrack.id);
+
+    // 同步 Three.js 场景与 HUD 小地图包围盒
+    scene.setTrack(currentTrack);
+    hud.setTrack(currentTrack);
+    persistGaragePrefs();
+    refreshStageHeader();
+    if (!garageModal?.hidden) {
+      renderGarageModal();
+    }
+    void refreshLeaderboards(currentTrack.id);
+
+    showToast(
+      wasMidSession
+        ? `已结束上一局并切换至「${currentTrack.name}」发车区`
+        : `已切换赛道：${currentTrack.name}（${formatTrackKm(currentTrack)}）`,
+    );
+  }
+
+  /**
+   * 按需切换实车 GLB（支持快速连点只保留最后选中项，加载失败保留可驾驶旧车并提供重试按钮）
+   */
+  async function selectVehicleModel(nextModelId: HorizonModelId): Promise<void> {
+    if (nextModelId === currentModelId && scene.getLoadedModelId() === nextModelId) {
+      failedModelId = null;
+      refreshStageHeader();
+      return;
+    }
+
+    const wasMidSession = modalFromDriving || menu === "pause";
+    loadingModelId = nextModelId;
+    failedModelId = null;
+    refreshStageHeader();
+    if (!garageModal?.hidden) renderGarageModal();
+
+    const res = await scene.loadVehicleModel(nextModelId);
+    if (res.superseded) {
+      return;
+    }
+
+    loadingModelId = null;
+    if (!res.ok && res.keptPrevious) {
+      failedModelId = nextModelId;
+      refreshStageHeader();
+      if (!garageModal?.hidden) renderGarageModal();
+      showToast(`加载「${getVehicleModelSpec(nextModelId).name}」失败，已保留当前可驾驶车辆`);
+      return;
+    }
+
+    currentModelId = nextModelId;
+    effectiveCar = resolveEffectiveCarSpec(currentCar.id, currentModelId);
+
+    // 若在暂停的计时赛中途换车，为保证成绩公平，重置到当前赛道起点开启新圈
+    if (wasMidSession) {
+      modalFromDriving = false;
+      menu = "intro";
+      showcase = 1;
+      transition = 0;
+      lapElapsedMs = 0;
+      clock.reset(performance.now());
+      checkpoints.reset();
+      recordingFrames = [];
+      lastGhostRecordMs = -999;
+      Object.assign(vehicle, createInitialVehicleState(currentTrack));
+      Object.assign(previous, vehicle);
+      Object.assign(visual, vehicle);
+      scene.resetCameraSnap();
+    }
+
+    persistGaragePrefs();
+    refreshStageHeader();
+    if (!garageModal?.hidden) renderGarageModal();
+    showToast(`已切换实车：${getVehicleModelSpec(currentModelId).name}`);
+  }
+
+  retryModelBtn?.addEventListener("click", () => {
+    if (failedModelId) {
+      void selectVehicleModel(failedModelId);
+    }
+  });
 
   let activeBanner: HudBanner | null = null;
   function showBanner(
@@ -211,34 +462,43 @@ function initHorizonPage(): void {
   }
   resizeAll();
 
-  // 异步同步 D1 排行榜
-  async function refreshLeaderboards(): Promise<void> {
-    const res = await fetchHorizonLeaderboards();
-    leaderboards = res.leaderboards;
+  // 异步同步指定赛道的 D1 排行榜
+  async function refreshLeaderboards(trackId: HorizonTrackId = activeLbTrackId): Promise<void> {
+    const res = await fetchHorizonLeaderboards(trackId);
+    leaderboardsByTrack[trackId] = res.leaderboards;
     renderLeaderboardModal();
   }
 
   async function recordChallengeScore(category: HorizonCategory, score: number): Promise<void> {
-    const localRes = saveLocalBest(category, score);
+    const trackId = currentTrack.id;
+    const localRes = saveLocalBest(category, score, trackId);
     localBests = localRes.bests;
 
-    const resp = await submitHorizonScore(category, score, currentCar.id);
+    const resp = await submitHorizonScore(category, score, currentCar.id, trackId, currentModelId);
     if (resp && resp.status === "ok") {
-      leaderboards = resp.leaderboards;
+      leaderboardsByTrack[trackId] = resp.leaderboards;
       if (resp.isNewRecord) {
         audio.playChime("record");
-        showToast(`🏆 全站新纪录！${formatHorizonScore(category, score)}（第 1 名）`);
+        showToast(
+          `🏆 ${currentTrack.name}全站新纪录！${formatHorizonScore(category, score)}（第 1 名）`,
+        );
       } else if (resp.rank !== null && resp.rank <= 10) {
-        showToast(`登上全站第 ${resp.rank} 名：${formatHorizonScore(category, score)}`);
+        showToast(
+          `登上${currentTrack.name}第 ${resp.rank} 名：${formatHorizonScore(category, score)}`,
+        );
       }
       renderLeaderboardModal();
     } else if (localRes.updated) {
-      showToast(`刷新本地最佳：${formatHorizonScore(category, score)}`);
+      showToast(`刷新${currentTrack.name}本地最佳：${formatHorizonScore(category, score)}`);
     }
   }
 
-  // 弹窗管理
+  // 弹窗与展台管理
   const modalIds = ["hzGarageModal", "hzTeleportModal", "hzLeaderboardModal"];
+
+  function isGarageOpen(): boolean {
+    return garageModal !== null && !garageModal.hidden;
+  }
 
   function closeAllModals(): void {
     for (const id of modalIds) {
@@ -280,13 +540,18 @@ function initHorizonPage(): void {
     }
     if (id === "hzGarageModal") renderGarageModal();
     if (id === "hzTeleportModal") renderTeleportModal();
-    if (id === "hzLeaderboardModal") renderLeaderboardModal();
+    if (id === "hzLeaderboardModal") {
+      activeLbTrackId = currentTrack.id;
+      renderLeaderboardModal();
+    }
   }
+
   function dismissModal() {
     closeAllModals();
     if (modalFromDriving) resumeDriving();
     else showMenu(menu);
   }
+
   function resumeDriving() {
     closeAllModals();
     if (startOverlay) startOverlay.hidden = true;
@@ -295,6 +560,7 @@ function initHorizonPage(): void {
     clock.resume(performance.now());
     audio.unlock();
   }
+
   function showMenu(kind: typeof menu) {
     menu = kind;
     closeAllModals();
@@ -304,7 +570,7 @@ function initHorizonPage(): void {
       startOverlay.classList.toggle("intro", kind === "intro");
     }
     byId("btnContinue")?.toggleAttribute("hidden", kind !== "pause");
-    label("hzBest", localBests.lap_time ? formatLapTimeMs(localBests.lap_time) : "--:--.---");
+    refreshStageHeader();
     refreshPaint();
     if (kind !== "intro") {
       label("hzTitle", kind === "finished" ? `冲线 · ${formatLapTimeMs(lapElapsedMs)}` : "已暂停");
@@ -313,73 +579,160 @@ function initHorizonPage(): void {
         kind === "finished"
           ? result
           : mode === "time_trial"
-            ? `计时赛  /  ${formatLapTimeMs(lapElapsedMs)}`
-            : "自由漫游",
+            ? `${currentTrack.name} · 计时赛 / ${formatLapTimeMs(lapElapsedMs)}`
+            : `${currentTrack.name} · 自由漫游`,
       );
       label("btnStartRace", kind === "finished" ? "再跑一圈  →" : "重新挑战");
     }
   }
+
   function startTimeTrial() {
+    const comingFromStage = (menu === "intro" && paused && showcase > 0) || isGarageOpen();
+    modalFromDriving = false;
     mode = "time_trial";
-    Object.assign(vehicle, createInitialVehicleState());
+    Object.assign(vehicle, createInitialVehicleState(currentTrack));
     Object.assign(previous, vehicle);
+    Object.assign(visual, vehicle);
     scene.resetCameraSnap();
     activeBanner = null;
-    sectors.reset();
+    checkpoints.setTrack(currentTrack);
     recordingFrames = [];
     lastGhostRecordMs = -999;
     lapElapsedMs = 0;
-    transition = menu === "intro" && paused && showcase > 0 ? 1 : 0;
+    transition = comingFromStage ? 1 : 0;
     clock.reset(performance.now(), 3000);
     resumeDriving();
     audio.playChime("checkpoint");
   }
-  function startFreeRoam() {
+
+  function startFreeRoam(preserveCurrentPosition = false) {
+    const comingFromStage = (menu === "intro" && paused && showcase > 0) || isGarageOpen();
+    modalFromDriving = false;
     mode = "free_roam";
-    transition = menu === "intro" && paused && showcase > 0 ? 1 : 0;
+    if (!preserveCurrentPosition && menu === "intro") {
+      Object.assign(vehicle, createInitialVehicleState(currentTrack));
+    }
+    transition = comingFromStage ? 1 : 0;
     clock.reset(performance.now());
     lapElapsedMs = 0;
     activeBanner = null;
     Object.assign(previous, vehicle);
+    Object.assign(visual, vehicle);
     resumeDriving();
   }
 
   function renderGarageModal(): void {
-    const grid = byId("hzCarGrid");
-    const paintList = byId("hzPaintList");
-    const rimList = byId("hzRimList");
+    const modelSpec = getVehicleModelSpec(currentModelId);
+    label("hzGarageEyebrow", `GARAGE · ${currentTrack.kicker} · ${modelSpec.name.toUpperCase()}`);
+    refreshStageHeader();
 
-    if (grid) {
-      grid.innerHTML = HORIZON_CARS.map((car) => {
+    // 1. 赛道卡片（含闭合 SVG 路线轮廓图、里程、赛段数与金牌用时）
+    const trackGrid = byId("hzTrackGrid");
+    if (trackGrid) {
+      trackGrid.innerHTML = HORIZON_TRACKS.map((track) => {
+        const active = track.id === currentTrack.id ? " active" : "";
+        const outline = buildTrackOutlineSvgPath(track, 126, 72, 10);
+        const newPill = track.isNew ? '<span class="hz-new-pill">NEW</span>' : "";
+        const strokeColor = track.id === currentTrack.id ? "#c1fc34" : "#cbd5e1";
+        return `
+          <button type="button" class="hz-track-card${active}" data-track-id="${track.id}">
+            <div class="hz-track-card-head">
+              <span class="hz-track-num">TRACK ${escapeHtml(track.numberBadge)} · ${escapeHtml(track.atmosphereTag)}</span>
+              ${newPill}
+            </div>
+            <div class="hz-track-svg-wrap" aria-hidden="true">
+              <svg class="hz-track-svg" viewBox="0 0 126 72" fill="none">
+                <path d="${outline.pathD}" stroke="${strokeColor}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+                <circle cx="${outline.startX}" cy="${outline.startY}" r="3.4" fill="#38f2ff" stroke="#08111d" stroke-width="1.2"/>
+              </svg>
+            </div>
+            <div class="hz-track-name">${escapeHtml(track.name)}</div>
+            <div class="hz-track-meta">${formatTrackKm(track)} · ${track.sectors.length} 赛段 · 金牌 ${formatLapTimeMs(track.medalTargets.gold)}</div>
+            <div class="hz-track-sub">${escapeHtml(track.subtitle)}</div>
+          </button>
+        `;
+      }).join("");
+
+      for (const btn of trackGrid.querySelectorAll<HTMLButtonElement>("[data-track-id]")) {
+        btn.addEventListener("click", () => {
+          const nextTrackId = btn.dataset.trackId as HorizonTrackId;
+          switchTrack(nextTrackId);
+        });
+      }
+    }
+
+    // 2. 实车模型卡片（458 / 岬湾 GT / 砾石 RS）
+    const modelGrid = byId("hzModelGrid");
+    if (modelGrid) {
+      modelGrid.innerHTML = HORIZON_MODELS.map((m) => {
+        const isActive = m.id === currentModelId ? " active" : "";
+        const isLoading = m.id === loadingModelId ? " loading" : "";
+        const badge =
+          m.id === loadingModelId
+            ? '<span class="hz-new-pill">加载中…</span>'
+            : m.id === failedModelId
+              ? '<span class="hz-new-pill" style="background:#ff3b5c;color:#fff">点击重试</span>'
+              : m.isNew
+                ? '<span class="hz-new-pill">NEW</span>'
+                : "";
+        return `
+          <button type="button" class="hz-model-card${isActive}${isLoading}" data-model-id="${m.id}">
+            <div class="hz-model-top">
+              <span class="hz-model-name">${escapeHtml(m.shortName)}</span>
+              ${badge}
+            </div>
+            <div class="hz-model-cat">${escapeHtml(m.categoryTag)}</div>
+            <div class="hz-model-trait">${escapeHtml(m.traitSummary)}</div>
+          </button>
+        `;
+      }).join("");
+
+      for (const btn of modelGrid.querySelectorAll<HTMLButtonElement>("[data-model-id]")) {
+        btn.addEventListener("click", () => {
+          const nextModelId = btn.dataset.modelId as HorizonModelId;
+          void selectVehicleModel(nextModelId);
+        });
+      }
+    }
+
+    // 3. 四套性能调校卡片（实时叠加当前实车的性格修正评分）
+    const carGrid = byId("hzCarGrid");
+    if (carGrid) {
+      carGrid.innerHTML = HORIZON_CARS.map((car) => {
         const active = car.id === currentCar.id ? " active" : "";
+        const combined = resolveEffectiveCarSpec(car.id, currentModelId);
+        const displayTitle = `${modelSpec.shortName} · ${car.tuningName}`;
         return `
           <button type="button" class="hz-car-card${active}" data-car-id="${car.id}">
             <div class="hz-car-card-top">
-              <span class="hz-car-card-name">${escapeHtml(car.name)}</span>
+              <span class="hz-car-card-name">${escapeHtml(displayTitle)}</span>
               <span class="hz-car-card-tag">${escapeHtml(car.tag)}</span>
             </div>
             <div class="hz-car-card-sub">${escapeHtml(car.subtitle)}</div>
             <div class="hz-car-stats">
-              <div class="hz-stat-row"><span>极速</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${car.stats.speed}%"></div></div><span>${car.stats.speed}</span></div>
-              <div class="hz-stat-row"><span>加速</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${car.stats.accel}%"></div></div><span>${car.stats.accel}</span></div>
-              <div class="hz-stat-row"><span>抓地</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${car.stats.grip}%"></div></div><span>${car.stats.grip}</span></div>
-              <div class="hz-stat-row"><span>漂移</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${car.stats.drift}%"></div></div><span>${car.stats.drift}</span></div>
+              <div class="hz-stat-row"><span>极速</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${combined.stats.speed}%"></div></div><span>${combined.stats.speed}</span></div>
+              <div class="hz-stat-row"><span>加速</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${combined.stats.accel}%"></div></div><span>${combined.stats.accel}</span></div>
+              <div class="hz-stat-row"><span>抓地</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${combined.stats.grip}%"></div></div><span>${combined.stats.grip}</span></div>
+              <div class="hz-stat-row"><span>漂移</span><div class="hz-stat-track"><div class="hz-stat-fill" style="width:${combined.stats.drift}%"></div></div><span>${combined.stats.drift}</span></div>
             </div>
           </button>
         `;
       }).join("");
 
-      for (const btn of grid.querySelectorAll<HTMLButtonElement>("[data-car-id]")) {
+      for (const btn of carGrid.querySelectorAll<HTMLButtonElement>("[data-car-id]")) {
         btn.addEventListener("click", () => {
           const nextId = btn.dataset.carId as HorizonCarId;
           currentCar = getCarSpec(nextId);
-          saveGaragePrefs({ carId: currentCar.id, paintHex: currentPaint, rimHex: currentRim });
+          effectiveCar = resolveEffectiveCarSpec(currentCar.id, currentModelId);
+          persistGaragePrefs();
           renderGarageModal();
-          showToast(`已切换调校：${currentCar.name}`);
+          showToast(`已切换调校：${modelSpec.shortName} · ${currentCar.tuningName}`);
         });
       }
     }
 
+    // 4. 金属清漆车漆与锻造轮毂配色
+    const paintList = byId("hzPaintList");
     if (paintList) {
       paintList.innerHTML = HORIZON_PAINTS.map((p) => {
         const active = p.hex.toLowerCase() === currentPaint.toLowerCase() ? " active" : "";
@@ -389,12 +742,14 @@ function initHorizonPage(): void {
         btn.addEventListener("click", () => {
           currentPaint = btn.dataset.paint || currentPaint;
           scene.updateCarAppearance(currentPaint, currentRim);
-          saveGaragePrefs({ carId: currentCar.id, paintHex: currentPaint, rimHex: currentRim });
+          persistGaragePrefs();
+          refreshPaint();
           renderGarageModal();
         });
       }
     }
 
+    const rimList = byId("hzRimList");
     if (rimList) {
       rimList.innerHTML = HORIZON_RIMS.map((r) => {
         const active = r.hex.toLowerCase() === currentRim.toLowerCase() ? " active" : "";
@@ -404,49 +759,74 @@ function initHorizonPage(): void {
         btn.addEventListener("click", () => {
           currentRim = btn.dataset.rim || currentRim;
           scene.updateCarAppearance(currentPaint, currentRim);
-          saveGaragePrefs({ carId: currentCar.id, paintHex: currentPaint, rimHex: currentRim });
+          persistGaragePrefs();
           renderGarageModal();
         });
       }
     }
   }
 
-  // 快速传送与风景打卡弹窗
+  // 快速传送与当前赛道风景打卡弹窗
   function renderTeleportModal(): void {
+    label("hzTeleportEyebrow", `${currentTrack.kicker} · FAST TRAVEL`);
+    label("hzTeleportTitle", `${currentTrack.name} · 风景打卡与快速传送`);
     const listEl = byId("hzLandmarkList");
     if (!listEl) return;
-    listEl.innerHTML = LANDMARKS.map((lm) => {
-      const found = discoveredLandmarks.has(lm.id);
-      return `
-        <div class="hz-landmark-item">
-          <div class="hz-landmark-info">
-            <div class="hz-landmark-title">
-              <span>${escapeHtml(lm.name)}</span>
-              <span class="hz-landmark-badge${found ? "" : " pending"}">${found ? "已打卡" : "未探索"}</span>
+    listEl.innerHTML = currentTrack.landmarks
+      .map((lm) => {
+        const found = discoveredLandmarks.has(lm.id);
+        return `
+          <div class="hz-landmark-item">
+            <div class="hz-landmark-info">
+              <div class="hz-landmark-title">
+                <span>${escapeHtml(lm.name)}</span>
+                <span class="hz-landmark-badge${found ? "" : " pending"}">${found ? "已打卡" : "未探索"}</span>
+              </div>
+              <div class="hz-landmark-sub">${escapeHtml(lm.subtitle)}</div>
             </div>
-            <div class="hz-landmark-sub">${escapeHtml(lm.subtitle)}</div>
+            <button type="button" class="hz-lime-btn small" data-tp-id="${lm.id}">传送至此</button>
           </div>
-          <button type="button" class="hz-lime-btn small" data-tp-id="${lm.id}">传送至此</button>
-        </div>
-      `;
-    }).join("");
+        `;
+      })
+      .join("");
 
     for (const btn of listEl.querySelectorAll<HTMLButtonElement>("[data-tp-id]")) {
       btn.addEventListener("click", () => {
-        const lm = LANDMARKS.find((item) => item.id === btn.dataset.tpId);
+        const lm = currentTrack.landmarks.find((item) => item.id === btn.dataset.tpId);
         if (!lm) return;
-        mode = "free_roam";
-
-        teleportVehicle(vehicle, lm.x, lm.z, lm.spawnYaw);
+        teleportVehicle(vehicle, lm.x, lm.z, lm.spawnYaw, currentTrack);
+        checkpoints.reset();
         scene.resetCameraSnap();
-        startFreeRoam();
+        startFreeRoam(true);
         showToast(`已传送至 ${lm.name}`);
       });
     }
   }
 
-  // 排行榜弹窗
+  // 分图排行榜弹窗（支持在弹窗内自由切换查看暮光湖环线与潮汐海岸榜单）
   function renderLeaderboardModal(): void {
+    const viewingTrack = getHorizonTrack(activeLbTrackId);
+    const viewingLocalBests =
+      viewingTrack.id === currentTrack.id ? localBests : loadLocalBests(viewingTrack.id);
+    label("hzLeaderboardTitle", `${viewingTrack.name} · 全站排行榜`);
+
+    const trackSwitchEl = byId("hzLbTrackSwitch");
+    if (trackSwitchEl) {
+      trackSwitchEl.innerHTML = HORIZON_TRACKS.map((t) => {
+        const active = t.id === viewingTrack.id ? " active" : "";
+        const pill = t.isNew ? '<span class="hz-new-pill">NEW</span>' : "";
+        return `<button type="button" class="hz-lb-track-pill${active}" data-lb-track="${t.id}" role="tab" aria-selected="${t.id === viewingTrack.id}">${escapeHtml(t.numberBadge)} ${escapeHtml(t.name)} ${pill}</button>`;
+      }).join("");
+      for (const btn of trackSwitchEl.querySelectorAll<HTMLButtonElement>("[data-lb-track]")) {
+        btn.addEventListener("click", () => {
+          const nextTrackId = btn.dataset.lbTrack as HorizonTrackId;
+          activeLbTrackId = nextTrackId;
+          renderLeaderboardModal();
+          void refreshLeaderboards(nextTrackId);
+        });
+      }
+    }
+
     if (nicknameInput && document.activeElement !== nicknameInput) {
       nicknameInput.value = getDriverNickname();
     }
@@ -456,15 +836,15 @@ function initHorizonPage(): void {
       personalEl.innerHTML = `
         <div class="hz-personal-box">
           <span>本地最佳圈速</span>
-          <strong>${escapeHtml(formatHorizonScore("lap_time", localBests.lap_time))}</strong>
+          <strong>${escapeHtml(formatHorizonScore("lap_time", viewingLocalBests.lap_time))}</strong>
         </div>
         <div class="hz-personal-box">
           <span>本地最高测速</span>
-          <strong>${escapeHtml(formatHorizonScore("speed_trap", localBests.speed_trap))}</strong>
+          <strong>${escapeHtml(formatHorizonScore("speed_trap", viewingLocalBests.speed_trap))}</strong>
         </div>
         <div class="hz-personal-box">
           <span>本地最高漂移链</span>
-          <strong>${escapeHtml(formatHorizonScore("drift_score", localBests.drift_score))}</strong>
+          <strong>${escapeHtml(formatHorizonScore("drift_score", viewingLocalBests.drift_score))}</strong>
         </div>
       `;
     }
@@ -475,21 +855,20 @@ function initHorizonPage(): void {
 
     const listEl = byId("hzLeaderboardList");
     if (!listEl) return;
-    const rows = leaderboards[activeLbTab] || [];
+    const rows = leaderboardsByTrack[viewingTrack.id]?.[activeLbTab] || [];
     if (rows.length === 0) {
-      listEl.innerHTML =
-        '<div class="hz-lb-empty">暂无全站纪录 · 快去刷出暮光湖环线第一个榜首成绩吧！</div>';
+      listEl.innerHTML = `<div class="hz-lb-empty">暂无全站纪录 · 快去刷出「${escapeHtml(viewingTrack.name)}」第一个榜首成绩吧！</div>`;
       return;
     }
 
     listEl.innerHTML = rows
       .map((entry, idx) => {
-        const carName = getCarSpec(entry.car_id).tag;
+        const combo = formatCarComboBadge(entry.car_id, entry.model_id);
         return `
           <div class="hz-lb-row${idx === 0 ? " top1" : ""}">
             <span class="hz-lb-rank">#${idx + 1}</span>
             <span class="hz-lb-name">${escapeHtml(entry.nickname)}</span>
-            <span class="hz-lb-car">${escapeHtml(carName)}</span>
+            <span class="hz-lb-car">${escapeHtml(combo.shortBadge)}</span>
             <span class="hz-lb-score">${escapeHtml(formatHorizonScore(activeLbTab, entry.score))}</span>
           </div>
         `;
@@ -497,7 +876,7 @@ function initHorizonPage(): void {
       .join("");
   }
 
-  // 全屏逻辑（原生 + WebKit + CSS 沉浸兜底）
+  // 全屏逻辑
   function isFullscreenNow(): boolean {
     const doc = document as Document & { webkitFullscreenElement?: Element | null };
     return (
@@ -548,21 +927,23 @@ function initHorizonPage(): void {
   document.addEventListener("fullscreenchange", syncFullscreenUI);
   document.addEventListener("webkitfullscreenchange", syncFullscreenUI);
 
-  // 按钮绑定
+  // 按钮绑定（主界面 + 车库内直接发车）
   byId("btnStartRace")?.addEventListener("click", () => startTimeTrial());
   byId("btnStartFreeRoam")?.addEventListener("click", () => startFreeRoam());
+  byId("btnGarageStartRace")?.addEventListener("click", () => startTimeTrial());
+  byId("btnGarageStartRoam")?.addEventListener("click", () => startFreeRoam());
   byId("btnStartGarage")?.addEventListener("click", () => openModal("hzGarageModal"));
   byId("btnStartBoard")?.addEventListener("click", () => {
     openModal("hzLeaderboardModal");
-    void refreshLeaderboards();
+    void refreshLeaderboards(currentTrack.id);
   });
 
   byId("btnContinue")?.addEventListener("click", resumeDriving);
   byId("btnHzTeleport")?.addEventListener("click", () => openModal("hzTeleportModal"));
   byId("btnHudCam")?.addEventListener("click", () => {
     const cam = scene.cycleCameraMode();
-    const label = cam === "chase" ? "追尾远景" : cam === "close" ? "低趴近景" : "引擎盖视角";
-    showToast(`视角：${label}`);
+    const camLabel = cam === "chase" ? "追尾远景" : cam === "close" ? "低趴近景" : "引擎盖视角";
+    showToast(`视角：${camLabel}`);
   });
   btnHudAudio?.addEventListener("click", () => {
     audio.unlock();
@@ -636,7 +1017,7 @@ function initHorizonPage(): void {
     if (e.code === "KeyL") {
       e.preventDefault();
       openModal("hzLeaderboardModal");
-      void refreshLeaderboards();
+      void refreshLeaderboards(currentTrack.id);
       return;
     }
     if (e.code === "KeyT") {
@@ -647,13 +1028,18 @@ function initHorizonPage(): void {
     }
     if (e.code === "KeyC" && !paused) {
       const cam = scene.cycleCameraMode();
-      const label = cam === "chase" ? "追尾远景" : cam === "close" ? "低趴近景" : "引擎盖视角";
-      showToast(`视角：${label}`);
+      const camLabel = cam === "chase" ? "追尾远景" : cam === "close" ? "低趴近景" : "引擎盖视角";
+      showToast(`视角：${camLabel}`);
       return;
     }
     if (e.code === "KeyR" && !paused) {
-      resetVehicleToRoad(vehicle);
+      resetVehicleToRoad(vehicle, currentTrack);
+      // 复位不允许用于跳检查点刷单圈成绩
+      if (mode === "time_trial") {
+        checkpoints.invalidateOnReset();
+      }
       Object.assign(previous, vehicle);
+      Object.assign(visual, vehicle);
       scene.resetCameraSnap();
       showToast("已复位至公路中心线");
       return;
@@ -685,7 +1071,7 @@ function initHorizonPage(): void {
     if (document.hidden) pauseOnLeave();
   });
 
-  // 触屏操控
+  // 触屏多指操控
   function bindTouchHold(id: string, prop: keyof typeof touchState): void {
     const btn = byId(id);
     if (!btn) return;
@@ -715,10 +1101,14 @@ function initHorizonPage(): void {
   bindTouchHold("touchDrift", "drift");
   bindTouchHold("touchNitro", "nitro");
 
-  // 世界事件（测速门 / 打卡点 / 完赛冲线与幽灵车保存）
-  function checkWorldEvents(nowMs: number, crossedStartLine: boolean): void {
-    // 1. 激光测速门
-    for (const trap of SPEED_TRAPS) {
+  // 世界事件（测速门 / 打卡点 / 检查点顺序校验与完赛冲线）
+  function checkWorldEvents(
+    nowMs: number,
+    crossedStartLine: boolean,
+    crossedStartBackward: boolean,
+  ): void {
+    // 1. 当前赛道激光测速门
+    for (const trap of currentTrack.speedTraps) {
       const lastHit = speedTrapCooldown.get(trap.id) || 0;
       if (nowMs - lastHit < 6000) continue;
       if (
@@ -738,16 +1128,17 @@ function initHorizonPage(): void {
       }
     }
 
-    // 2. 沿线风景打卡点
-    for (const lm of LANDMARKS) {
+    // 2. 当前赛道沿线风景打卡点
+    const landmarks = currentTrack.landmarks;
+    for (const lm of landmarks) {
       if (discoveredLandmarks.has(lm.id)) continue;
       if (Math.hypot(vehicle.x - lm.x, vehicle.z - lm.z) <= lm.radius) {
         discoveredLandmarks.add(lm.id);
-        saveDiscoveredLandmarks(discoveredLandmarks);
+        saveDiscoveredLandmarks(discoveredLandmarks, currentTrack.id);
         if (mode === "time_trial" && lapElapsedMs < 2000) continue;
         audio.playChime("discovery");
         showBanner(
-          `LANDMARK ${discoveredLandmarks.size} / ${LANDMARKS.length}`,
+          `LANDMARK ${discoveredLandmarks.size} / ${landmarks.length}`,
           lm.name,
           lm.subtitle,
           "#c1fc34",
@@ -756,26 +1147,32 @@ function initHorizonPage(): void {
       }
     }
 
+    // 3. 动态检查点 + 赛段顺序冲线结算
     if (
       mode === "time_trial" &&
-      sectors.advance(vehicle.sectorIndex, crossedStartLine) &&
+      checkpoints.step(vehicle, crossedStartLine, crossedStartBackward) &&
       lapElapsedMs >= 15000
     ) {
       const finishedMs = Math.round(lapElapsedMs);
+      const targets = currentTrack.medalTargets;
       const medal =
-        finishedMs <= MEDAL_TARGETS.gold
+        finishedMs <= targets.gold
           ? "🥇 金牌达成！"
-          : finishedMs <= MEDAL_TARGETS.silver
+          : finishedMs <= targets.silver
             ? "🥈 银牌达成！"
-            : finishedMs <= MEDAL_TARGETS.bronze
+            : finishedMs <= targets.bronze
               ? "🥉 铜牌达成！"
               : "完赛打卡";
 
-      // 若刷新最佳圈速，保存最新幽灵超跑轨迹！
       if (!bestGhost || finishedMs < bestGhost.lapMs) {
-        const nextGhost: GhostRun = { lapMs: finishedMs, frames: recordingFrames };
+        const nextGhost: GhostRun = {
+          lapMs: finishedMs,
+          trackVersion: currentTrack.version,
+          modelId: currentModelId,
+          frames: recordingFrames,
+        };
         bestGhost = nextGhost;
-        saveBestGhost(nextGhost);
+        saveBestGhost(nextGhost, currentTrack.id, currentModelId);
       }
 
       audio.playChime("record");
@@ -793,13 +1190,19 @@ function initHorizonPage(): void {
     }
   }
 
-  // 主渲染循环
+  // 单一主渲染循环（切图切车全程复用同一 rAF 循环，绝不重复注册渲染循环）
   let lastFrame = performance.now();
 
   function tick(now: number): void {
     const delta = now - lastFrame;
     const dt = Math.min(0.15, Math.max(0.001, delta / 1000));
-    if (quality === 0 && booted && !document.hidden && (!paused || showcase === 1)) {
+    const garageActive = isGarageOpen();
+    if (
+      quality === 0 &&
+      booted &&
+      !document.hidden &&
+      (!paused || showcase === 1 || garageActive)
+    ) {
       const next = adaptive.sample(delta);
       if (next !== undefined) scene.setQuality(next);
     }
@@ -833,9 +1236,15 @@ function initHorizonPage(): void {
       }
       for (let i = 0; i < frame.steps && !paused; i++) {
         Object.assign(previous, vehicle);
-        const stepEvents = stepVehiclePhysics(vehicle, input, currentCar, STEP_MS / 1000, assist);
+        const stepEvents = stepVehiclePhysics(
+          vehicle,
+          input,
+          effectiveCar,
+          STEP_MS / 1000,
+          assist,
+          currentTrack,
+        );
         const stamp = lapElapsedMs - (frame.steps - 1 - i + alpha) * STEP_MS;
-        // 以 20 Hz 录制当前圈幽灵车轨迹
         if (
           mode === "time_trial" &&
           stamp - lastGhostRecordMs >= 49.99 &&
@@ -875,36 +1284,43 @@ function initHorizonPage(): void {
           void recordChallengeScore("drift_score", stepEvents.bankedDriftScore);
         }
 
-        checkWorldEvents(now, stepEvents.crossedStartLine);
+        checkWorldEvents(now, stepEvents.crossedStartLine, stepEvents.crossedStartBackward);
       }
       if (mode === "time_trial" && ghostEnabled && !clock.countdown && bestGhost) {
         ghostPose = sampleGhostAtTime(bestGhost, lapElapsedMs);
         ghostDeltaMs = computeGhostDeltaMs(bestGhost, vehicle.lapFraction, lapElapsedMs);
       }
 
-      if (!paused)
+      if (!paused) {
+        const curSector = currentTrack.sectors[vehicle.sectorIndex];
+        const inTunnel = curSector ? currentTrack.isTunnelZone(curSector.id) : false;
+        const pitchScale = getVehicleModelSpec(currentModelId).enginePitchScale;
         audio.update(
           vehicle.rpm,
           vehicle.speedKmh,
           vehicle.drifting,
           vehicle.nitroActive,
           vehicle.gear,
-          vehicle.sectorIndex === 6,
+          inTunnel,
+          pitchScale,
         );
+      }
     }
 
     Object.assign(visual, vehicle);
     for (const key of ["x", "y", "z", "yaw", "bodyPitch", "bodyRoll", "wheelSpin"] as const) {
       visual[key] = previous[key] + (vehicle[key] - previous[key]) * alpha;
     }
-    if (booted)
+    if (booted) {
       scene.render(
         visual,
         !paused && input.brake > 0,
         ghostPose,
-        paused && showcase === 0 ? 0 : dt,
+        paused && showcase === 0 && !garageActive ? 0 : dt,
         showcase,
+        garageActive,
       );
+    }
 
     if (speedVignette) {
       const vigAlpha = Math.max(
@@ -914,7 +1330,8 @@ function initHorizonPage(): void {
       speedVignette.style.opacity = vigAlpha.toFixed(2);
     }
 
-    if (!paused)
+    if (!paused) {
+      const combo = formatCarComboBadge(currentCar.id, currentModelId);
       hud.render({
         mode,
         lapElapsedMs,
@@ -922,18 +1339,18 @@ function initHorizonPage(): void {
         ghostDeltaMs,
         ghostPose,
         vehicle,
-        carLabel: currentCar.name,
+        carLabel: combo.fullLabel,
         discoveredCount: discoveredLandmarks.size,
-        totalLandmarks: LANDMARKS.length,
+        totalLandmarks: currentTrack.landmarks.length,
         banner: activeBanner,
         nowMs: now,
         isTouch: isTouchDevice,
       });
+    }
 
     window.requestAnimationFrame(tick);
   }
 
-  // 监听方向、全屏和视口尺寸变化。
   const resizeObserver = new ResizeObserver(() => resizeAll());
   resizeObserver.observe(viewport);
   window.addEventListener("resize", resizeAll);
@@ -945,11 +1362,18 @@ function initHorizonPage(): void {
     scene.dispose();
   });
 
-  // 异步加载旗舰超跑 GLB 与 D1 榜单，随后淡出启动屏
+  // 首次启动仅按需加载当前选中的单一实车 GLB（绝不首屏一次性下载全部 3 款车型）
   void (async () => {
-    await scene.loadFlagshipCar((msg) => {
+    const modelSpec = getVehicleModelSpec(currentModelId);
+    if (bootStatus) {
+      bootStatus.textContent = `正在准备${currentTrack.name}与 ${modelSpec.name}…`;
+    }
+    const res = await scene.loadVehicleModel(currentModelId, (msg) => {
       if (bootStatus) bootStatus.textContent = msg;
     });
+    if (!res.ok) {
+      failedModelId = currentModelId;
+    }
     booted = true;
     if (bootOverlay) {
       bootOverlay.classList.add("is-hidden");
@@ -960,7 +1384,7 @@ function initHorizonPage(): void {
     showMenu("intro");
   })();
 
-  void refreshLeaderboards();
+  void refreshLeaderboards(currentTrack.id);
   window.requestAnimationFrame(tick);
 }
 

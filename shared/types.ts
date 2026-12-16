@@ -661,12 +661,16 @@ export interface SignBoardMutateResponse {
 /* ---------- 游乐场霓虹地平线 3D 开放公路竞速 (/api/horizon) ---------- */
 export type HorizonCategory = "speed_trap" | "drift_score" | "lap_time";
 export type HorizonCarId = "apex_gtr" | "spectre_v12" | "drift_rx9" | "nomad_rally";
+export type HorizonTrackId = "twilight_lake" | "tidal_coast";
+export type HorizonModelId = "ferrari_458" | "cape_gt" | "gravel_rs";
 
 export interface HorizonScoreEntry {
   id: string;
+  track_id?: HorizonTrackId;
   category: HorizonCategory;
   nickname: string;
   car_id: HorizonCarId;
+  model_id?: HorizonModelId | null;
   score: number;
   created_at: number;
 }
@@ -675,6 +679,7 @@ export type HorizonLeaderboardsMap = Record<HorizonCategory, HorizonScoreEntry[]
 
 export interface HorizonLeaderboardResponse {
   status: "ok" | "local_only" | "error";
+  trackId?: HorizonTrackId;
   leaderboards: HorizonLeaderboardsMap;
   message?: string;
   error?: string;
@@ -682,6 +687,7 @@ export interface HorizonLeaderboardResponse {
 
 export interface HorizonSubmitResponse {
   status: "ok" | "local_only" | "error";
+  trackId?: HorizonTrackId;
   entry: HorizonScoreEntry | null;
   rank: number | null;
   isNewRecord: boolean;

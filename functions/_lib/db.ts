@@ -686,18 +686,43 @@ async function initHorizonTablesOnce(db: D1Database): Promise<void> {
     .prepare(`
       CREATE TABLE IF NOT EXISTS horizon_scores (
         id TEXT PRIMARY KEY,
+        track_id TEXT NOT NULL DEFAULT 'twilight_lake',
         category TEXT NOT NULL,
         nickname TEXT NOT NULL,
         car_id TEXT NOT NULL,
+        model_id TEXT,
         score INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       )
     `)
     .run();
 
+  // 向后兼容已有线上表：幂等补齐 track_id（历史记录自动归属 twilight_lake）与可选实车字段 model_id
+  try {
+    await db
+      .prepare(
+        "ALTER TABLE horizon_scores ADD COLUMN track_id TEXT NOT NULL DEFAULT 'twilight_lake'",
+      )
+      .run();
+  } catch {
+    // column already exists
+  }
+
+  try {
+    await db.prepare("ALTER TABLE horizon_scores ADD COLUMN model_id TEXT").run();
+  } catch {
+    // column already exists
+  }
+
   await db
     .prepare(
       "CREATE INDEX IF NOT EXISTS idx_horizon_scores_cat_score ON horizon_scores(category, score)",
+    )
+    .run();
+
+  await db
+    .prepare(
+      "CREATE INDEX IF NOT EXISTS idx_horizon_scores_track_cat_score ON horizon_scores(track_id, category, score)",
     )
     .run();
 }

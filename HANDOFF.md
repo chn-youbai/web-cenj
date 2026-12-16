@@ -1,7 +1,7 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-15，基于 `main` 的 `da75aec`，新增地平线扩展任务书，仅更新文档。
-> **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、128 个用例），本地打包的代理已只读连通线上点赞、方块世界列表和网盘。
+> **最近核对**：2026-12-15，基于 `main` 的 `86a3755`，工作区含未提交的地平线扩展（潮汐海岸赛道 + 岬湾 GT / 砾石 RS 车模 + 车库选车选图 + 分赛道排行榜）。
+> **本地验证**：`npm run format && npm run check` 通过（27 个测试文件、134 个用例），本地打包的代理已只读连通线上点赞、方块世界列表和网盘。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -47,7 +47,7 @@ web-cenj/
 ├── models.html                   # 8. 3D 展厅（Three.js 多文件模型独立展台，?model= 切换 + 一键全屏）
 ├── voxel.html                    # 9. 方块世界（Three.js 第一人称多人共创体素沙盒，D1 增量云同步 + 昼夜光影）
 ├── sign.html                     # 10. 签名展板（全站共享无限矢量画布签名墙，D1 增量同步 + 开放整笔橡皮擦）
-├── horizon.html                  # 11. 地平线（Three.js 暮光湖环线 3D 竞速，漂移/测速/环道计时赛 + D1 排行榜）
+├── horizon.html                  # 11. 地平线（Three.js 暮光湖环线 + 潮汐海岸双赛道、3 辆车模、车库选图选车，漂移/测速/环道计时赛 + D1 分赛道排行榜）
 ├── takeout.html                  # 12. [隐藏] 沙县外卖多人记账助手（/bill）
 ├── board.html                    # 13. [隐藏] 秘密留言板（/msg）
 ├── clash.html                    # 14. [隐藏] Windows PC Clash Verge 远程控台（/clash）
@@ -56,7 +56,7 @@ web-cenj/
 ├── public/
 │   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
 │   ├── voxel/                    # Fusion Pixel 12px 中文像素字体及 SIL OFL 1.1 许可
-│   ├── horizon/                  # 地平线旗舰超跑本地资产（ferrari.glb + draco/ WASM 解码器）
+│   ├── horizon/                  # 地平线车模本地资产（ferrari.glb 1.7M、cape_gt.glb 251K、gravel_rs.glb 232K、ASSETS.md 许可清单、draco/ WASM 解码器）
 │   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径）
 │
 ├── shared/
@@ -82,7 +82,7 @@ web-cenj/
 │   │   ├── models/               # main.ts, manifest.ts（3D 展厅模型清单与切换/全屏控制）
 │   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, builder.ts, controls.ts, renderer.ts, sync.ts
 │   │   ├── sign/                 # main.ts, stroke-math.ts, canvas-renderer.ts, sync.ts（无限画布签名展板与 D1 增量同步）
-│   │   ├── horizon/              # main.ts, cars.ts, world-data.ts, physics.ts, race.ts, textures.ts, scene.ts, hud.ts, audio.ts, leaderboard.ts（地平线暮光湖环线）
+│   │   ├── horizon/              # main.ts, cars.ts, world-data.ts, physics.ts, race.ts, textures.ts, scene.ts, hud.ts, audio.ts, leaderboard.ts（地平线：多赛道数据 world-data.ts、车型/调校 cars.ts、场景与车库展示 scene.ts）
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
@@ -112,7 +112,7 @@ web-cenj/
 │   ├── root_families.json        # 同根词族映射
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
-├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具
+├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；build_horizon_cars.py（Blender 生成地平线新车模）
 ├── tests/                        # Vitest 单元测试（含 edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
 ├── vite.config.ts                # 15 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
@@ -196,7 +196,7 @@ npm run format && npm run check
 | `/api/voxel` | `GET`, `POST`, `PATCH`, `DELETE` | 浏览/建造/新建世界公开；锁定/重置/删除需 `ADMIN_PASSWORD` | 方块世界公共沙盒 D1 增量方块同步（单次 ≤ 100 块、单调 `revision` + `epoch` 重置检测、自动预置 `public-oasis`） |
 | `/api/game-records` | `GET`, `POST` | 公开（匿名静默刷新） | 游乐场小游戏（`2048` 最高分、`puzzle` / `memory` 最少步数）全站共享 D1 云端纪录读写 |
 | `/api/sign` | `GET`, `POST`, `PATCH` | 全站浏览/书写/擦除公开；锁定/清空需 `ADMIN_PASSWORD` | 签名展板共享无限矢量画布 D1 增量同步（单次 ≤ 50 笔 `put/delete`、墓碑 `deletedIds` 同步、只读锁定与 `epoch` 清空重置） |
-| `/api/horizon` | `GET`, `POST` | 公开（匿名提交与查询） | 地平线全站 D1 竞速排行榜（`speed_trap` 测速、`drift_score` 漂移连击、`lap_time` 环道单圈前 10 榜与自动前 50 裁剪） |
+| `/api/horizon` | `GET`, `POST` | 公开（匿名提交与查询） | 地平线全站 D1 竞速排行榜（`?track=twilight_lake|tidal_coast` 分赛道；`speed_trap` 测速、`drift_score` 漂移连击、`lap_time` 环道单圈前 10 榜，每（赛道，类别）自动前 50 裁剪；提交可带 `trackId`/`modelId`，无效赛道返回 400） |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
 ### D1 数据库初始化与词库脚本（[`data/schema.sql`](./data/schema.sql)）
@@ -212,7 +212,9 @@ python scripts/verify_vocab.py
 
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
-- **待开发**：新赛道和独立车模的建议方案见[地平线扩展任务书](./docs/Gemini-Carbon-Horizon.md)。
+- **已完成（未提交，工作区改动）**：按[地平线扩展任务书](./docs/Gemini-Carbon-Horizon.md)新增「潮汐海岸」赛道（约 3.85 km、7 赛段、14 检查点、2 测速区、5 地标）和原创 Blender 车模「岬湾 GT」「砾石 RS」；车库可任意组合赛道与车型并实时 3D 预览；排行榜按赛道分榜。
+- **待验证（未实测）**：真机多点触控（无头浏览器无触屏仿真）；真实帧率（软件 WebGL，桌面 60 / 手机 30 FPS 目标未测）；真实 D1 与 EdgeOne 联调；车库连续切换 ≥5 次的内存增长；竖屏 390×844 车库抽屉 `box-sizing` 修复与「砾石 RS」车库特写的浏览器复测（浏览器子代理额度耗尽）。
+- **已知局限**：新车模为 Blender 程序化硬表面建模，精细度低于写实 458；`vite preview` 对非本机 Host 返回 403，本地浏览器验证请用 `python3 -m http.server --directory dist`。
 
 - **已完成并已验证通过的功能**：
   - 增加 EdgeOne API 代理和上传直连，沿用原有数据库与文件存储，无需迁移或重新初始化。
@@ -239,6 +241,7 @@ python scripts/verify_vocab.py
   - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式），点餐台支持页头一键切换「**纸感清单**（默认无卡片 1px 细线双列清单）」与「**平台点餐**（店铺门头 + 左竖排分类滚动联动 + 右分组餐品卡片 + 原地 `−/+` 步进器与选规格角标 + 移动端黑金/赤陶悬浮购物车胶囊与上拉抽屉）」两套 UI；内置「沙县小吃」与「馍到 · 脆皮肉夹馍」完整菜单并支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、双微信文案（给店家合并下单 vs 给群友分账）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 快照同步（`revision` 记录版本），支持旧 KV 迁移。
   - **方块世界多人共创体素沙盒（[`voxel.html`](./voxel.html) / [前端](./src/pages/voxel/) / [API](./functions/api/voxel.ts)）**：全屏开场从当前世界出生点上方展示可拖动的日落全景。根页面、舞台和游戏区域同步占满动态视口，旋转屏幕后在渲染帧内更新画布。菜单使用本地 Fusion Pixel 12px、程序生成的灰石纹理和像素方格物品栏。桌面鼠标锁定，触屏方向盘与拖动视角，均支持暂停、飞行、建造、视距与灵敏度设置。Three.js 按帧率自适应分辨率与阴影，保留区块、昼夜、手持方块、准星与 F3 信息。支持放置预览、64 步撤销/重做和本地快捷栏。公共世界保留 `?world=` 分享、蓝图导出、管理员保护及无 D1 时的本地存档。
   - **签名展板无限画布（[`sign.html`](./sign.html) / `src/pages/sign/*` / [`functions/api/sign.ts`](./functions/api/sign.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增全站共享单画布无限矢量签名墙；支持钢笔（速度+压感动态出锋）/ 马克笔 / 荧光笔三笔刷、自适应明暗主题反色主墨与 5 组色板+自选色、点阵/方格/纯白三底纹、视锥包围盒裁剪渲染与高 DPR 自适应、指针为中心滚轮缩放 + 空格/中键/右键拖移 + 移动端单指书写/双指缩放防误触撤点、可折叠交互式雷达缩略图、一键回原点/全览墨迹/`?x=&y=&z=` 分享视角链接/PNG 导出与跨端沉浸全屏；完全开放公共整笔橡皮擦与本地撤销/重做（可跨云端恢复被擦笔迹），并通过 Cloudflare D1 `sign_board_meta` + `sign_strokes` 实现 400ms 防抖批量 `put/delete` 与 3.5 秒 `deletedIds` 墓碑增量同步（支持管理员一键锁定只读展览、清空并递增 `epoch` 通知全端重置、导出完整 JSON 备份及无 D1 离线降级）。
+  - **地平线 · 潮汐海岸与车库选图选车**：第二条原创赛道「潮汐海岸」（约 3.85 km、7 赛段、14 检查点、海桥/海底隧道/灯塔等 5 地标、2 测速区、清晨海岸天空）与两辆原创车「岬湾 GT」（极速 +3.8%）「砾石 RS」（加速 +4.2%、转向 +4.8%、路肩阻力低）。车库为透视展示抽屉，开场菜单可快速切换并直接发车，暂停中切换会结束当前圈并重置。排行榜可切换赛道并显示「车型 · 调校」。
   - **地平线 · 暮光湖环线（[`horizon.html`](./horizon.html) / [`src/pages/horizon/`](./src/pages/horizon/)）**：独立全屏式实景开场，支持车漆预览、4 套调校、7 种车色和 5 种轮毂颜色。Three.js 加载本地 458 GLB，分层山景、湖湾半岛、分区实例化树林、W 型护栏、红白路肩和弯道刹车牌覆盖约 3.67 km 的八赛段环线。远近追尾和引擎盖三视角，发车倒计时、分段计时进度、暂停与完赛菜单。保留自由漫游、风景传送、幽灵车、漂移、氮气、测速和 D1 三项排行榜。
   - **驾驶与多端适配**：[`race.ts`](./src/pages/horizon/race.ts) 维护 60 Hz 固定物理步长、计时与赛段顺序、自动画质。按设备和实测帧耗切换渲染分辨率、阴影与远景树木；也可手动指定低、中、高档。辅助转向、幽灵车、音效和画质偏好保存在本机。新增 [`horizon-race.test.ts`](./tests/horizon-race.test.ts) 验证暂停时间、跨帧率物理、投影连续性、模拟完整圈、跳段与画质调节。
 - **待收尾 / 可选清理事项**：
@@ -293,6 +296,12 @@ python scripts/verify_vocab.py
 7. **地平线全屏与比赛状态**
    - 外壳仍执行初始化，地平线与方块世界分别通过页面专用样式隐藏常驻导航，保留返回首页入口。避免全局修改 `shell.css`。手机横竖屏均须预留 HUD 与触屏操控区域。
    - 由 `RaceClock` 排除倒计时和暂停时长。物理沿道路相邻线段投影，按固定步进更新，再插值渲染。只在计时赛按顺序通过全部赛段且正向冲线时记录圈速；传送进入漫游，不提交该圈。圈速与幽灵轨迹依赖同一路线，改动控制点时须考虑历史记录兼容。
+   - **多赛道**：赛道数据全部在 [`world-data.ts`](./src/pages/horizon/world-data.ts) 的 `HorizonTrackData`（`TWILIGHT_LAKE_TRACK` v2、`TIDAL_COAST_TRACK` v1）。`queryClosestRoad` / `queryGround` / `getRoadSampleAt` / `getDefaultSpawn` 都要传 track；`queryGround` 依赖 `track.id` 区分海岸高度场。改动任一赛道的控制点、赛段或检查点**必须递增该赛道 `version`**，幽灵与最佳成绩的本地键含版本号，旧版会被自然隔离。`race.ts` 的 `CheckpointProgress` 按赛道动态检查点顺序通过，并带防抄近道/倒车检测，不要退回固定 12 点（暮光湖 12 点，潮汐海岸 14 点）。
+   - **赛道与车模解耦**：`track_id`、`model_id` 相互独立。车型差异只在 [`cars.ts`](./src/pages/horizon/cars.ts) 的 `HORIZON_MODELS` 以小幅系数（±3–5%）体现，经 `resolveEffectiveCarSpec` 与调校相乘；458 为 1.0x 基线。新车 GLB 的轮子节点位于轴心，`wheelBaseRotX=0`；`ferrari.glb` 为 `-π/2`。`scene.ts` 的 `loadVehicleModel` 带竞态保护、失败回退与重试，只加载被选中的 GLB。
+   - **本地存档键**：暮光湖仍用 `cenj_horizon_best_v2` 等旧键；新赛道为 `cenj_horizon_{best|ghost|landmarks}_<trackId>_v<version>`。车库偏好含 trackId/modelId，缺失时回退 `twilight_lake` + `ferrari_458`。URL `?track=tidal_coast&model=cape_gt` 可直达。
+   - **车库展示 CSS**：车库为桌面左抽屉 / 竖屏手机底部抽屉。[`horizon.css`](./src/styles/horizon.css) 必须保留 `.hz-garage-showcase, .hz-garage-showcase * { box-sizing: border-box }`，否则 390 px 竖屏抽屉溢出，`×` 与返回按钮被裁切（修复已构建通过，**未在浏览器复测**）。
+   - **车模再生成**：`blender -b -P scripts/build_horizon_cars.py`（Blender 4.0 + `python3-numpy`）输出 `public/horizon/{cape_gt,gravel_rs}.glb`；许可与来源见 [`public/horizon/ASSETS.md`](./public/horizon/ASSETS.md)。Blender 无头无法导入 Draco 压缩的 `ferrari.glb`，校验 GLB 结构请直接解析 JSON chunk。
+   - **排行榜**：`/api/horizon?track=` 按赛道分榜，每（赛道，类别）裁剪前 50；无效 `trackId` 返回 400。D1 `horizon_scores` 由 `ensureHorizonTables` 幂等 `ALTER TABLE` 增加 `track_id`（默认 `twilight_lake`）与 `model_id`（默认 `ferrari_458`），不改动已有数据。
 
 8. **方块世界状态和增量同步**
    - `voxel.html` 的 `html.voxel-page` 使用动态视口高度。`voxel.css` 需覆盖 `shell.css` 为隐藏导航设置的强制内边距，使 body、main、游戏区域都拥有完整高度。仅设置内部画布固定定位会使手机端 main 高度为 0，body 只剩顶栏预留空间。
@@ -319,5 +328,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 27 文件 128 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 27 文件 134 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

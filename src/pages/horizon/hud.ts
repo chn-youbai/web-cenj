@@ -1,23 +1,13 @@
 /**
- * 地平线 · 暮光湖环线 — 极简通透 Canvas 2D 竞速 HUD 渲染器
+ * 地平线（Horizon）— 多赛道自适应极简通透 Canvas 2D 竞速 HUD 渲染器
  *
- * 参考主机级竞速 HUD 排版：
- * - 左上角：荧光黄绿竖条 + 圈速计时 / 自由漫游态 + 幽灵车实时差值（-0.42s / +0.18s）+ 金牌目标提示
- * - 右上角：当前路段名称 + 完成百分比 + 8 路段刻度进度条
- * - 左下角：半透明极细环线雷达小地图 + 玩家荧光箭头 + 幽灵车青色光点
- * - 右下角：36 段弧形 LED 转速表 + 巨型斜体数字时速 + 荧光黄绿挡位方标 + 弧形氮气槽
- * - 顶部中央：平滑漂移技能连击条 & 测速/打卡/奖牌横幅
+ * - 支持切换赛道时实时重算小地图归一化包围盒（setTrack），彻底避免跨图缓存串位
+ * - 动态适配任意数量赛段刻度（暮光湖 8 赛段 / 潮汐海岸 7 赛段）与各图专属奖牌目标
  */
 
 import { formatLapTimeMs } from "./leaderboard";
 import type { GhostFrame, VehicleState } from "./physics";
-import {
-  MEDAL_TARGETS,
-  ROAD_SAMPLES,
-  TRACK_SECTORS,
-  WORLD_HALF_EXTENT,
-  getRoadSampleAt,
-} from "./world-data";
+import { type HorizonTrackData, TWILIGHT_LAKE_TRACK, getRoadSampleAt } from "./world-data";
 
 export interface HudBanner {
   eyebrow: string;
@@ -47,40 +37,92 @@ const CYAN = "#38f2ff";
 const AMBER = "#ffb020";
 const RED = "#ff3b5c";
 
+export function computeTrackBounds(track: HorizonTrackData): {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+} {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+  for (const s of track.samples) {
+    if (s.x < minX) minX = s.x;
+    if (s.x > maxX) maxX = s.x;
+    if (s.z < minZ) minZ = s.z;
+    if (s.z > maxZ) maxZ = s.z;
+  }
+  const extent = track.worldHalfExtent;
+  return {
+    minX: Number.isFinite(minX) ? minX - 45 : -extent,
+    maxX: Number.isFinite(maxX) ? maxX + 45 : extent,
+    minZ: Number.isFinite(minZ) ? minZ - 45 : -extent,
+    maxZ: Number.isFinite(maxZ) ? maxZ + 45 : extent,
+  };
+}
+
+/** 生成用于车库选图卡片展示的闭合赛道 SVG 轮廓路径 */
+export function buildTrackOutlineSvgPath(
+  track: HorizonTrackData,
+  viewWidth = 140,
+  viewHeight = 96,
+  pad = 12,
+): { pathD: string; startX: number; startY: number } {
+  const b = computeTrackBounds(track);
+  const spanX = Math.max(1, b.maxX - b.minX);
+  const spanZ = Math.max(1, b.maxZ - b.minZ);
+  const scale = Math.min((viewWidth - pad * 2) / spanX, (viewHeight - pad * 2) / spanZ);
+  const midX = (b.minX + b.maxX) * 0.5;
+  const midZ = (b.minZ + b.maxZ) * 0.5;
+  const cx = viewWidth * 0.5;
+  const cy = viewHeight * 0.5;
+
+  const project = (wx: number, wz: number): [number, number] => [
+    Math.round((cx + (wx - midX) * scale) * 10) / 10,
+    Math.round((cy + (wz - midZ) * scale) * 10) / 10,
+  ];
+
+  const parts: string[] = [];
+  const step = Math.max(2, Math.floor(track.samples.length / 96));
+  for (let i = 0; i < track.samples.length; i += step) {
+    const s = getRoadSampleAt(i, track);
+    const [px, py] = project(s.x, s.z);
+    parts.push(`${i === 0 ? "M" : "L"}${px} ${py}`);
+  }
+  parts.push("Z");
+  const s0 = getRoadSampleAt(0, track);
+  const [startX, startY] = project(s0.x, s0.z);
+  return { pathD: parts.join(" "), startX, startY };
+}
+
 export class HorizonCanvasHud {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private width = 1280;
   private height = 720;
   private dpr = 1;
-
-  // 预计算归一化小地图路径
+  private track: HorizonTrackData;
   private mapBounds = { minX: -520, maxX: 520, minZ: -380, maxZ: 500 };
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, initialTrack: HorizonTrackData = TWILIGHT_LAKE_TRACK) {
     this.canvas = canvas;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
       throw new Error("2D HUD canvas context unavailable");
     }
     this.ctx = ctx;
+    this.track = initialTrack;
+    this.mapBounds = computeTrackBounds(initialTrack);
+  }
 
-    let minX = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let minZ = Number.POSITIVE_INFINITY;
-    let maxZ = Number.NEGATIVE_INFINITY;
-    for (const s of ROAD_SAMPLES) {
-      if (s.x < minX) minX = s.x;
-      if (s.x > maxX) maxX = s.x;
-      if (s.z < minZ) minZ = s.z;
-      if (s.z > maxZ) maxZ = s.z;
-    }
-    this.mapBounds = {
-      minX: Number.isFinite(minX) ? minX - 45 : -WORLD_HALF_EXTENT,
-      maxX: Number.isFinite(maxX) ? maxX + 45 : WORLD_HALF_EXTENT,
-      minZ: Number.isFinite(minZ) ? minZ - 45 : -WORLD_HALF_EXTENT,
-      maxZ: Number.isFinite(maxZ) ? maxZ + 45 : WORLD_HALF_EXTENT,
-    };
+  public setTrack(track: HorizonTrackData): void {
+    this.track = track;
+    this.mapBounds = computeTrackBounds(track);
+  }
+
+  public getTrack(): HorizonTrackData {
+    return this.track;
   }
 
   public resize(cssWidth: number, cssHeight: number): void {
@@ -114,11 +156,9 @@ export class HorizonCanvasHud {
     const y = compact ? 16 : 24;
 
     ctx.save();
-    // 荧光黄绿竖条
     ctx.fillStyle = state.mode === "time_trial" ? LIME : CYAN;
     ctx.fillRect(x, y, 4, compact ? 42 : 52);
 
-    // 标签
     ctx.font = `700 ${compact ? 11 : 12}px 'IBM Plex Mono', 'Plus Jakarta Sans Variable', sans-serif`;
     ctx.fillStyle = "rgba(241, 245, 249, 0.9)";
     ctx.textAlign = "left";
@@ -129,13 +169,11 @@ export class HorizonCanvasHud {
     const label = state.mode === "time_trial" ? "圈速  TIME TRIAL" : "自由漫游  FREE ROAM";
     ctx.fillText(label, x + 12, y);
 
-    // 主时间读数
     ctx.font = `800 italic ${compact ? 26 : 34}px 'IBM Plex Mono', Arial, sans-serif`;
     ctx.fillStyle = "#ffffff";
     const timeText = formatLapTimeMs(state.lapElapsedMs);
     ctx.fillText(timeText, x + 12, y + (compact ? 15 : 18));
 
-    // 第二行：幽灵车实时差值或金牌目标
     const infoY = y + (compact ? 47 : 58);
     ctx.font = `700 ${compact ? 11 : 12}px 'IBM Plex Mono', sans-serif`;
     if (state.mode === "time_trial" && state.ghostDeltaMs !== null) {
@@ -145,12 +183,16 @@ export class HorizonCanvasHud {
       ctx.fillText(`${ahead ? "-" : "+"}${sec}s  VS GHOST`, x + 12, infoY);
     } else if (state.mode === "time_trial") {
       ctx.fillStyle = "rgba(226, 232, 240, 0.78)";
-      const goldStr = formatLapTimeMs(MEDAL_TARGETS.gold);
+      const goldStr = formatLapTimeMs(this.track.medalTargets.gold);
       const bestStr = state.bestLapMs ? ` · 最佳 ${formatLapTimeMs(state.bestLapMs)}` : "";
       ctx.fillText(`金牌 ${goldStr}${bestStr}`, x + 12, infoY);
     } else {
       ctx.fillStyle = "rgba(226, 232, 240, 0.8)";
-      ctx.fillText(`打卡 ${state.discoveredCount}/${state.totalLandmarks}`, x + 12, infoY);
+      ctx.fillText(
+        `打卡 ${state.discoveredCount}/${state.totalLandmarks} · ${state.carLabel}`,
+        x + 12,
+        infoY,
+      );
     }
     ctx.restore();
   }
@@ -160,21 +202,20 @@ export class HorizonCanvasHud {
     state: HudRenderState,
     compact: boolean,
   ): void {
-    // 右侧为暂停按钮预留空间
     const rightPad = this.width < 520 ? 14 : 74;
     const y = this.width < 520 ? 96 : compact ? 35 : 44;
     const barW = compact ? 148 : 205;
     const xRight = this.width - rightPad;
     const xLeft = xRight - barW;
 
-    const sector = TRACK_SECTORS[state.vehicle.sectorIndex] ?? TRACK_SECTORS[0];
+    const sectors = this.track.sectors;
+    const sector = sectors[state.vehicle.sectorIndex] ?? sectors[0];
     const pct = Math.min(99, Math.max(0, Math.round(state.vehicle.lapFraction * 100)));
 
     ctx.save();
     ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
     ctx.shadowBlur = 8;
 
-    // 路段名称与完成百分比
     ctx.textBaseline = "bottom";
     ctx.textAlign = "right";
     ctx.font = `800 italic ${compact ? 18 : 22}px 'IBM Plex Mono', Arial, sans-serif`;
@@ -183,9 +224,8 @@ export class HorizonCanvasHud {
 
     ctx.font = `700 ${compact ? 13 : 15}px 'Plus Jakarta Sans Variable', 'Microsoft YaHei UI', sans-serif`;
     ctx.fillStyle = "rgba(241, 245, 249, 0.92)";
-    ctx.fillText(sector?.name ?? "湖岸直道", xRight - (compact ? 48 : 62), y - 2);
+    ctx.fillText(sector?.name ?? this.track.name, xRight - (compact ? 48 : 62), y - 2);
 
-    // 8 路段进度刻度条
     const lineY = y + 10;
     ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
     ctx.lineWidth = 2;
@@ -194,7 +234,6 @@ export class HorizonCanvasHud {
     ctx.lineTo(xRight, lineY);
     ctx.stroke();
 
-    // 已完成高亮线段
     const fillX = xLeft + barW * state.vehicle.lapFraction;
     ctx.strokeStyle = LIME;
     ctx.lineWidth = 3;
@@ -203,18 +242,17 @@ export class HorizonCanvasHud {
     ctx.lineTo(fillX, lineY);
     ctx.stroke();
 
-    // 9 条刻度竖线代表 8 个路段区间
+    // 按当前赛道实际赛段数量动态绘制刻度（不写死 8 段）
     ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
     ctx.lineWidth = 1.5;
-    for (let i = 0; i <= 8; i++) {
-      const tx = xLeft + barW * (TRACK_SECTORS[i]?.startFrac ?? 1);
+    for (let i = 0; i <= sectors.length; i++) {
+      const tx = xLeft + barW * (sectors[i]?.startFrac ?? 1);
       ctx.beginPath();
       ctx.moveTo(tx, lineY - 4);
       ctx.lineTo(tx, lineY + 4);
       ctx.stroke();
     }
 
-    // 当前游标点
     ctx.fillStyle = LIME;
     ctx.beginPath();
     ctx.arc(fillX, lineY, 4, 0, Math.PI * 2);
@@ -233,7 +271,6 @@ export class HorizonCanvasHud {
     const cy = this.height - (state.isTouch ? 96 : compact ? 20 : 26) - r;
 
     ctx.save();
-    // 半透明圆盘底板
     ctx.fillStyle = "rgba(9, 14, 24, 0.56)";
     ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
     ctx.lineWidth = 1.5;
@@ -242,8 +279,8 @@ export class HorizonCanvasHud {
     ctx.fill();
     ctx.stroke();
 
-    const spanX = this.mapBounds.maxX - this.mapBounds.minX;
-    const spanZ = this.mapBounds.maxZ - this.mapBounds.minZ;
+    const spanX = Math.max(1, this.mapBounds.maxX - this.mapBounds.minX);
+    const spanZ = Math.max(1, this.mapBounds.maxZ - this.mapBounds.minZ);
     const scale = (r * 1.58) / Math.max(spanX, spanZ);
     const midX = (this.mapBounds.minX + this.mapBounds.maxX) * 0.5;
     const midZ = (this.mapBounds.minZ + this.mapBounds.maxZ) * 0.5;
@@ -253,10 +290,10 @@ export class HorizonCanvasHud {
       cy + (wz - midZ) * scale,
     ];
 
-    // 白色环线赛道轨迹
+    const samples = this.track.samples;
     ctx.beginPath();
-    for (let i = 0; i < ROAD_SAMPLES.length; i += 2) {
-      const s = getRoadSampleAt(i);
+    for (let i = 0; i < samples.length; i += 2) {
+      const s = getRoadSampleAt(i, this.track);
       const [mx, my] = toMap(s.x, s.z);
       if (i === 0) ctx.moveTo(mx, my);
       else ctx.lineTo(mx, my);
@@ -266,15 +303,13 @@ export class HorizonCanvasHud {
     ctx.lineWidth = compact ? 2 : 2.6;
     ctx.stroke();
 
-    // 起点标点
-    const s0 = getRoadSampleAt(0);
+    const s0 = getRoadSampleAt(0, this.track);
     const [sx, sy] = toMap(s0.x, s0.z);
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
     ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // 幽灵车青色光点
     if (state.ghostPose) {
       const [gx, gy] = toMap(state.ghostPose.x, state.ghostPose.z);
       ctx.fillStyle = CYAN;
@@ -283,7 +318,6 @@ export class HorizonCanvasHud {
       ctx.fill();
     }
 
-    // 玩家荧光黄绿箭头
     const [px, py] = toMap(state.vehicle.x, state.vehicle.z);
     ctx.translate(px, py);
     ctx.rotate(-state.vehicle.yaw);
@@ -312,7 +346,6 @@ export class HorizonCanvasHud {
     const cy = this.height - (state.isTouch ? 132 : compact ? 20 : 28) - r;
 
     ctx.save();
-    // 柔和暗影圆形表盘
     const bgGrad = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, r * 1.04);
     bgGrad.addColorStop(0, "rgba(10, 15, 26, 0.72)");
     bgGrad.addColorStop(0.85, "rgba(10, 15, 26, 0.54)");
@@ -322,7 +355,6 @@ export class HorizonCanvasHud {
     ctx.arc(cx, cy, r * 1.04, 0, Math.PI * 2);
     ctx.fill();
 
-    // 36 段 LED 弧形转速刻度（从左下 138° 顺时针扫到右下 42°）
     const totalSegs = 36;
     const startAngle = Math.PI * 0.76;
     const sweepAngle = Math.PI * 1.48;
@@ -349,7 +381,6 @@ export class HorizonCanvasHud {
       ctx.stroke();
     }
 
-    // 巨型数字时速
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = `900 italic ${compact ? 38 : 52}px 'IBM Plex Mono', Arial, sans-serif`;
@@ -360,7 +391,6 @@ export class HorizonCanvasHud {
     ctx.fillText(spdStr, cx, cy - (compact ? 4 : 6));
     ctx.shadowBlur = 0;
 
-    // 下方 KM/H + 荧光黄绿挡位方块
     const subY = cy + (compact ? 25 : 34);
     ctx.font = `700 ${compact ? 11 : 12}px 'IBM Plex Mono', sans-serif`;
     ctx.fillStyle = "rgba(226, 232, 240, 0.82)";
@@ -379,7 +409,6 @@ export class HorizonCanvasHud {
     ctx.textAlign = "center";
     ctx.fillText(gearText, boxX + boxSize / 2, subY + 0.5);
 
-    // 底部氮气弧槽
     const nitroW = r * 1.05;
     const nitroH = 4;
     const nitroX = cx - nitroW / 2;
@@ -400,7 +429,6 @@ export class HorizonCanvasHud {
     const cx = this.width * 0.5;
     let cursorY = this.width < 520 ? 132 : compact ? 68 : 26;
 
-    // 漂移连击胶囊
     if (state.vehicle.driftPoints >= 20) {
       ctx.save();
       const val = Math.round(state.vehicle.driftPoints).toLocaleString();
@@ -425,7 +453,6 @@ export class HorizonCanvasHud {
       cursorY += th + 10;
     }
 
-    // 测速 / 打卡 / 完赛事件横幅
     if (state.banner && state.nowMs < state.banner.expiresAt) {
       ctx.save();
       const remain = state.banner.expiresAt - state.nowMs;
