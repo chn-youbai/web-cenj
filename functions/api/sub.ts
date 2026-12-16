@@ -46,7 +46,25 @@ async function relayBajie(
       redirect: "manual",
       signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok || res.headers.get("content-type")?.includes("text/html")) {
+    const contentType = res.headers.get("content-type") || "";
+    if (!res.ok || contentType.toLowerCase().includes("text/html")) {
+      // 仅在中继密钥校验后返回诊断信息，不暴露上游 URL、跳转目标或响应内容。
+      headers.set("X-Sub-Upstream-Status", String(res.status));
+      const mime = contentType.split(";", 1)[0]?.trim().toLowerCase();
+      if (mime && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime)) {
+        headers.set("X-Sub-Upstream-Type", mime);
+      }
+      if (res.status >= 300 && res.status < 400 && res.headers.has("location")) {
+        try {
+          const next = new URL(res.headers.get("location") || "", upstream);
+          headers.set(
+            "X-Sub-Upstream-Redirect",
+            next.origin === upstream.origin ? "same-origin" : "cross-origin",
+          );
+        } catch {
+          headers.set("X-Sub-Upstream-Redirect", "invalid");
+        }
+      }
       return error("八戒上游未返回有效订阅", 502);
     }
 
