@@ -1,12 +1,12 @@
 /**
- * 地平线 · 暮光湖环线 — 3D 坡度/弯道倾角贴合车辆物理 + 金属护栏滑移反馈 + 幽灵车轨迹回放（零 DOM 依赖）
+ * 地平线（Horizon）— 多赛道 3D 坡度/弯道倾角贴合车辆物理 + 金属护栏滑移反馈 + 幽灵车轨迹回放（零 DOM 依赖）
  */
 
+import type { HorizonModelId } from "@shared/types";
 import type { HorizonCarSpec } from "./cars";
 import {
-  GUARDRAIL_OFFSET,
-  ROAD_HALF_WIDTH,
-  ROAD_SAMPLES,
+  type HorizonTrackData,
+  TWILIGHT_LAKE_TRACK,
   getDefaultSpawn,
   getRoadSampleAt,
   queryClosestRoad,
@@ -55,13 +55,14 @@ export interface VehicleState {
   roadSampleIndex: number;
   roadOffset: number; // signed lateral offset from centerline
   lapFraction: number; // 0..1
-  sectorIndex: number; // 0..7
+  sectorIndex: number;
 }
 
 export interface PhysicsStepEvents {
   bankedDriftScore: number;
   driftChainBroken: boolean;
   crossedStartLine: boolean;
+  crossedStartBackward: boolean;
   wallHit: boolean;
 }
 
@@ -78,12 +79,16 @@ export interface GhostFrame {
 
 export interface GhostRun {
   lapMs: number;
+  trackVersion?: number;
+  modelId?: HorizonModelId;
   frames: GhostFrame[];
 }
 
-export function createInitialVehicleState(): VehicleState {
-  const spawn = getDefaultSpawn();
-  const sample = getRoadSampleAt(spawn.sampleIndex);
+export function createInitialVehicleState(
+  track: HorizonTrackData = TWILIGHT_LAKE_TRACK,
+): VehicleState {
+  const spawn = getDefaultSpawn(track);
+  const sample = getRoadSampleAt(spawn.sampleIndex, track);
   return {
     x: spawn.x,
     y: spawn.y,
@@ -118,8 +123,14 @@ export function createInitialVehicleState(): VehicleState {
   };
 }
 
-export function teleportVehicle(state: VehicleState, x: number, z: number, yaw: number): void {
-  const info = queryClosestRoad(x, z);
+export function teleportVehicle(
+  state: VehicleState,
+  x: number,
+  z: number,
+  yaw: number,
+  track: HorizonTrackData = TWILIGHT_LAKE_TRACK,
+): void {
+  const info = queryClosestRoad(x, z, undefined, track);
   state.x = x;
   state.y = info.roadY + 0.03;
   state.z = z;
@@ -149,10 +160,40 @@ export function teleportVehicle(state: VehicleState, x: number, z: number, yaw: 
   state.sectorIndex = info.sample.sectorIndex;
 }
 
-export function resetVehicleToRoad(state: VehicleState): void {
-  const closest = queryClosestRoad(state.x, state.z, state.roadSampleIndex);
+export function resetVehicleToRoad(
+  state: VehicleState,
+  track: HorizonTrackData = TWILIGHT_LAKE_TRACK,
+): void {
+  const closest = queryClosestRoad(state.x, state.z, state.roadSampleIndex, track);
   const s = closest.sample;
-  teleportVehicle(state, s.x, s.z, yawFromTangent(s.tx, s.tz));
+  const yaw = yawFromTangent(s.tx, s.tz);
+  state.x = s.x;
+  state.y = s.y + 0.03;
+  state.z = s.z;
+  state.vx = 0;
+  state.vz = 0;
+  state.yaw = yaw;
+  state.angularVel = 0;
+  state.steerVisual = 0;
+  state.roadPitch = s.pitch;
+  state.roadBank = s.bank;
+  state.bodyRoll = s.bank;
+  state.bodyPitch = s.pitch;
+  state.speed = 0;
+  state.speedKmh = 0;
+  state.gear = 1;
+  state.rpm = 0.18;
+  state.drifting = false;
+  state.driftAngle = 0;
+  state.driftPoints = 0;
+  state.driftMultiplier = 1;
+  state.driftChainTimer = 0;
+  state.wallRubIntensity = 0;
+  state.impactIntensity = 0;
+  state.roadSampleIndex = closest.sampleIndex;
+  state.roadOffset = 0;
+  state.lapFraction = s.frac;
+  state.sectorIndex = s.sectorIndex;
 }
 
 export function computeGearAndRpm(
@@ -186,12 +227,14 @@ export function stepVehiclePhysics(
   car: HorizonCarSpec,
   dtRaw: number,
   assist = false,
+  track: HorizonTrackData = TWILIGHT_LAKE_TRACK,
 ): PhysicsStepEvents {
   const dt = Math.min(0.05, Math.max(0.001, dtRaw));
   const events: PhysicsStepEvents = {
     bankedDriftScore: 0,
     driftChainBroken: false,
     crossedStartLine: false,
+    crossedStartBackward: false,
     wallHit: false,
   };
 
@@ -223,12 +266,13 @@ export function stepVehiclePhysics(
     state.nitro = Math.min(100, state.nitro + dt * (state.drifting ? 16 : 6.2));
   }
 
-  // 轻微路肩抓地差异（驶上外缘路肩会有微弱减速）
-  const onShoulder = Math.abs(state.roadOffset) > ROAD_HALF_WIDTH - 0.5;
-  const shoulderDrag = onShoulder ? 0.55 : 0.2;
+  // 轻微路肩抓地差异（砾石 RS 路肩损耗更低）
+  const onShoulder = Math.abs(state.roadOffset) > track.roadHalfWidth - 0.5;
+  const shoulderPenalty = 0.35 * (car.shoulderDragMul ?? 1.0);
+  const shoulderDrag = onShoulder ? 0.2 + shoulderPenalty : 0.2;
   const topSpeed = car.maxSpeed + (state.nitroActive ? car.nitroBonusSpeed : 0);
 
-  // 加速与制动（含温和坡度重力影响，上坡更有扭矩感，下坡速度更澎湃）
+  // 加速与制动（含温和坡度重力影响）
   const slopeAccel = -Math.sin(state.roadPitch) * 6.5;
   vForward += slopeAccel * dt;
 
@@ -267,10 +311,9 @@ export function stepVehiclePhysics(
   const steerAuthority = Math.min(1, speedAbs / 7.5) * (1 / (1 + speedAbs * 0.009));
   const dirSign = vForward >= -0.2 ? 1 : -1;
   const driftTurnBoost = input.handbrake ? 1.44 : 1.0;
-  // 转向与轮胎可视角共用渐进响应，松开方向键时仅做小幅车头回正。
   let correction = 0;
   if (assist && !input.handbrake && vForward > 6 && targetSteer === 0) {
-    const road = getRoadSampleAt(state.roadSampleIndex);
+    const road = getRoadSampleAt(state.roadSampleIndex, track);
     const error = yawFromTangent(road.tx, road.tz) - state.yaw;
     if (Math.cos(error) > 0.75)
       correction = Math.max(
@@ -294,7 +337,13 @@ export function stepVehiclePhysics(
   let newFwd = worldVx * nextFwdX + worldVz * nextFwdZ;
   let newLat = worldVx * nextRightX + worldVz * nextRightZ;
 
-  const effectiveGrip = input.handbrake ? car.driftGrip : onShoulder ? car.grip * 0.78 : car.grip;
+  const shoulderGripFactor =
+    car.shoulderDragMul !== undefined ? 1 - 0.22 * car.shoulderDragMul : 0.78;
+  const effectiveGrip = input.handbrake
+    ? car.driftGrip
+    : onShoulder
+      ? car.grip * shoulderGripFactor
+      : car.grip;
   newLat *= Math.exp(-effectiveGrip * dt);
 
   if (input.handbrake && Math.abs(newLat) > 4 && input.throttle > 0.2) {
@@ -308,20 +357,18 @@ export function stepVehiclePhysics(
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
-  // 投影回 3.67 km 山湖公路，处理连续金属护栏柔和碰撞滑移
-  const roadInfo = queryClosestRoad(state.x, state.z, state.roadSampleIndex);
-  const maxAllowedOffset = GUARDRAIL_OFFSET - CAR_HALF_WIDTH;
+  // 投影回当前赛道公路，处理连续金属护栏柔和碰撞滑移
+  const roadInfo = queryClosestRoad(state.x, state.z, state.roadSampleIndex, track);
+  const maxAllowedOffset = track.guardrailOffset - CAR_HALF_WIDTH;
 
   if (Math.abs(roadInfo.signedOffset) > maxAllowedOffset) {
     const sign = roadInfo.signedOffset >= 0 ? 1 : -1;
     const clampedOffset = sign * maxAllowedOffset;
     const s = roadInfo.sample;
 
-    // 柔和回拉至护栏内侧
     state.x = s.x + s.nx * clampedOffset;
     state.z = s.z + s.nz * clampedOffset;
 
-    // 速度沿护栏切线滑移，消去向外法向分量（绝不卡墙）
     const vAlong = state.vx * s.tx + state.vz * s.tz;
     const vNormal = state.vx * s.nx + state.vz * s.nz;
     if (vNormal * sign > 0) {
@@ -345,16 +392,19 @@ export function stepVehiclePhysics(
   }
 
   // 更新最终公路高程、倾角与分段进度
-  const finalRoad = queryClosestRoad(state.x, state.z, roadInfo.sampleIndex);
+  const finalRoad = queryClosestRoad(state.x, state.z, roadInfo.sampleIndex, track);
   state.roadSampleIndex = finalRoad.sampleIndex;
   state.roadOffset = finalRoad.signedOffset;
   state.lapFraction = finalRoad.sample.frac;
   state.sectorIndex = finalRoad.sample.sectorIndex;
   state.y = finalRoad.roadY + 0.02;
 
-  // 检测顺向冲过起点/终点龙门（从 >0.88 跨越至 <0.12）
-  if (prevFrac > 0.88 && state.lapFraction < 0.12 && newFwd > 3) {
+  // 顺向冲过起点/终点龙门（从 >0.88 跨越至 <0.12 且沿赛道正向速度 > 3 m/s）
+  const trackForwardSpeed = state.vx * finalRoad.sample.tx + state.vz * finalRoad.sample.tz;
+  if (prevFrac > 0.88 && state.lapFraction < 0.12 && trackForwardSpeed > 3 && newFwd > 3) {
     events.crossedStartLine = true;
+  } else if (prevFrac < 0.12 && state.lapFraction > 0.88) {
+    events.crossedStartBackward = true;
   }
 
   // 计算车辆朝向下的真实坡度与横向倾角
@@ -400,7 +450,7 @@ export function stepVehiclePhysics(
     }
   }
 
-  // 动态悬架俯仰（加速抬头 / 刹车点头）与侧倾（弯道重心转移 + 路面倾角）
+  // 动态悬架俯仰与侧倾
   const suspRoll = Math.max(-0.085, Math.min(0.085, -finalLat * 0.0055 - targetSteer * 0.028));
   const suspPitch =
     input.throttle > 0 && state.nitroActive
@@ -441,7 +491,6 @@ export function sampleGhostAtTime(ghost: GhostRun, elapsedMs: number): GhostFram
   const span = Math.max(1, b.t - a.t);
   const t = Math.max(0, Math.min(1, (elapsedMs - a.t) / span));
 
-  // 最短角度差插值 yaw
   let dYaw = b.yaw - a.yaw;
   while (dYaw > Math.PI) dYaw -= Math.PI * 2;
   while (dYaw < -Math.PI) dYaw += Math.PI * 2;
@@ -481,6 +530,6 @@ export function computeGhostDeltaMs(
   return null;
 }
 
-export function getSampleCount(): number {
-  return ROAD_SAMPLES.length;
+export function getSampleCount(track: HorizonTrackData = TWILIGHT_LAKE_TRACK): number {
+  return track.samples.length;
 }

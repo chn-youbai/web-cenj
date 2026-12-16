@@ -148,6 +148,7 @@ export class HorizonAudioEngine {
     nitroActive: boolean,
     gear: number,
     tunnel: boolean,
+    enginePitchScale = 1.0,
   ): void {
     if (!this.started || !this.ctx || this.muted) return;
     const now = this.ctx.currentTime;
@@ -158,7 +159,7 @@ export class HorizonAudioEngine {
       this.gear = gear;
     }
     const clampedRpm = Math.max(0.15, Math.min(1.05, rpm));
-    const baseFreq = 46 + clampedRpm * 138 + Math.min(40, speedKmh * 0.12);
+    const baseFreq = (46 + clampedRpm * 138 + Math.min(40, speedKmh * 0.12)) * enginePitchScale;
     this.engineOsc1?.frequency.setTargetAtTime(baseFreq, now, 0.05);
     this.engineOsc2?.frequency.setTargetAtTime(baseFreq * 1.995, now, 0.05);
     this.engineFilter?.frequency.setTargetAtTime(260 + clampedRpm * 1150, now, 0.06);

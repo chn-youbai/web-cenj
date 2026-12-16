@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#faf9f5">
-  <meta name="description" content="地平线 · 暮光湖环线：电影感黄昏 3.67 km 起伏山湖公路、旗舰超跑实模清漆反射、幽灵车圈速追逐与 Cloudflare D1 全站排行榜。">
-  <title>地平线 · 暮光湖环线 · Cenj</title>
+  <meta name="description" content="地平线 · 暮光湖环线与潮汐海岸：双赛道 3D 公路竞速、458 / 岬湾 GT / 砾石 RS 三款实车清漆反射、幽灵车追逐与 Cloudflare D1 分图排行榜。">
+  <title>地平线 · 暮光湖与潮汐海岸 · Cenj</title>
   <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
   <script>
     (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
@@ -16,10 +16,10 @@
 </head>
 <body>
   <main class="hz-stage">
-    <section class="hz-viewport" id="horizonViewport" aria-label="地平线暮光湖环线 3D 驾驶视口">
+    <section class="hz-viewport" id="horizonViewport" aria-label="地平线 3D 驾驶视口">
       <!-- Three.js WebGL canvas 注入在此 -->
 
-      <!-- 极简通透 Canvas 2D 竞速 HUD（圈速 / 8 路段进度 / 小地图 / 弧形分段转速表） -->
+      <!-- 极简通透 Canvas 2D 竞速 HUD（圈速 / 动态赛段进度 / 小地图 / 弧形分段转速表） -->
       <canvas class="hz-hud-canvas" id="hzHudCanvas" aria-hidden="true"></canvas>
 
       <!-- 高速边缘速度线氛围层 -->
@@ -50,31 +50,38 @@
       <div class="hz-boot-overlay" id="hzBootOverlay">
         <div class="hz-boot-brand">HORIZO<span>N</span></div>
         <div class="hz-boot-bar"></div>
-        <div class="hz-boot-status" id="hzBootStatus">正在准备暮光湖环线与旗舰超跑…</div>
+        <div class="hz-boot-status" id="hzBootStatus">正在准备赛道与实车模型…</div>
       </div>
 
       <section class="hz-start-overlay" id="hzStartOverlay" hidden aria-label="比赛菜单">
         <header class="hz-mast">
           <a href="./index.html"><span aria-hidden="true">←</span> 返回首页</a>
-          <span>HORIZON &nbsp; / &nbsp; 01</span>
+          <span id="hzMastBadge">HORIZON &nbsp; / &nbsp; 01</span>
         </header>
         <div class="hz-hero">
-          <div class="hz-kicker"><i></i> TWILIGHT LAKE CIRCUIT</div>
+          <div class="hz-kicker"><i></i><span id="hzKickerText">TWILIGHT LAKE CIRCUIT</span></div>
           <h1 class="hz-wordmark" aria-label="Horizon">HORIZ<span>ON</span></h1>
           <h2 id="hzTitle">地平线 <em>/</em> 暮光湖环线</h2>
           <div class="hz-stats" id="hzStats"><b>3.67 KM</b> · 8 赛段 · 金牌 01:04.000</div>
+
+          <!-- 主界面赛道与实车一键快切胶囊（开场展示，暂停/冲线态隐藏） -->
+          <div class="hz-quick-switch" id="hzQuickSwitch">
+            <div class="hz-quick-group" id="hzQuickTracks" role="group" aria-label="快速切换赛道"></div>
+            <div class="hz-quick-group" id="hzQuickModels" role="group" aria-label="快速切换实车"></div>
+          </div>
+
           <div id="hzLivery" aria-label="选择车漆"></div>
           <div class="hz-launch">
             <button id="btnContinue" class="hz-race" hidden>继续驾驶 <span>▶</span></button>
             <button id="btnStartRace" class="hz-race">开始挑战 <span>→</span></button>
             <button id="btnStartFreeRoam">自由漫游</button>
           </div>
-          <div class="hz-best">个人最佳 <strong id="hzBest">--:--.---</strong></div>
+          <div class="hz-best">个人最佳 <strong id="hzBest">--:--.---</strong> <span id="hzActiveCombo" class="hz-combo-pill"></span></div>
         </div>
         <footer class="hz-bottom">
-          <div class="hz-guide">WASD 驾驶　 SPACE 手刹　 SHIFT 氮气　 C 视角　 R 复位　 ESC 暂停</div>
+          <div class="hz-guide">WASD 驾驶　 SPACE 手刹　 SHIFT 氮气　 G 车库　 C 视角　 R 复位　 ESC 暂停</div>
           <div class="hz-tools">
-            <button id="btnStartGarage">车库</button>
+            <button id="btnStartGarage">车库 · 选图选车</button>
             <button id="btnStartBoard">排行榜</button>
             <button id="btnHzTeleport">传送</button>
             <button id="btnHudCam">视角</button>
@@ -87,34 +94,58 @@
         </footer>
       </section>
 
-      <!-- 车库调校与清漆涂装弹窗 -->
-      <div class="hz-modal-backdrop" id="hzGarageModal" hidden>
-        <div class="hz-modal-card" role="dialog" aria-modal="true" aria-label="车库调校与涂装">
+      <!-- 透视展台式车库（无全屏黑幕遮挡，右侧/上方实时呈现低角度 3D 实车与新地图天光） -->
+      <div class="hz-garage-showcase" id="hzGarageModal" hidden>
+        <div class="hz-garage-stage-bar">
+          <div class="hz-garage-stage-pill" id="hzGarageStageInfo">低角度实车展台</div>
+          <button type="button" class="hz-lime-btn small hz-retry-btn" id="btnRetryModelLoad" hidden>重试加载车型</button>
+        </div>
+
+        <aside class="hz-garage-drawer" role="dialog" aria-modal="true" aria-label="车库选图、选车与调校">
           <div class="hz-modal-head">
             <div>
-              <div class="hz-modal-eyebrow">GARAGE · FERRARI 458 GT</div>
-              <h3>性能调校与清漆涂装</h3>
+              <div class="hz-modal-eyebrow" id="hzGarageEyebrow">GARAGE · TRACK &amp; VEHICLE STUDIO</div>
+              <h3>赛道、实车与性能调校</h3>
             </div>
-            <button type="button" class="hz-modal-close" data-close-modal="hzGarageModal" aria-label="关闭">×</button>
+            <button type="button" class="hz-modal-close" data-close-modal="hzGarageModal" aria-label="关闭车库">×</button>
           </div>
 
-          <div class="hz-car-grid" id="hzCarGrid"></div>
+          <div class="hz-garage-scroll">
+            <section class="hz-garage-section">
+              <div class="hz-section-title">01 / 选择赛道（含闭合路线轮廓与金牌目标）</div>
+              <div class="hz-track-grid" id="hzTrackGrid"></div>
+            </section>
 
-          <div class="hz-custom-row">
-            <div class="hz-custom-group">
-              <div class="hz-custom-label">金属清漆车漆（实时环境反射）</div>
-              <div class="hz-swatch-list" id="hzPaintList"></div>
-            </div>
-            <div class="hz-custom-group">
-              <div class="hz-custom-label">锻造轮毂配色</div>
-              <div class="hz-swatch-list" id="hzRimList"></div>
-            </div>
+            <section class="hz-garage-section">
+              <div class="hz-section-title">02 / 选择实车模型（按需加载独立 3D 车模）</div>
+              <div class="hz-model-grid" id="hzModelGrid"></div>
+            </section>
+
+            <section class="hz-garage-section">
+              <div class="hz-section-title">03 / 性能调校方案（可与任意实车自由组合）</div>
+              <div class="hz-car-grid" id="hzCarGrid"></div>
+            </section>
+
+            <section class="hz-garage-section">
+              <div class="hz-custom-row">
+                <div class="hz-custom-group">
+                  <div class="hz-custom-label">金属清漆车漆（实时环境反射）</div>
+                  <div class="hz-swatch-list" id="hzPaintList"></div>
+                </div>
+                <div class="hz-custom-group">
+                  <div class="hz-custom-label">锻造轮毂配色</div>
+                  <div class="hz-swatch-list" id="hzRimList"></div>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <div class="hz-modal-foot">
-            <button type="button" class="hz-lime-btn primary" data-close-modal="hzGarageModal">完成调校</button>
+          <div class="hz-garage-foot">
+            <button type="button" class="hz-lime-btn primary" id="btnGarageStartRace">计时赛发车 →</button>
+            <button type="button" class="hz-lime-btn" id="btnGarageStartRoam">自由驾驶</button>
+            <button type="button" class="hz-lime-btn ghost" data-close-modal="hzGarageModal">返回</button>
           </div>
-        </div>
+        </aside>
       </div>
 
       <!-- 快速传送与风景打卡弹窗 -->
@@ -122,8 +153,8 @@
         <div class="hz-modal-card compact" role="dialog" aria-modal="true" aria-label="快速传送与风景打卡">
           <div class="hz-modal-head">
             <div>
-              <div class="hz-modal-eyebrow">TWILIGHT LAKE FAST TRAVEL</div>
-              <h3>沿线风景打卡与快速传送</h3>
+              <div class="hz-modal-eyebrow" id="hzTeleportEyebrow">FAST TRAVEL &amp; LANDMARKS</div>
+              <h3 id="hzTeleportTitle">沿线风景打卡与快速传送</h3>
             </div>
             <button type="button" class="hz-modal-close" data-close-modal="hzTeleportModal" aria-label="关闭">×</button>
           </div>
@@ -131,16 +162,18 @@
         </div>
       </div>
 
-      <!-- 全站 D1 排行榜弹窗 -->
+      <!-- 全站 D1 分图排行榜弹窗 -->
       <div class="hz-modal-backdrop" id="hzLeaderboardModal" hidden>
         <div class="hz-modal-card" role="dialog" aria-modal="true" aria-label="全站竞速排行榜">
           <div class="hz-modal-head">
             <div>
-              <div class="hz-modal-eyebrow">GLOBAL LEADERBOARD</div>
-              <h3>暮光湖环线 · 全站排行榜</h3>
+              <div class="hz-modal-eyebrow">GLOBAL CLOUD LEADERBOARD</div>
+              <h3 id="hzLeaderboardTitle">全站竞速排行榜</h3>
             </div>
             <button type="button" class="hz-modal-close" data-close-modal="hzLeaderboardModal" aria-label="关闭">×</button>
           </div>
+
+          <div class="hz-lb-track-switch" id="hzLbTrackSwitch" role="tablist" aria-label="切换赛道榜单"></div>
 
           <div class="hz-driver-bar">
             <label class="hz-driver-field">

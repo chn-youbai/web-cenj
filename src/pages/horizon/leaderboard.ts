@@ -1,5 +1,10 @@
 /**
- * 地平线 · 暮光湖环线 — 本地最佳纪录、幽灵车轨迹持久化、车库配置 + Cloudflare D1 全站排行榜同步
+ * 地平线（Horizon）— 多赛道隔离本地最佳纪录、版本化幽灵车轨迹持久化、车库配置兼容迁移 + Cloudflare D1 分榜同步
+ *
+ * 本地存档兼容策略：
+ * - 原图（twilight_lake, v2）严格继承既有键：cenj_horizon_best_v2 / cenj_horizon_ghost_v2 / cenj_horizon_landmarks_v2
+ * - 新图（tidal_coast 等）使用独立且带路线几何版本号的键，避免切图串数据或路线微调后回放错位
+ * - 旧版 cenj_horizon_garage_v2 缺少 modelId / trackId 时自动回退至 ferrari_458 + twilight_lake，完整保留已有调校与配色
  */
 
 import { postJson, requestJson } from "@/core/api";
@@ -9,15 +14,21 @@ import type {
   HorizonCategory,
   HorizonLeaderboardResponse,
   HorizonLeaderboardsMap,
+  HorizonModelId,
   HorizonSubmitResponse,
+  HorizonTrackId,
 } from "@shared/types";
+import { getCarSpec, normalizeModelId } from "./cars";
 import type { GhostRun } from "./physics";
+import { getHorizonTrack, normalizeTrackId } from "./world-data";
 
 const KEY_NICKNAME = "cenj_horizon_nick_v1";
-const KEY_LOCAL_BEST = "cenj_horizon_best_v2";
 const KEY_GARAGE = "cenj_horizon_garage_v2";
-const KEY_DISCOVERED = "cenj_horizon_landmarks_v2";
-const KEY_BEST_GHOST = "cenj_horizon_ghost_v2";
+
+// 暮光湖环线（v2）历史存档键（保持 100% 向后兼容）
+const KEY_TWILIGHT_BEST_V2 = "cenj_horizon_best_v2";
+const KEY_TWILIGHT_GHOST_V2 = "cenj_horizon_ghost_v2";
+const KEY_TWILIGHT_LANDMARKS_V2 = "cenj_horizon_landmarks_v2";
 
 export interface LocalBestScores {
   speed_trap: number | null;
@@ -26,9 +37,34 @@ export interface LocalBestScores {
 }
 
 export interface GaragePrefs {
+  trackId: HorizonTrackId;
+  modelId: HorizonModelId;
   carId: HorizonCarId;
   paintHex: string;
   rimHex: string;
+}
+
+export function resolveTrackStorageKeys(trackId: HorizonTrackId): {
+  bestKey: string;
+  ghostKey: string;
+  landmarksKey: string;
+  trackVersion: number;
+} {
+  const track = getHorizonTrack(trackId);
+  if (track.id === "twilight_lake" && track.version === 2) {
+    return {
+      bestKey: KEY_TWILIGHT_BEST_V2,
+      ghostKey: KEY_TWILIGHT_GHOST_V2,
+      landmarksKey: KEY_TWILIGHT_LANDMARKS_V2,
+      trackVersion: track.version,
+    };
+  }
+  return {
+    bestKey: `cenj_horizon_best_${track.id}_v${track.version}`,
+    ghostKey: `cenj_horizon_ghost_${track.id}_v${track.version}`,
+    landmarksKey: `cenj_horizon_landmarks_${track.id}_v${track.version}`,
+    trackVersion: track.version,
+  };
 }
 
 export function formatHorizonScore(category: HorizonCategory, score: number | null): string {
@@ -65,9 +101,10 @@ export function saveDriverNickname(raw: string): string {
   return finalName;
 }
 
-export function loadLocalBests(): LocalBestScores {
+export function loadLocalBests(trackId: HorizonTrackId = "twilight_lake"): LocalBestScores {
   try {
-    const raw = getStorageItem(KEY_LOCAL_BEST);
+    const { bestKey } = resolveTrackStorageKeys(trackId);
+    const raw = getStorageItem(bestKey);
     if (!raw) return { speed_trap: null, drift_score: null, lap_time: null };
     const parsed = JSON.parse(raw) as Partial<LocalBestScores>;
     return {
@@ -83,21 +120,24 @@ export function loadLocalBests(): LocalBestScores {
 export function saveLocalBest(
   category: HorizonCategory,
   score: number,
+  trackId: HorizonTrackId = "twilight_lake",
 ): { updated: boolean; bests: LocalBestScores } {
-  const bests = loadLocalBests();
+  const { bestKey } = resolveTrackStorageKeys(trackId);
+  const bests = loadLocalBests(trackId);
   const prev = bests[category];
   const higherIsBetter = category !== "lap_time";
   const improved = prev === null || (higherIsBetter ? score > prev : score < prev);
   if (improved) {
     bests[category] = Math.round(score);
-    setStorageItem(KEY_LOCAL_BEST, JSON.stringify(bests));
+    setStorageItem(bestKey, JSON.stringify(bests));
   }
   return { updated: improved, bests };
 }
 
-export function loadBestGhost(): GhostRun | null {
+export function loadBestGhost(trackId: HorizonTrackId = "twilight_lake"): GhostRun | null {
   try {
-    const raw = getStorageItem(KEY_BEST_GHOST);
+    const { ghostKey, trackVersion } = resolveTrackStorageKeys(trackId);
+    const raw = getStorageItem(ghostKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as GhostRun;
     if (
@@ -106,6 +146,10 @@ export function loadBestGhost(): GhostRun | null {
       Array.isArray(parsed.frames) &&
       parsed.frames.length >= 4
     ) {
+      // 若存档携带了 trackVersion 且与当前路线几何版本不一致，自动失效以防错位回放；旧版无字段存档在 twilight_lake v2 下无缝兼容
+      if (parsed.trackVersion !== undefined && parsed.trackVersion !== trackVersion) {
+        return null;
+      }
       return parsed;
     }
   } catch {
@@ -114,11 +158,17 @@ export function loadBestGhost(): GhostRun | null {
   return null;
 }
 
-export function saveBestGhost(run: GhostRun): void {
+export function saveBestGhost(
+  run: GhostRun,
+  trackId: HorizonTrackId = "twilight_lake",
+  modelId?: HorizonModelId,
+): void {
   try {
-    // 压缩数值精度，单圈约 15KB，安全存入 localStorage
+    const { ghostKey, trackVersion } = resolveTrackStorageKeys(trackId);
     const compact: GhostRun = {
       lapMs: Math.round(run.lapMs),
+      trackVersion,
+      modelId: modelId ?? run.modelId ?? "ferrari_458",
       frames: run.frames.map((f) => ({
         t: Math.round(f.t),
         x: Math.round(f.x * 100) / 100,
@@ -130,7 +180,7 @@ export function saveBestGhost(run: GhostRun): void {
         frac: Math.round(f.frac * 10000) / 10000,
       })),
     };
-    setStorageItem(KEY_BEST_GHOST, JSON.stringify(compact));
+    setStorageItem(ghostKey, JSON.stringify(compact));
   } catch {
     // storage quota fallback
   }
@@ -142,8 +192,11 @@ export function loadGaragePrefs(): GaragePrefs {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<GaragePrefs>;
       if (parsed.carId && typeof parsed.paintHex === "string") {
+        const validCar = getCarSpec(parsed.carId);
         return {
-          carId: parsed.carId,
+          trackId: normalizeTrackId(parsed.trackId),
+          modelId: normalizeModelId(parsed.modelId),
+          carId: validCar.id,
           paintHex: parsed.paintHex,
           rimHex: typeof parsed.rimHex === "string" ? parsed.rimHex : "#2d3340",
         };
@@ -152,16 +205,23 @@ export function loadGaragePrefs(): GaragePrefs {
   } catch {
     // fallback default
   }
-  return { carId: "apex_gtr", paintHex: "#c8102e", rimHex: "#2d3340" };
+  return {
+    trackId: "twilight_lake",
+    modelId: "ferrari_458",
+    carId: "apex_gtr",
+    paintHex: "#c8102e",
+    rimHex: "#2d3340",
+  };
 }
 
 export function saveGaragePrefs(prefs: GaragePrefs): void {
   setStorageItem(KEY_GARAGE, JSON.stringify(prefs));
 }
 
-export function loadDiscoveredLandmarks(): Set<string> {
+export function loadDiscoveredLandmarks(trackId: HorizonTrackId = "twilight_lake"): Set<string> {
   try {
-    const raw = getStorageItem(KEY_DISCOVERED);
+    const { landmarksKey } = resolveTrackStorageKeys(trackId);
+    const raw = getStorageItem(landmarksKey);
     if (!raw) return new Set();
     const arr = JSON.parse(raw) as unknown;
     if (Array.isArray(arr)) {
@@ -173,26 +233,32 @@ export function loadDiscoveredLandmarks(): Set<string> {
   return new Set();
 }
 
-export function saveDiscoveredLandmarks(set: Set<string>): void {
-  setStorageItem(KEY_DISCOVERED, JSON.stringify(Array.from(set)));
+export function saveDiscoveredLandmarks(
+  set: Set<string>,
+  trackId: HorizonTrackId = "twilight_lake",
+): void {
+  const { landmarksKey } = resolveTrackStorageKeys(trackId);
+  setStorageItem(landmarksKey, JSON.stringify(Array.from(set)));
 }
 
 export function emptyLeaderboards(): HorizonLeaderboardsMap {
   return { speed_trap: [], drift_score: [], lap_time: [] };
 }
 
-export async function fetchHorizonLeaderboards(): Promise<{
+export async function fetchHorizonLeaderboards(trackId: HorizonTrackId = "twilight_lake"): Promise<{
   status: "ok" | "local_only" | "error";
+  trackId: HorizonTrackId;
   leaderboards: HorizonLeaderboardsMap;
 }> {
   try {
-    const resp = await requestJson<HorizonLeaderboardResponse>("/api/horizon");
+    const query = `?track=${encodeURIComponent(trackId)}`;
+    const resp = await requestJson<HorizonLeaderboardResponse>(`/api/horizon${query}`);
     if (resp.status === "ok") {
-      return { status: "ok", leaderboards: resp.leaderboards };
+      return { status: "ok", trackId, leaderboards: resp.leaderboards };
     }
-    return { status: "local_only", leaderboards: emptyLeaderboards() };
+    return { status: "local_only", trackId, leaderboards: emptyLeaderboards() };
   } catch {
-    return { status: "local_only", leaderboards: emptyLeaderboards() };
+    return { status: "local_only", trackId, leaderboards: emptyLeaderboards() };
   }
 }
 
@@ -200,12 +266,16 @@ export async function submitHorizonScore(
   category: HorizonCategory,
   score: number,
   carId: HorizonCarId,
+  trackId: HorizonTrackId = "twilight_lake",
+  modelId: HorizonModelId = "ferrari_458",
 ): Promise<HorizonSubmitResponse | null> {
   try {
     return await postJson<HorizonSubmitResponse>("/api/horizon", {
+      trackId,
       category,
       score: Math.round(score),
       carId,
+      modelId,
       nickname: getDriverNickname(),
     });
   } catch {
