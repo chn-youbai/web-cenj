@@ -1,10 +1,10 @@
 /**
- * 地平线（Horizon）— 3 款独立实车模型配置 + 4 套性能调校 + 金属清漆涂装与锻造轮毂
- * - 外观实车 ID (HorizonModelId) 与性能调校 ID (HorizonCarId) 解耦保存，支持 3×4 任意自由组合
+ * 地平线（Horizon）— 5 款独立车型配置 + 4 套性能调校 + 金属清漆涂装与锻造轮毂
+ * - 外观实车 ID (HorizonModelId) 与性能调校 ID (HorizonCarId) 解耦保存，支持五款车型与四套调校自由组合
  * - 458 保持 1.0x 原物理基准，岬湾 GT 与砾石 RS 附带 ±3%–5% 性格差异及专属机位/轮径/音色
  */
 
-import type { HorizonCarId, HorizonModelId } from "@shared/types";
+import { type HorizonCarId, type HorizonModelId, isHorizonModelId } from "@shared/types";
 
 export interface HorizonCarSpec {
   id: HorizonCarId;
@@ -69,6 +69,8 @@ export interface HorizonVehicleModelSpec {
   subtitle: string;
   traitSummary: string;
   isNew?: boolean;
+  /** 来源模型的贴图将车漆与其他零件一起绘制，保留原涂装。 */
+  fixedLivery?: boolean;
   glbPath: string;
   scale: number;
   yawOffset: number;
@@ -76,8 +78,10 @@ export interface HorizonVehicleModelSpec {
   wheelRadius: number;
   /** 车轮节点初始 X 轴旋转（458 为 -PI/2，Blender 标准导出新车为 0） */
   wheelBaseRotX: number;
-  plateCode: string;
-  platePos: readonly [number, number, number];
+  /** 车头在原模型中朝 +Z 时，整车转向后轮轴方向随之翻转。 */
+  wheelSpinSign?: -1 | 1;
+  plateCode?: string;
+  platePos?: readonly [number, number, number];
   defaultCarId: HorizonCarId;
   defaultPaint: string;
   defaultRim: string;
@@ -217,6 +221,84 @@ export const HORIZON_MODELS: readonly HorizonVehicleModelSpec[] = [
       shoulderDragMul: 0.42,
     },
   },
+  {
+    id: "car_concept",
+    name: "Car Concept 概念车",
+    shortName: "概念车",
+    categoryTag: "展厅 · 概念超跑",
+    subtitle: "红色金属车漆、透明座舱和独立轮组",
+    traitSummary: "稳定抓地 · 原版涂装",
+    isNew: true,
+    fixedLivery: true,
+    glbPath: "./models/cars/car-concept.glb",
+    scale: 0.94,
+    yawOffset: Math.PI,
+    groundOffset: 0.006,
+    wheelRadius: 0.36,
+    wheelBaseRotX: 0,
+    wheelSpinSign: 1,
+    defaultCarId: "spectre_v12",
+    defaultPaint: "#c8102e",
+    defaultRim: "#2d3340",
+    enginePitchScale: 1.02,
+    camera: {
+      chaseDist: 6.9,
+      chaseHeight: 2.22,
+      closeDist: 5.9,
+      closeHeight: 1.61,
+      hoodDist: -0.4,
+      hoodHeight: 1.37,
+      garageDist: 6.1,
+      garageHeight: 1.7,
+      garageLookY: 0.63,
+    },
+    physicsModifiers: {
+      maxSpeedMul: 1.025,
+      accelMul: 1.03,
+      steerMul: 1.01,
+      gripMul: 1.02,
+      shoulderDragMul: 1,
+    },
+  },
+  {
+    id: "toy_car",
+    name: "Toy Car 收藏车",
+    shortName: "收藏车",
+    categoryTag: "展厅 · 复古改装车",
+    subtitle: "绿色火焰涂装、镀铬保险杠和复古尾鳍",
+    traitSummary: "轻快转向 · 原版涂装",
+    isNew: true,
+    fixedLivery: true,
+    glbPath: "./models/cars/toy-car.glb",
+    scale: 116,
+    yawOffset: Math.PI,
+    groundOffset: -0.115,
+    wheelRadius: 0.305,
+    wheelBaseRotX: 0,
+    wheelSpinSign: 1,
+    defaultCarId: "apex_gtr",
+    defaultPaint: "#356b47",
+    defaultRim: "#dce3ec",
+    enginePitchScale: 0.92,
+    camera: {
+      chaseDist: 6.45,
+      chaseHeight: 2.22,
+      closeDist: 5.55,
+      closeHeight: 1.64,
+      hoodDist: -0.5,
+      hoodHeight: 1.46,
+      garageDist: 5.9,
+      garageHeight: 1.78,
+      garageLookY: 0.67,
+    },
+    physicsModifiers: {
+      maxSpeedMul: 0.98,
+      accelMul: 1.01,
+      steerMul: 1.035,
+      gripMul: 1,
+      shoulderDragMul: 0.95,
+    },
+  },
 ] as const;
 
 export const HORIZON_CARS: readonly HorizonCarSpec[] = [
@@ -313,7 +395,7 @@ export const HORIZON_RIMS: readonly HorizonRimSwatch[] = [
 ] as const;
 
 export function isValidModelId(raw: unknown): raw is HorizonModelId {
-  return raw === "ferrari_458" || raw === "cape_gt" || raw === "gravel_rs";
+  return isHorizonModelId(raw);
 }
 
 export function normalizeModelId(raw: unknown): HorizonModelId {

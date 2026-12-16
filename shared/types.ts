@@ -662,7 +662,18 @@ export interface SignBoardMutateResponse {
 export type HorizonCategory = "speed_trap" | "drift_score" | "lap_time";
 export type HorizonCarId = "apex_gtr" | "spectre_v12" | "drift_rx9" | "nomad_rally";
 export type HorizonTrackId = "twilight_lake" | "tidal_coast";
-export type HorizonModelId = "ferrari_458" | "cape_gt" | "gravel_rs";
+export const HORIZON_MODEL_IDS = [
+  "ferrari_458",
+  "cape_gt",
+  "gravel_rs",
+  "car_concept",
+  "toy_car",
+] as const;
+export type HorizonModelId = (typeof HORIZON_MODEL_IDS)[number];
+
+export function isHorizonModelId(value: unknown): value is HorizonModelId {
+  return HORIZON_MODEL_IDS.some((id) => id === value);
+}
 
 export interface HorizonScoreEntry {
   id: string;

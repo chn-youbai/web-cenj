@@ -4,7 +4,7 @@
  * - 支持两张风格迥异的完整赛道动态切换与无泄漏清理：
  *   01 暮光湖环线：黄昏斜阳、晚霞湖面、红叶松林、柱廊隧道、热气球
  *   02 潮汐海岸：清晨侧光与海雾、港口维修棚与龙门吊、层状白色石灰岩壁、渐亮海蚀拱洞、斜拉跨海长桥、红白海角灯塔
- * - 支持三款本地 GLB 实车（458 / 岬湾 GT / 砾石 RS）按需加载、连点防竞态、失败保留旧车回退、闲置几何材质释放
+ * - 支持五款本地 GLB 车型按需加载、连点防竞态、失败保留旧车回退、闲置几何材质释放
  * - 支持车库低角度透视展台机位（清晰呈现轮辐、通风刹车盘、卡钳与桶椅内饰轮廓）
  */
 
@@ -13,6 +13,7 @@ import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type HorizonVehicleModelSpec, getPaintSwatch, getVehicleModelSpec } from "./cars";
+import { prepareConceptCar, prepareToyCar } from "./exhibit-cars";
 import type { GhostFrame, VehicleState } from "./physics";
 import {
   type PbrAsphaltMaps,
@@ -525,7 +526,15 @@ export class HorizonScene {
     draco.setDecoderPath("./horizon/draco/");
     try {
       const loader = new GLTFLoader().setDRACOLoader(draco);
-      return (await loader.loadAsync(spec.glbPath)).scene;
+      const model = (await loader.loadAsync(spec.glbPath)).scene;
+      try {
+        if (spec.id === "car_concept") prepareConceptCar(model);
+        if (spec.id === "toy_car") prepareToyCar(model);
+      } catch (error) {
+        this.disposeObjectTree(model);
+        throw error;
+      }
+      return model;
     } finally {
       draco.dispose();
     }
@@ -736,6 +745,7 @@ export class HorizonScene {
       if (!(obj instanceof THREE.Mesh)) return;
       obj.castShadow = true;
       obj.receiveShadow = true;
+      if (spec.fixedLivery) return;
 
       const name = obj.name.toLowerCase();
       const matName =
@@ -811,7 +821,7 @@ export class HorizonScene {
     plate.width = 384;
     plate.height = 96;
     const plateCtx = plate.getContext("2d");
-    if (plateCtx) {
+    if (plateCtx && spec.plateCode && spec.platePos) {
       plateCtx.fillStyle = "#10161f";
       plateCtx.fillRect(0, 0, 384, 96);
       plateCtx.fillStyle = "#c1fc34";
@@ -2084,9 +2094,9 @@ export class HorizonScene {
     }
 
     const spinScale = 0.358 / Math.max(0.2, this.currentModelSpec.wheelRadius);
-    const baseRotX = this.currentModelSpec.wheelBaseRotX;
+    const { wheelBaseRotX, wheelSpinSign = -1 } = this.currentModelSpec;
     for (const wheel of this.wheelSpinNodes) {
-      wheel.rotation.x = baseRotX - vehicle.wheelSpin * spinScale;
+      wheel.rotation.x = wheelBaseRotX + wheelSpinSign * vehicle.wheelSpin * spinScale;
     }
     if (this.steeringWheelNode) {
       this.steeringWheelNode.rotation.z = effectiveSteer * 0.65;

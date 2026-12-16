@@ -1112,6 +1112,10 @@ body[data-active-page="horizon"] :is(.app-sidebar, .mobile-topbar) {
   padding: 2vh 0 2.4vh;
 }
 
+#hzLivery[hidden] {
+  display: none;
+}
+
 #hzLivery button {
   width: clamp(22px, 1.9vw, 34px);
   aspect-ratio: 1;

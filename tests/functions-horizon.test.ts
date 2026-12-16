@@ -229,7 +229,7 @@ describe("Cloudflare Pages Function: /api/horizon (Multi-Track Horizon Leaderboa
               category: "lap_time",
               score: 65000 + i * 250,
               carId: "spectre_v12",
-              modelId: "cape_gt",
+              modelId: i % 2 ? "toy_car" : "car_concept",
               nickname: `Coast_${i}`,
             }),
           }),
@@ -242,6 +242,7 @@ describe("Cloudflare Pages Function: /api/horizon (Multi-Track Horizon Leaderboa
     // 1. 新图 tidal_coast 被精确裁剪为最快的前 50 条（65000 .. 77250）
     const tidalRows = rows.filter((r) => r.track_id === "tidal_coast" && r.category === "lap_time");
     expect(tidalRows).toHaveLength(50);
+    expect(new Set(tidalRows.map((r) => r.model_id))).toEqual(new Set(["car_concept", "toy_car"]));
     expect(Math.min(...tidalRows.map((r) => r.score))).toBe(65000);
     expect(Math.max(...tidalRows.map((r) => r.score))).toBe(65000 + 49 * 250);
 
@@ -261,7 +262,7 @@ describe("Cloudflare Pages Function: /api/horizon (Multi-Track Horizon Leaderboa
     expect(tidalResp.trackId).toBe("tidal_coast");
     expect(tidalResp.leaderboards.lap_time).toHaveLength(10);
     expect(tidalResp.leaderboards.lap_time[0]?.score).toBe(65000);
-    expect(tidalResp.leaderboards.lap_time[0]?.model_id).toBe("cape_gt");
+    expect(tidalResp.leaderboards.lap_time[0]?.model_id).toBe("car_concept");
   });
 
   it("validates payload bounds, rejects unknown trackId, and falls back to local_only when D1 is unbound", async () => {

@@ -135,13 +135,17 @@ describe("Horizon race control & multi-track circuit integrity", () => {
     expect(besideBridge.height).toBe(TIDAL_COAST_TRACK.waterLevel);
   });
 
-  it("drives full clean laps across old/new tracks and all 3 vehicle models in strict checkpoint order", () => {
+  it("drives full clean laps across old/new tracks and all 5 vehicle models in strict checkpoint order", () => {
     const combos: [HorizonTrackData, HorizonModelId][] = [
       [TWILIGHT_LAKE_TRACK, "ferrari_458"],
       [TIDAL_COAST_TRACK, "ferrari_458"],
       [TWILIGHT_LAKE_TRACK, "cape_gt"],
       [TIDAL_COAST_TRACK, "cape_gt"],
       [TIDAL_COAST_TRACK, "gravel_rs"],
+      [TWILIGHT_LAKE_TRACK, "car_concept"],
+      [TIDAL_COAST_TRACK, "car_concept"],
+      [TWILIGHT_LAKE_TRACK, "toy_car"],
+      [TIDAL_COAST_TRACK, "toy_car"],
     ];
 
     for (const [track, modelId] of combos) {

@@ -1,7 +1,7 @@
 /**
  * 地平线（Horizon）— 多赛道 × 多实车竞赛主控制器
  *
- * - 支持双赛道（01 暮光湖环线 / 02 潮汐海岸）与三款实车（458 Italia / 岬湾 GT / 砾石 RS）按需加载切换
+ * - 支持双赛道（01 暮光湖环线 / 02 潮汐海岸）与五款车型按需加载切换
  * - 支持 URL 直达（?track=tidal_coast&model=cape_gt），未指定时无缝兼容旧版 cenj_horizon_garage_v2
  * - 透视展台式车库（低角度 3D 实车预览 + 赛道闭合轮廓 + 车型/调校自由组合 + 失败保留旧车重试入口 + 直接发车）
  * - 动态检查点顺序防作弊校验、分图版本化幽灵车追逐与 Cloudflare D1 分图排行榜
@@ -269,6 +269,8 @@ function initHorizonPage(): void {
 
   function refreshStageHeader(): void {
     const modelSpec = getVehicleModelSpec(currentModelId);
+    byId("hzLivery")?.toggleAttribute("hidden", Boolean(modelSpec.fixedLivery));
+    byId("hzCustomLivery")?.toggleAttribute("hidden", Boolean(modelSpec.fixedLivery));
     const combo = formatCarComboBadge(currentCar.id, currentModelId);
     label("hzMastBadge", `HORIZON  /  ${currentTrack.numberBadge}`);
     label("hzKickerText", currentTrack.kicker);
@@ -683,7 +685,7 @@ function initHorizonPage(): void {
       }
     }
 
-    // 2. 实车模型卡片（458 / 岬湾 GT / 砾石 RS）
+    // 2. 实车模型卡片
     const modelGrid = byId("hzModelGrid");
     if (modelGrid) {
       modelGrid.innerHTML = HORIZON_MODELS.map((m) => {
@@ -1384,7 +1386,7 @@ function initHorizonPage(): void {
     scene.dispose();
   });
 
-  // 首次启动仅按需加载当前选中的单一实车 GLB（绝不首屏一次性下载全部 3 款车型）
+  // 首次启动仅按需加载当前选中的单一实车 GLB
   void (async () => {
     const modelSpec = getVehicleModelSpec(currentModelId);
     if (bootStatus) {

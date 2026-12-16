@@ -16,6 +16,7 @@ import type {
   HorizonSubmitResponse,
   HorizonTrackId,
 } from "@shared/types";
+import { isHorizonModelId } from "../../shared/types";
 import { ensureHorizonTables } from "../_lib/db";
 import type { Env } from "../_lib/env";
 import { getErrorMessage, noContentOptions, noStoreJsonResponse, readJsonBody } from "../_lib/http";
@@ -40,8 +41,6 @@ const VALID_CAR_IDS = new Set<HorizonCarId>([
   "drift_rx9",
   "nomad_rally",
 ]);
-
-const VALID_MODEL_IDS = new Set<HorizonModelId>(["ferrari_458", "cape_gt", "gravel_rs"]);
 
 const TOP_LIMIT = 10;
 const KEEP_MAX_PER_CATEGORY = 50;
@@ -76,8 +75,8 @@ function normalizeCarId(raw: unknown): HorizonCarId {
 }
 
 function normalizeOptionalModelId(raw: unknown): HorizonModelId | null {
-  if (typeof raw === "string" && VALID_MODEL_IDS.has(raw as HorizonModelId)) {
-    return raw as HorizonModelId;
+  if (isHorizonModelId(raw)) {
+    return raw;
   }
   return null;
 }

@@ -287,11 +287,15 @@ describe("Horizon Multi-Track Physics, Vehicle Models, GLB Assets & Save Compati
     expect(loadBestGhost("tidal_coast")).toBeNull();
   });
 
-  it("verifies all 3 local GLB models have independent 4 wheels, steering wheel, and separated PBR materials", () => {
-    expect(HORIZON_MODELS).toHaveLength(3);
+  it("verifies native racing GLB models have independent 4 wheels, steering wheel, and separated PBR materials", () => {
+    expect(HORIZON_MODELS).toHaveLength(5);
     for (const model of HORIZON_MODELS) {
       const rel = `public/${model.glbPath.replace(/^\.\//, "")}`;
       const gltf = parseGlbJsonHeader(rel);
+      if (model.fixedLivery) {
+        expect(gltf.nodes?.length).toBeGreaterThan(0);
+        continue;
+      }
       const nodeNames = new Set((gltf.nodes ?? []).map((n) => n.name ?? ""));
       for (const reqNode of ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr", "steering_wheel"]) {
         expect(nodeNames.has(reqNode)).toBe(true);

@@ -1,6 +1,6 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-16，3D 展厅新增 Khronos Car Concept 与 Toy Car。
+> **最近核对**：2026-12-16，地平线新增可驾驶车型 Car Concept 与 Toy Car，沿用 3D 展厅内的 Khronos GLB。
 > **上次核对**：2026-12-16，分支 `feat/horizon-car-rework`（基于 `main` 的 `a09affc`）：第 1 阶段车模返工已完成（砾石 RS / 岬湾 GT 重建），第 2 阶段潮汐海岸地图未动。
 > **本地验证**：`npm run format && npm run check` 通过（28 个测试文件、141 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
@@ -49,7 +49,7 @@ web-cenj/
 ├── models.html                   # 8. 3D 展厅（Three.js 多文件模型独立展台，?model= 切换 + 一键全屏）
 ├── voxel.html                    # 9. 方块世界（Three.js 第一人称多人共创体素沙盒，D1 增量云同步 + 昼夜光影）
 ├── sign.html                     # 10. 签名展板（全站共享无限矢量画布签名墙，D1 增量同步 + 开放整笔橡皮擦）
-├── horizon.html                  # 11. 地平线（Three.js 暮光湖环线 + 潮汐海岸双赛道、3 辆车模、车库选图选车，漂移/测速/环道计时赛 + D1 分赛道排行榜）
+├── horizon.html                  # 11. 地平线（Three.js 暮光湖环线 + 潮汐海岸双赛道、5 辆车模、车库选图选车，漂移/测速/环道计时赛 + D1 分赛道排行榜）
 ├── takeout.html                  # 12. [隐藏] 沙县外卖多人记账助手（/bill）
 ├── board.html                    # 13. [隐藏] 秘密留言板（/msg）
 ├── clash.html                    # 14. [隐藏] Windows PC Clash Verge 远程控台（/clash）
@@ -84,7 +84,7 @@ web-cenj/
 │   │   ├── models/               # main.ts, manifest.ts, car-viewer.ts（展厅清单、切换与赛车模型展台）
 │   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, builder.ts, controls.ts, renderer.ts, sync.ts
 │   │   ├── sign/                 # main.ts, stroke-math.ts, canvas-renderer.ts, sync.ts（无限画布签名展板与 D1 增量同步）
-│   │   ├── horizon/              # main.ts, cars.ts, world-data.ts, physics.ts, race.ts, textures.ts, scene.ts, hud.ts, audio.ts, leaderboard.ts（地平线：多赛道数据 world-data.ts、车型/调校 cars.ts、场景与车库展示 scene.ts）
+│   │   ├── horizon/              # main.ts, cars.ts, exhibit-cars.ts, world-data.ts, physics.ts, race.ts, textures.ts, scene.ts, hud.ts, audio.ts, leaderboard.ts（地平线：多赛道数据 world-data.ts、车型/调校 cars.ts、场景与车库展示 scene.ts）
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
@@ -308,6 +308,7 @@ python scripts/verify_vocab.py
    - 由 `RaceClock` 排除倒计时和暂停时长。物理沿道路相邻线段投影，按固定步进更新，再插值渲染。只在计时赛按顺序通过全部赛段且正向冲线时记录圈速；传送进入漫游，不提交该圈。圈速与幽灵轨迹依赖同一路线，改动控制点时须考虑历史记录兼容。
    - **多赛道**：赛道数据全部在 [`world-data.ts`](./src/pages/horizon/world-data.ts) 的 `HorizonTrackData`（`TWILIGHT_LAKE_TRACK` v2、`TIDAL_COAST_TRACK` v1）。`queryClosestRoad` / `queryGround` / `getRoadSampleAt` / `getDefaultSpawn` 都要传 track；`queryGround` 依赖 `track.id` 区分海岸高度场。改动任一赛道的控制点、赛段或检查点**必须递增该赛道 `version`**，幽灵与最佳成绩的本地键含版本号，旧版会被自然隔离。`race.ts` 的 `CheckpointProgress` 按赛道动态检查点顺序通过，并带防抄近道/倒车检测，不要退回固定 12 点（暮光湖 12 点，潮汐海岸 14 点）。
    - **赛道与车模解耦**：`track_id`、`model_id` 相互独立。车型差异只在 [`cars.ts`](./src/pages/horizon/cars.ts) 的 `HORIZON_MODELS` 以小幅系数（±3–5%）体现，经 `resolveEffectiveCarSpec` 与调校相乘；458 为 1.0x 基线。新车 GLB 的轮子节点位于轴心，`wheelBaseRotX=0`；`ferrari.glb` 为 `-π/2`。`scene.ts` 的 `loadVehicleModel` 以最后一次请求为准。加载占位车时 `getLoadedModelId()` 返回 null，重试需要重新加载 GLB。计时赛恢复时 `setGhostModel` 使用最佳圈的 `modelId`，旧记录默认 458。同车型只共享几何，异车型按需加载。切图和退出要使迟到的回放请求失效。
+   - **展厅车型**：`car_concept`、`toy_car` 在展厅和地平线共用 `public/models/cars/` 原始 GLB。地平线的 `exhibit-cars.ts` 校正概念车轮轴，把 Toy Car 的轮胎和轮盖从合并网格中拆成轮组并移除展示底布。两个车型使用原涂装，换色控件只在支持独立车漆的车型显示。车型 ID 由 `shared/types.ts` 同时提供给车库 URL、回放与排行榜。
    - **本地存档键**：暮光湖仍用 `cenj_horizon_best_v2` 等旧键；新赛道为 `cenj_horizon_{best|ghost|landmarks}_<trackId>_v<version>`。车库偏好含 trackId/modelId，缺失时回退 `twilight_lake` + `ferrari_458`。URL `?track=tidal_coast&model=cape_gt` 可直达。
    - **车库展示 CSS**：车库为桌面左抽屉 / 竖屏手机底部抽屉。[`horizon.css`](./src/styles/horizon.css) 必须保留 `.hz-garage-showcase, .hz-garage-showcase * { box-sizing: border-box }`，否则 390 px 竖屏抽屉溢出，`×` 与返回按钮被裁切（修复已构建通过，**未在浏览器复测**）。
    - **车模再生成**：`blender -b -P scripts/build_horizon_cars.py`（Blender 4.0 + `python3-numpy`）输出 `public/horizon/{cape_gt,gravel_rs}.glb`；许可与来源见 [`public/horizon/ASSETS.md`](./public/horizon/ASSETS.md)。Blender 无头无法导入 Draco 压缩的 `ferrari.glb`，校验 GLB 结构请直接解析 JSON chunk。
@@ -322,6 +323,8 @@ python scripts/verify_vocab.py
 ---
 
 ## 6. 给下一个 Agent 的首步行动指令
+
+更换展厅源 GLB 时，先确认概念车的轮组节点和玩具车的网格划分仍匹配，再检查朝向、四轮着地与车库、赛道显示。
 
 接手赛车美术返工时，先读 [Gemini Carbon 任务书](./docs/Gemini-Carbon-Horizon.md)，对照车库和港口截图分段验收，用同车、同机位比较暮光湖环线和潮汐海岸的完整圈。改动 GLB 后运行 `tests/horizon-models.test.ts`，并在浏览器复核慢加载切车、断网重试、跨车型幽灵回放。
 
