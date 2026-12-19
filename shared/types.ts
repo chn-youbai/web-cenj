@@ -706,3 +706,122 @@ export interface HorizonSubmitResponse {
   message?: string;
   error?: string;
 }
+
+/* ---------- Kaggle GPU AI 画室 (/api/sd, /api/sd-image) ---------- */
+export type SdEngine = "comfyui" | "forge";
+export type SdModelPresetId = "sdxl_turbo" | "sdxl_lightning" | "realvis_lightning" | "custom";
+export type SdJobMode = "txt2img" | "workflow";
+export type SdJobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export type SdWorkerStatus =
+  | "offline"
+  | "waking"
+  | "starting"
+  | "ready"
+  | "busy"
+  | "stopping"
+  | "error";
+
+export interface SdModelPreset {
+  id: SdModelPresetId;
+  name: string;
+  subtitle: string;
+  filename: string;
+  url: string;
+  recommendedSteps: number;
+  recommendedCfg: number;
+  recommendedWidth: number;
+  recommendedHeight: number;
+  recommendedSampler: string;
+}
+
+export interface SdConfig {
+  engine: SdEngine;
+  model_preset: SdModelPresetId;
+  model_url: string;
+  model_filename: string;
+  kaggle_slug: string;
+  kaggle_datasets: string;
+  enable_tunnel: boolean;
+  idle_timeout_min: number;
+  auto_wake: boolean;
+  default_steps: number;
+  default_cfg: number;
+  default_width: number;
+  default_height: number;
+  updated_at: number;
+}
+
+export interface SdWorkerState {
+  status: SdWorkerStatus;
+  raw_status: SdWorkerStatus;
+  active_engine: SdEngine | "";
+  gpu_name: string;
+  vram_used_mb: number;
+  vram_total_mb: number;
+  loaded_model: string;
+  tunnel_available: boolean;
+  tunnel_url?: string;
+  status_message: string;
+  current_job_id: string;
+  kaggle_status: string;
+  stop_requested: boolean;
+  tunnel_requested: boolean;
+  session_started_at: number;
+  last_heartbeat_at: number;
+  heartbeat_age_sec: number | null;
+  updated_at: number;
+}
+
+export interface SdJobItem {
+  id: string;
+  prompt: string;
+  negative_prompt: string;
+  engine: SdEngine;
+  mode: SdJobMode;
+  width: number;
+  height: number;
+  steps: number;
+  cfg: number;
+  seed: number;
+  sampler: string;
+  nickname: string;
+  status: SdJobStatus;
+  progress: number;
+  progress_text: string;
+  error_message: string;
+  image_url: string | null;
+  image_mime: string;
+  image_size: number;
+  actual_seed: number | null;
+  model_used: string;
+  duration_ms: number;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+export interface SdStatusResponse {
+  status: "ok" | "error";
+  server_time: number;
+  is_admin: boolean;
+  kaggle_configured: boolean;
+  kaggle_username_hint?: string;
+  config: SdConfig;
+  worker: SdWorkerState;
+  jobs: SdJobItem[];
+  presets: SdModelPreset[];
+  message?: string;
+}
+
+export interface SdActionResponse {
+  status: "ok" | "error";
+  message?: string;
+  job?: SdJobItem;
+  config?: SdConfig;
+  worker?: SdWorkerState;
+  auto_woke?: boolean;
+  wake_error?: string;
+  kaggle_ref?: string;
+  kaggle_url?: string;
+  gallery_id?: string;
+}

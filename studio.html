@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#faf9f5">
+  <title>AI 画室 · Kaggle GPU 生图工坊</title>
+  <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
+  <script>
+    (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
+  </script>
+  <link rel="stylesheet" href="./src/styles/base.css">
+  <link rel="stylesheet" href="./src/styles/shell.css">
+  <link rel="stylesheet" href="./src/styles/studio.css">
+</head>
+<body>
+  <div class="studio-stage">
+    <!-- 顶部出版物页头 -->
+    <header class="sd-header">
+      <div class="sd-header-title">
+        <div class="sd-eyebrow">KAGGLE GPU · COMFYUI &amp; SD FORGE</div>
+        <h1>AI 画室</h1>
+        <p class="sd-subtitle" id="sdStatusSummary">正在同步 Kaggle GPU 算力状态与渲染队列…</p>
+      </div>
+
+      <div class="sd-header-actions">
+        <a id="btnOpenTunnel" class="sd-btn sd-btn-accent" href="#" target="_blank" rel="noopener noreferrer" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+            <polyline points="15 3 21 3 21 9"/>
+            <line x1="10" y1="14" x2="21" y2="3"/>
+          </svg>
+          <span id="btnOpenTunnelText">打开原生 UI</span>
+        </a>
+
+        <button type="button" class="sd-btn sd-btn-ghost" id="btnRefreshStatus" title="刷新算力状态">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10"/>
+            <polyline points="1 20 1 14 7 14"/>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+          </svg>
+          <span>刷新</span>
+        </button>
+
+        <button type="button" class="sd-btn sd-btn-ink" id="btnAdminConfig">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span id="btnAdminConfigText">配置算力</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 实时算力状态条 -->
+    <section class="sd-worker-bar" aria-label="Kaggle GPU 算力状态">
+      <div class="sd-worker-left">
+        <span class="sd-status-pill" id="workerStatusPill" data-state="offline">
+          <span class="sd-dot"></span>
+          <span id="workerStatusLabel">休眠中</span>
+        </span>
+        <span class="sd-meta-chip" id="workerEngineChip">引擎：ComfyUI</span>
+        <span class="sd-meta-chip" id="workerModelChip">模型：SDXL Turbo</span>
+        <span class="sd-meta-chip" id="workerGpuChip" hidden>GPU</span>
+      </div>
+      <div class="sd-worker-msg" id="workerStatusMsg">提交任务后可自动唤醒 Kaggle GPU，或由管理员手动启停</div>
+    </section>
+
+    <!-- 主工作台：左创作面板 + 右队列与作品墙 -->
+    <div class="sd-workspace">
+      <!-- 左侧：全员开放创作面板 -->
+      <aside class="sd-composer" aria-label="生图参数面板">
+        <div class="sd-panel-head">
+          <h2>创作指令</h2>
+          <div class="sd-mode-tabs" id="modeTabs" role="tablist" aria-label="创作模式">
+            <button type="button" class="sd-seg active" data-mode="txt2img">快捷生图</button>
+            <button type="button" class="sd-seg" data-mode="workflow">ComfyUI JSON</button>
+          </div>
+        </div>
+
+        <form id="sdForm" class="sd-form" novalidate>
+          <!-- 快捷文生图字段 -->
+          <div id="txt2imgFields">
+            <div class="sd-field">
+              <div class="sd-label-row">
+                <label for="promptInput">画面描述（Prompt）</label>
+                <span class="sd-hint">支持中英混合，英文细节更准</span>
+              </div>
+              <textarea
+                id="promptInput"
+                class="sd-textarea"
+                rows="4"
+                maxlength="2000"
+                placeholder="例如：cinematic twilight over a quiet Japanese coastal harbor, warm lantern reflections on water, 35mm film grain, ultra detailed"
+              ></textarea>
+              <div class="sd-presets-row" id="promptInspirations" aria-label="灵感示例">
+                <button type="button" class="sd-chip" data-prompt="cinematic aerial view of turquoise alpine lake at golden hour, misty pine mountains, ultra sharp photography, natural lighting">雪山湖畔航拍</button>
+                <button type="button" class="sd-chip" data-prompt="cozy rainy Kyoto alleyway at dusk, glowing warm paper lanterns, wet cobblestone reflections, Studio Ghibli editorial illustration">京都雨夜暖灯</button>
+                <button type="button" class="sd-chip" data-prompt="minimalist warm parchment botanical print of autumn ginkgo leaves, fine ink linework, Claude editorial aesthetic, soft shadows">暖纸银杏版画</button>
+                <button type="button" class="sd-chip" data-prompt="futuristic sports coupe parked by a coastal lighthouse at sunrise, dramatic ocean mist, automotive studio photography, 8k">海岸灯塔超跑</button>
+              </div>
+            </div>
+
+            <div class="sd-field">
+              <label for="negPromptInput">负向词（可选）</label>
+              <input
+                id="negPromptInput"
+                type="text"
+                class="sd-input"
+                maxlength="1200"
+                placeholder="blurry, low quality, watermark, deformed, extra fingers"
+              >
+            </div>
+
+            <div class="sd-field">
+              <div class="sd-label-row">
+                <span>画幅尺寸</span>
+                <span class="sd-mono" id="sizePreview">768 × 768</span>
+              </div>
+              <div class="sd-ratio-row" id="ratioRow">
+                <button type="button" class="sd-chip active" data-w="768" data-h="768">1:1 极速 (768)</button>
+                <button type="button" class="sd-chip" data-w="1024" data-h="1024">1:1 高清 (1024)</button>
+                <button type="button" class="sd-chip" data-w="1024" data-h="576">16:9 宽屏</button>
+                <button type="button" class="sd-chip" data-w="576" data-h="1024">9:16 竖屏</button>
+                <button type="button" class="sd-chip" data-w="896" data-h="672">4:3 画报</button>
+              </div>
+            </div>
+
+            <div class="sd-grid-2">
+              <div class="sd-field">
+                <div class="sd-label-row">
+                  <label for="stepsInput">采样步数</label>
+                  <span class="sd-mono" id="stepsVal">4</span>
+                </div>
+                <input id="stepsInput" type="range" min="1" max="30" step="1" value="4" class="sd-range">
+              </div>
+
+              <div class="sd-field">
+                <div class="sd-label-row">
+                  <label for="cfgInput">引导系数 (CFG)</label>
+                  <span class="sd-mono" id="cfgVal">1.0</span>
+                </div>
+                <input id="cfgInput" type="range" min="0" max="12" step="0.5" value="1.0" class="sd-range">
+              </div>
+            </div>
+
+            <div class="sd-grid-2">
+              <div class="sd-field">
+                <label for="samplerSelect">采样器</label>
+                <select id="samplerSelect" class="sd-select">
+                  <option value="euler_ancestral">Euler a（SDXL Turbo 推荐）</option>
+                  <option value="dpmpp_sde">DPM++ SDE（Lightning 推荐）</option>
+                  <option value="dpmpp_2m">DPM++ 2M</option>
+                  <option value="dpmpp_2m_sde">DPM++ 2M SDE</option>
+                  <option value="euler">Euler</option>
+                  <option value="lcm">LCM</option>
+                  <option value="ddim">DDIM</option>
+                </select>
+              </div>
+
+              <div class="sd-field">
+                <label for="seedInput">随机种子（-1 随机）</label>
+                <input id="seedInput" type="number" class="sd-input sd-mono" value="-1" min="-1" max="2147483647">
+              </div>
+            </div>
+          </div>
+
+          <!-- ComfyUI 工作流 API JSON 字段 -->
+          <div id="workflowFields" hidden>
+            <div class="sd-field">
+              <label for="workflowLabelInput">作品备注 / 标题（可选）</label>
+              <input
+                id="workflowLabelInput"
+                type="text"
+                class="sd-input"
+                maxlength="200"
+                placeholder="例如：SDXL Lightning 风格迁移测试"
+              >
+            </div>
+            <div class="sd-field">
+              <div class="sd-label-row">
+                <label for="workflowJsonInput">ComfyUI API Workflow JSON</label>
+                <span class="sd-hint">可用 __MODEL__ 自动替换当前底模</span>
+              </div>
+              <textarea
+                id="workflowJsonInput"
+                class="sd-textarea sd-mono"
+                rows="10"
+                placeholder='在原生 ComfyUI 中点击 "Save (API Format)" 导出 JSON 并粘贴到此处…'
+              ></textarea>
+            </div>
+          </div>
+
+          <div class="sd-field">
+            <label for="nicknameInput">署名昵称（公开画廊展示）</label>
+            <input id="nicknameInput" type="text" class="sd-input" maxlength="24" placeholder="访客">
+          </div>
+
+          <button type="submit" class="sd-submit-btn" id="btnSubmitJob">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3l1.9 4.7L18.5 9.5l-4.6 1.8L12 16l-1.9-4.7L5.5 9.5l4.6-1.8L12 3z"/>
+            </svg>
+            <span id="btnSubmitJobText">立即生成图像</span>
+          </button>
+          <p class="sd-form-note">全员免密开放生图；首次唤醒 Kaggle GPU 需约 2–4 分钟冷启动，完成后单张出图仅需数秒。</p>
+        </form>
+      </aside>
+
+      <!-- 右侧：实时队列 + 作品画廊 -->
+      <main class="sd-feed">
+        <!-- 活跃队列 -->
+        <section class="sd-section" id="activeQueueSection" hidden>
+          <div class="sd-section-head">
+            <h2>渲染队列</h2>
+            <span class="sd-count-badge" id="queueCountBadge">0</span>
+          </div>
+          <div class="sd-queue-list" id="activeQueueList"></div>
+        </section>
+
+        <!-- 历史作品墙 -->
+        <section class="sd-section">
+          <div class="sd-section-head">
+            <div>
+              <h2>作品画廊</h2>
+              <span class="sd-section-sub" id="galleryCountSub">所有成品自动落库 Cloudflare D1，不随 Kaggle 休眠丢失</span>
+            </div>
+            <button type="button" class="sd-text-btn" id="btnClearFailed" hidden>清理失败记录</button>
+          </div>
+
+          <div class="sd-gallery-grid" id="sdGalleryGrid"></div>
+
+          <div class="sd-empty" id="sdEmptyState" hidden>
+            <p class="sd-empty-title">画室还没有作品</p>
+            <p class="sd-empty-sub">在左侧输入一段画面描述，或选择一个灵感标签，立即调用 Kaggle GPU 生成第一张作品。</p>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 管理员解锁弹窗 -->
+  <div class="sd-modal-backdrop" id="adminAuthModal" hidden>
+    <div class="sd-modal sd-modal-sm" role="dialog" aria-modal="true" aria-labelledby="adminAuthTitle">
+      <div class="sd-modal-head">
+        <h3 id="adminAuthTitle">管理员身份验证</h3>
+        <button type="button" class="sd-icon-close" id="btnCloseAuthModal" aria-label="关闭">✕</button>
+      </div>
+      <p class="sd-modal-desc">生图功能全员开放，无需密码。切换 ComfyUI / SD Forge 引擎、更换模型、开关原生 UI Tunnel 或手动启停 Kaggle GPU 需要管理员密码。</p>
+      <form id="adminAuthForm" class="sd-form">
+        <div class="sd-field">
+          <label for="adminPwdInput">管理员密码（ADMIN_PASSWORD）</label>
+          <input id="adminPwdInput" type="password" class="sd-input" autocomplete="current-password" placeholder="输入管理密码解锁配置台">
+        </div>
+        <div class="sd-modal-foot">
+          <button type="button" class="sd-btn sd-btn-ghost" id="btnCancelAuth">取消</button>
+          <button type="submit" class="sd-btn sd-btn-ink" id="btnSubmitAuth">验证并解锁</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 管理员引擎与算力配置弹窗 -->
+  <div class="sd-modal-backdrop" id="configModal" hidden>
+    <div class="sd-modal sd-modal-lg" role="dialog" aria-modal="true" aria-labelledby="configModalTitle">
+      <div class="sd-modal-head">
+        <div>
+          <h3 id="configModalTitle">Kaggle 算力与引擎控制台</h3>
+          <p class="sd-modal-sub" id="kaggleConfigStatus">检测 Cloudflare Secrets 状态中…</p>
+        </div>
+        <button type="button" class="sd-icon-close" id="btnCloseConfigModal" aria-label="关闭">✕</button>
+      </div>
+
+      <!-- 快捷算力控制面板 -->
+      <div class="sd-control-strip">
+        <button type="button" class="sd-btn sd-btn-accent" id="btnWakeWorker">唤醒 / 重启 GPU</button>
+        <button type="button" class="sd-btn sd-btn-ghost" id="btnToggleTunnel">开启原生 UI Tunnel</button>
+        <button type="button" class="sd-btn sd-btn-danger" id="btnStopWorker">休眠停机</button>
+        <button type="button" class="sd-btn sd-btn-ghost" id="btnAdminLogout">退出管理</button>
+      </div>
+
+      <form id="configForm" class="sd-form sd-config-scroll">
+        <div class="sd-grid-2">
+          <div class="sd-field">
+            <label for="cfgEngineSelect">底层生图引擎</label>
+            <select id="cfgEngineSelect" class="sd-select">
+              <option value="comfyui">ComfyUI（推荐 · 启动快 / 支持工作流 JSON）</option>
+              <option value="forge">Stable Diffusion WebUI Forge（经典界面 + API）</option>
+            </select>
+          </div>
+
+          <div class="sd-field">
+            <label for="cfgPresetSelect">默认底模预设</label>
+            <select id="cfgPresetSelect" class="sd-select"></select>
+          </div>
+        </div>
+
+        <div id="customModelFields" class="sd-grid-2">
+          <div class="sd-field">
+            <label for="cfgModelUrl">模型下载直链（可选覆盖）</label>
+            <input id="cfgModelUrl" type="url" class="sd-input sd-mono" placeholder="https://huggingface.co/.../model.safetensors">
+          </div>
+          <div class="sd-field">
+            <label for="cfgModelFilename">模型文件名（.safetensors）</label>
+            <input id="cfgModelFilename" type="text" class="sd-input sd-mono" placeholder="sd_xl_turbo_1.0_fp16.safetensors">
+          </div>
+        </div>
+
+        <div class="sd-grid-2">
+          <div class="sd-field">
+            <label for="cfgKaggleSlug">Kaggle Kernel Slug</label>
+            <input id="cfgKaggleSlug" type="text" class="sd-input sd-mono" placeholder="web-cenj-sd-worker">
+          </div>
+          <div class="sd-field">
+            <label for="cfgIdleTimeout">空闲自动休眠（分钟）</label>
+            <input id="cfgIdleTimeout" type="number" class="sd-input sd-mono" min="5" max="120" value="15">
+          </div>
+        </div>
+
+        <div class="sd-field">
+          <label for="cfgKaggleDatasets">挂载 Kaggle Datasets（可选，多条用逗号分隔，实现 0 秒加载本地底模）</label>
+          <input id="cfgKaggleDatasets" type="text" class="sd-input sd-mono" placeholder="例如：youbai443/sdxl-turbo-ckpt">
+        </div>
+
+        <div class="sd-grid-4">
+          <div class="sd-field">
+            <label for="cfgDefaultWidth">默认宽</label>
+            <input id="cfgDefaultWidth" type="number" class="sd-input sd-mono" min="256" max="1536" step="64" value="768">
+          </div>
+          <div class="sd-field">
+            <label for="cfgDefaultHeight">默认高</label>
+            <input id="cfgDefaultHeight" type="number" class="sd-input sd-mono" min="256" max="1536" step="64" value="768">
+          </div>
+          <div class="sd-field">
+            <label for="cfgDefaultSteps">默认步数</label>
+            <input id="cfgDefaultSteps" type="number" class="sd-input sd-mono" min="1" max="50" value="4">
+          </div>
+          <div class="sd-field">
+            <label for="cfgDefaultCfg">默认 CFG</label>
+            <input id="cfgDefaultCfg" type="number" class="sd-input sd-mono" min="0" max="20" step="0.5" value="1.0">
+          </div>
+        </div>
+
+        <div class="sd-switches">
+          <label class="sd-switch">
+            <input type="checkbox" id="cfgAutoWake">
+            <span>访客提交任务且算力休眠时自动唤醒 Kaggle GPU</span>
+          </label>
+          <label class="sd-switch">
+            <input type="checkbox" id="cfgEnableTunnel">
+            <span>混合模式：同时启用 Cloudflare Quick Tunnel（仅管理员可见原生 UI 入口）</span>
+          </label>
+        </div>
+
+        <div class="sd-modal-foot">
+          <button type="button" class="sd-btn sd-btn-ghost" id="btnCancelConfig">关闭</button>
+          <button type="submit" class="sd-btn sd-btn-ink" id="btnSaveConfig">保存配置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 作品详情灯箱 -->
+  <div class="sd-modal-backdrop" id="lightboxModal" hidden>
+    <div class="sd-modal sd-modal-lightbox" role="dialog" aria-modal="true" aria-label="作品预览">
+      <div class="sd-lightbox-img-wrap">
+        <img id="lbImage" src="" alt="AI 生成作品">
+      </div>
+      <div class="sd-lightbox-side">
+        <div class="sd-modal-head">
+          <h3 id="lbTitle">作品详情</h3>
+          <button type="button" class="sd-icon-close" id="btnCloseLightbox" aria-label="关闭">✕</button>
+        </div>
+        <div class="sd-lb-prompt" id="lbPrompt"></div>
+        <div class="sd-lb-meta" id="lbMeta"></div>
+        <div class="sd-lb-actions">
+          <button type="button" class="sd-btn sd-btn-ink" id="btnLbReuse">复用参数再画</button>
+          <a class="sd-btn sd-btn-ghost" id="btnLbDownload" href="#" download>下载原图</a>
+          <button type="button" class="sd-btn sd-btn-ghost" id="btnLbSaveGallery">存入视界画廊</button>
+          <button type="button" class="sd-btn sd-btn-danger" id="btnLbDelete" hidden>删除作品</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./src/pages/studio/main.ts"></script>
+</body>
+</html>

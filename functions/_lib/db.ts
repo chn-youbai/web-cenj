@@ -726,3 +726,129 @@ async function initHorizonTablesOnce(db: D1Database): Promise<void> {
     )
     .run();
 }
+
+const sdReadyDbs = new WeakMap<object, Promise<void>>();
+
+export async function ensureSdTables(db: D1Database): Promise<void> {
+  const existing = sdReadyDbs.get(db);
+  if (existing) {
+    return existing;
+  }
+  const initPromise = initSdTablesOnce(db).catch((err) => {
+    sdReadyDbs.delete(db);
+    throw err;
+  });
+  sdReadyDbs.set(db, initPromise);
+  return initPromise;
+}
+
+async function initSdTablesOnce(db: D1Database): Promise<void> {
+  await Promise.all([
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS sd_config (
+        id TEXT PRIMARY KEY,
+        engine TEXT NOT NULL DEFAULT 'comfyui',
+        model_preset TEXT NOT NULL DEFAULT 'sdxl_turbo',
+        model_url TEXT NOT NULL DEFAULT '',
+        model_filename TEXT NOT NULL DEFAULT '',
+        kaggle_slug TEXT NOT NULL DEFAULT 'web-cenj-sd-worker',
+        kaggle_datasets TEXT NOT NULL DEFAULT '',
+        enable_tunnel INTEGER NOT NULL DEFAULT 0,
+        idle_timeout_min INTEGER NOT NULL DEFAULT 15,
+        auto_wake INTEGER NOT NULL DEFAULT 1,
+        default_steps INTEGER NOT NULL DEFAULT 4,
+        default_cfg REAL NOT NULL DEFAULT 1.5,
+        default_width INTEGER NOT NULL DEFAULT 768,
+        default_height INTEGER NOT NULL DEFAULT 768,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+      .run(),
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS sd_worker (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'offline',
+        active_engine TEXT NOT NULL DEFAULT '',
+        gpu_name TEXT NOT NULL DEFAULT '',
+        vram_used_mb INTEGER NOT NULL DEFAULT 0,
+        vram_total_mb INTEGER NOT NULL DEFAULT 0,
+        loaded_model TEXT NOT NULL DEFAULT '',
+        tunnel_url TEXT NOT NULL DEFAULT '',
+        status_message TEXT NOT NULL DEFAULT '',
+        current_job_id TEXT NOT NULL DEFAULT '',
+        kaggle_status TEXT NOT NULL DEFAULT '',
+        stop_requested INTEGER NOT NULL DEFAULT 0,
+        tunnel_requested INTEGER NOT NULL DEFAULT 0,
+        session_token_hash TEXT NOT NULL DEFAULT '',
+        session_started_at INTEGER NOT NULL DEFAULT 0,
+        last_heartbeat_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+      .run(),
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS sd_jobs (
+        id TEXT PRIMARY KEY,
+        prompt TEXT NOT NULL,
+        negative_prompt TEXT NOT NULL DEFAULT '',
+        engine TEXT NOT NULL DEFAULT 'comfyui',
+        mode TEXT NOT NULL DEFAULT 'txt2img',
+        workflow_json TEXT NOT NULL DEFAULT '',
+        width INTEGER NOT NULL DEFAULT 768,
+        height INTEGER NOT NULL DEFAULT 768,
+        steps INTEGER NOT NULL DEFAULT 4,
+        cfg REAL NOT NULL DEFAULT 1.5,
+        seed INTEGER NOT NULL DEFAULT -1,
+        sampler TEXT NOT NULL DEFAULT 'euler_ancestral',
+        nickname TEXT NOT NULL DEFAULT '访客',
+        status TEXT NOT NULL DEFAULT 'queued',
+        progress INTEGER NOT NULL DEFAULT 0,
+        progress_text TEXT NOT NULL DEFAULT '',
+        error_message TEXT NOT NULL DEFAULT '',
+        image_mime TEXT NOT NULL DEFAULT '',
+        image_size INTEGER NOT NULL DEFAULT 0,
+        actual_seed INTEGER,
+        model_used TEXT NOT NULL DEFAULT '',
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER
+      )
+    `)
+      .run(),
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS sd_image_blobs (
+        job_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (job_id, chunk_index)
+      )
+    `)
+      .run(),
+  ]);
+
+  await Promise.all([
+    db
+      .prepare(
+        "CREATE INDEX IF NOT EXISTS idx_sd_jobs_status_created ON sd_jobs(status, created_at)",
+      )
+      .run(),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_sd_jobs_created ON sd_jobs(created_at DESC)").run(),
+  ]);
+
+  const now = Date.now();
+  await Promise.all([
+    db
+      .prepare("INSERT OR IGNORE INTO sd_config (id, updated_at) VALUES ('main', ?)")
+      .bind(now)
+      .run(),
+    db
+      .prepare("INSERT OR IGNORE INTO sd_worker (id, updated_at) VALUES ('main', ?)")
+      .bind(now)
+      .run(),
+  ]);
+}

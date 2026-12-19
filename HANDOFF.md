@@ -1,8 +1,8 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-16，地平线新增可驾驶车型 Car Concept 与 Toy Car，沿用 3D 展厅内的 Khronos GLB。
-> **上次核对**：2026-12-16，分支 `feat/horizon-car-rework`（基于 `main` 的 `a09affc`）：第 1 阶段车模返工已完成（砾石 RS / 岬湾 GT 重建），第 2 阶段潮汐海岸地图未动。
-> **本地验证**：`npm run format && npm run check` 通过（28 个测试文件、141 个用例）。
+> **最近核对**：2026-12-19，新增 Kaggle GPU「AI 画室」（[`studio.html`](./studio.html)、`/api/sd`、`/api/sd-image`、[`public/kaggle/worker.py`](./public/kaggle/worker.py)），支持 ComfyUI / SD WebUI Forge 双引擎混合模式、全员免密生图与管理员锁配。
+> **上次核对**：2026-12-16，地平线新增可驾驶车型 Car Concept 与 Toy Car，沿用 3D 展厅内的 Khronos GLB。
+> **本地验证**：`npm run format && npm run check` 通过（29 个测试文件、144 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -11,12 +11,12 @@
 
 ## 1. 项目一句话定位与核心架构
 
-`web-cenj` 是一个部署在 **Cloudflare Pages 全球边缘网络** 上的个人数字空间与工具集（15 个 HTML 入口，含 1 个兼容跳转页、暖纸感/暖炭黑双色设计），集成了 **英语词典与高亮速记卡、航拍图库与流媒体点播、资源网盘与代理订阅中心、休闲游乐场，以及导航中隐藏的记账/留言/Clash 云控工具**。
+`web-cenj` 是一个部署在 **Cloudflare Pages 全球边缘网络** 上的个人数字空间与工具集（17 个 HTML 入口，含 1 个兼容跳转页与 1 个独立车展页、暖纸感/暖炭黑双色设计），集成了 **英语词典与高亮速记卡、航拍图库与流媒体点播、Kaggle GPU AI 画室、资源网盘与代理订阅中心、休闲游乐场，以及导航中隐藏的记账/留言/Clash 云控工具**。
 
 ### 核心技术栈
 - **前端多页应用（Vite 6 MPA）**：纯原生 TypeScript（`strict: true` + `noUncheckedIndexedAccess: true`）+ 模块化 CSS + `@fontsource` 本地打包字体（`Newsreader`、`Noto Serif SC Variable`、`Plus Jakarta Sans`、`IBM Plex Mono`，已移除外部 `fonts.loli.net` CDN 依赖）。无 React/Vue 运行时框架。
-- **全站统一外壳（App Shell & Quick Pick）**：除 `upload.html` 兼容跳转外，14 个页面均通过 `initAppShell({ activePage })` 注入左侧导航栏、移动端顶栏/抽屉、明暗主题自动同步、以及 **VS Code 风格 Quick Pick 全局命令面板（`⌘K` / `⌘⇧P`）**。
-- **边缘后端（Cloudflare Pages Functions）**：位于 [`functions/`](./functions/)，包含全局中间件 `_middleware.ts`、公共库 `_lib/*` 和 28 个 `/api/*` 路由文件（含 `[[catchall]].ts` 兜底），另有独立的 `/dav/*` WebDAV 路由。
+- **全站统一外壳（App Shell & Quick Pick）**：除 `upload.html` 兼容跳转与 `car-viewer.html` 独立展台外，15 个页面均通过 `initAppShell({ activePage })` 注入左侧导航栏、移动端顶栏/抽屉、明暗主题自动同步、以及 **VS Code 风格 Quick Pick 全局命令面板（`⌘K` / `⌘⇧P`）**。
+- **边缘后端（Cloudflare Pages Functions）**：位于 [`functions/`](./functions/)，包含全局中间件 `_middleware.ts`、公共库 `_lib/*`（含 `kaggle.ts`）和 30 个 `/api/*` 路由文件（含 `[[catchall]].ts` 兜底），另有独立的 `/dav/*` WebDAV 路由。
 - **EdgeOne Pages**：第二个站点入口，`edge-functions/` 将同源 `/api/*` 转发到 `web-cenj.pages.dev`，两个入口共用 Cloudflare 的鉴权、D1 和 KV。浏览器缓存和离线数据仍按域名隔离。
 - **前后端共享契约**：[`shared/types.ts`](./shared/types.ts) 定义前后端共用数据结构，前后端分别使用 [`tsconfig.json`](./tsconfig.json) 与 [`tsconfig.functions.json`](./tsconfig.functions.json) 校验。
 - **持久化与离线缓存**：
@@ -29,7 +29,7 @@
 1. **页面初始化流**：除 `upload.html` 外的页面 在 `<head>` 先通过一段内联脚本读取 `localStorage["cenj_theme_v1"]` 与 `prefers-color-scheme` 预设 `data-theme="light|dark"` 防白屏闪烁；随后加载页面入口 `src/pages/<page>/main.ts` → 调用 `initAppShell({ activePage })` → 挂载侧边栏 / 移动顶栏 / 主题监听（[`src/core/theme.ts`](./src/core/theme.ts)）/ 命令面板（[`src/core/command-palette.ts`](./src/core/command-palette.ts)）。
 2. **访问控制**：全局中间件处理 API 预检和异常，权限由各路由自行校验。管理员操作可调用 [`verifyAdminPassword`](./functions/_lib/auth.ts)，网盘还通过 [`pan-auth.ts`](./functions/_lib/pan-auth.ts) 处理分权限 API Key。隐藏指令只控制入口展示，不能替代服务端鉴权。第 3 节列出各路由的实际要求。
 3. **搜索与隐藏入口流**：
-   - 可见导航（[`NAV_ITEMS`](./src/core/nav-config.ts)）共包含 **5 组 12 项**：首页、英语查词、智能过词、视界画廊、资源网盘、2048、航拍拼图、记忆翻卡、3D 展厅、方块世界、签名展板、地平线（原「投递视频」已合并入视界画廊，`upload.html` 保留跳转兼容）。
+   - 可见导航（[`NAV_ITEMS`](./src/core/nav-config.ts)）共包含 **5 组 13 项**：首页、英语查词、智能过词、视界画廊、AI 画室、资源网盘、2048、航拍拼图、记忆翻卡、3D 展厅、方块世界、签名展板、地平线（原「投递视频」已合并入视界画廊，`upload.html` 保留跳转兼容）。
    - **4 个隐藏工具**（[`takeout.html`](./takeout.html)、[`board.html`](./board.html)、[`clash.html`](./clash.html)、[`key.html`](./key.html)）不在任何菜单或提示文案中暴露，仅当用户在首页 Omnibox 或全局命令面板**精确完整输入** `/bill`、`/msg`、`/clash`、`/key` 时，由 `matchSlashCommands()` 匹配触发跳转。
 
 ---
@@ -42,21 +42,23 @@ web-cenj/
 ├── vocab.html                    # 2. 英语查词与词根词族系统（11,160+ 词）
 ├── recite.html                   # 3. 高考 2050 核心词速记卡（云同步 + 测验）
 ├── gallery.html                  # 4. 统一视界画廊（航拍默认相册 + 照片/视频分级直传 + 缩略图/封面 + 缩放灯箱）
-├── upload.html                   # 5. 兼容重定向页（自动跳转 ./gallery.html?upload=1）
-├── pan.html                      # 6. 云端文件库网盘（分级上传/下载、公开私密双模式、在线预览）
-├── games.html                    # 7. 独立摸鱼游乐场（2048 / 航拍拼图 / 记忆翻卡，支持 ?tab=）
+├── studio.html                   # 5. AI 画室（Kaggle GPU · ComfyUI / SD WebUI Forge 混合生图工坊，全员免密生图 + 管理锁配）
+├── upload.html                   # 6. 兼容重定向页（自动跳转 ./gallery.html?upload=1）
+├── pan.html                      # 7. 云端文件库网盘（分级上传/下载、公开私密双模式、在线预览）
+├── games.html                    # 8. 独立摸鱼游乐场（2048 / 航拍拼图 / 记忆翻卡，支持 ?tab=）
 ├── car-viewer.html               # 赛车模型独立展台（GLB、Draco、旋转缩放）
-├── models.html                   # 8. 3D 展厅（Three.js 多文件模型独立展台，?model= 切换 + 一键全屏）
-├── voxel.html                    # 9. 方块世界（Three.js 第一人称多人共创体素沙盒，D1 增量云同步 + 昼夜光影）
-├── sign.html                     # 10. 签名展板（全站共享无限矢量画布签名墙，D1 增量同步 + 开放整笔橡皮擦）
-├── horizon.html                  # 11. 地平线（Three.js 暮光湖环线 + 潮汐海岸双赛道、5 辆车模、车库选图选车，漂移/测速/环道计时赛 + D1 分赛道排行榜）
-├── takeout.html                  # 12. [隐藏] 沙县外卖多人记账助手（/bill）
-├── board.html                    # 13. [隐藏] 秘密留言板（/msg）
-├── clash.html                    # 14. [隐藏] Windows PC Clash Verge 远程控台（/clash）
-├── key.html                      # 15. [隐藏] 私人订阅（永久+临时）与美区 Apple ID 中枢（/key）
+├── models.html                   # 9. 3D 展厅（Three.js 多文件模型独立展台，?model= 切换 + 一键全屏）
+├── voxel.html                    # 10. 方块世界（Three.js 第一人称多人共创体素沙盒，D1 增量云同步 + 昼夜光影）
+├── sign.html                     # 11. 签名展板（全站共享无限矢量画布签名墙，D1 增量同步 + 开放整笔橡皮擦）
+├── horizon.html                  # 12. 地平线（Three.js 暮光湖环线 + 潮汐海岸双赛道、5 辆车模、车库选图选车，漂移/测速/环道计时赛 + D1 分赛道排行榜）
+├── takeout.html                  # 13. [隐藏] 沙县外卖多人记账助手（/bill）
+├── board.html                    # 14. [隐藏] 秘密留言板（/msg）
+├── clash.html                    # 15. [隐藏] Windows PC Clash Verge 远程控台（/clash）
+├── key.html                      # 16. [隐藏] 私人订阅（永久+临时）与美区 Apple ID 中枢（/key）
 │
 ├── public/
 │   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
+│   ├── kaggle/worker.py          # Kaggle GPU Worker 运行时脚本（ComfyUI + SD WebUI Forge 双引擎 + cloudflared 动态隧道 + 空闲自动休眠）
 │   ├── voxel/                    # Fusion Pixel 12px 中文像素字体及 SIL OFL 1.1 许可
 │   ├── horizon/                  # 地平线车模本地资产（ferrari.glb 1.7M、cape_gt.glb 788K、gravel_rs.glb 797K、ASSETS.md 许可清单、draco/ WASM 解码器）
 │   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径，cars/ 保存 Khronos 展品及授权）
@@ -88,6 +90,7 @@ web-cenj/
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
+│   │   ├── studio/               # main.ts（AI 画室：文生图/ComfyUI JSON 提交、实时队列、作品灯箱与管理员算力控制台）
 │   │   ├── upload/               # main.ts（重定向 ./gallery.html?upload=1）
 │   │   ├── pan/                  # main.ts, utils.ts, zip.ts（云端文件库分级上传/预览/公开私密控制/批量管理与ZIP打包）
 │   │   ├── takeout/              # main.ts, migrate.ts, settlement.ts, cloud-sync.ts, menu-data.ts, modals.ts, store.ts, render.ts
@@ -95,16 +98,16 @@ web-cenj/
 │   │   ├── key/                  # main.ts（订阅管理与二维码）
 │   │   └── clash/                # main.ts, api.ts, auth.ts, renderers.ts
 │   │
-│   └── styles/                   # base.css + shell.css + 各页面独立 CSS（含 voxel.css、sign.css、horizon.css）
+│   └── styles/                   # base.css + shell.css + 各页面独立 CSS（含 studio.css、voxel.css、sign.css、horizon.css）
 │
 ├── edge-functions/api/[[path]].ts # EdgeOne 同源 API 转发入口
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
-│   ├── _lib/                     # auth.ts, db.ts, env.ts, http.ts, pan-auth.ts, pan-storage.ts
+│   ├── _lib/                     # auth.ts, db.ts, env.ts, http.ts, kaggle.ts, pan-auth.ts, pan-storage.ts
 │   ├── dav/                      # [[path]].ts（标准 WebDAV 服务端 /dav/public/ & /dav/private/）
 │   └── api/                      # auth, board, clash, click, derivatives, download, game-records, horizon, media, media-file,
-│                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sign, sub,
-│                                 # sub-links, subscription, takeout, upload-asset, video, videos, vocab, voxel, [[catchall]]
+│                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sd, sd-image,
+│                                 # sign, sub, sub-links, subscription, takeout, upload-asset, video, videos, vocab, voxel, [[catchall]]
 │
 ├── docs/Gemini-Carbon-Horizon.md  # Carbon 返工任务书（岬湾 GT、砾石 RS、潮汐海岸）
 ├── docs/horizon/                 # 首版车库与港口对照截图
@@ -115,10 +118,10 @@ web-cenj/
 │   ├── root_families.json        # 同根词族映射
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
-├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；build_horizon_cars.py（Blender 生成地平线新车模）
-├── tests/                        # Vitest 单元测试（含 edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
+├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；kaggle_push.py（可选本地推送 Kaggle Worker）；build_horizon_cars.py（Blender 生成地平线新车模）
+├── tests/                        # Vitest 单元测试（含 functions-sd.test.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
-├── vite.config.ts                # 15 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
+├── vite.config.ts                # 17 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
 ├── wrangler.jsonc                # Pages 构建目录 dist + D1 (web-vocab-db) + KV (CLICKS_KV) 绑定配置
 ├── biome.json                    # Biome 规则（注意忽略了 *.html、scripts、data、public）
 └── .env.example                  # Cloudflare 环境变量清单模板
@@ -169,6 +172,8 @@ npm run format && npm run check
 | `VPN07_EMAIL` / `VPN07_PASSWORD` | Secret | VPN07 登录凭据（优先环境变量，否则回退读取 D1 `vpn07_credentials`） |
 | `APPLE_ID_EMAIL` / `APPLE_ID_PASSWORD` | Secret | 订阅模块使用的共享美区 Apple ID 账号密码 |
 | `GITHUB_MEDIA_TOKEN` | Secret（可选） | 网盘与画廊等服务端访问 GitHub Releases 使用 |
+| `KAGGLE_USERNAME` / `KAGGLE_KEY` | Secret（可选） | Kaggle REST API 凭据（来自 `kaggle.json`），用于 AI 画室一键拉起/查询 Kaggle GPU Worker |
+| `SD_WORKER_SECRET` | Secret（可选） | 手动在 Kaggle 运行 `worker.py` 时的固定通信密钥（一键唤醒默认自动签发一次性会话令牌） |
 
 ### Cloudflare Pages Functions 接口清单（`functions/api/`）
 | 端点 | 方法 | 鉴权要求 | 说明 |
@@ -200,12 +205,14 @@ npm run format && npm run check
 | `/api/game-records` | `GET`, `POST` | 公开（匿名静默刷新） | 游乐场小游戏（`2048` 最高分、`puzzle` / `memory` 最少步数）全站共享 D1 云端纪录读写 |
 | `/api/sign` | `GET`, `POST`, `PATCH` | 全站浏览/书写/擦除公开；锁定/清空需 `ADMIN_PASSWORD` | 签名展板共享无限矢量画布 D1 增量同步（单次 ≤ 50 笔 `put/delete`、墓碑 `deletedIds` 同步、只读锁定与 `epoch` 清空重置） |
 | `/api/horizon` | `GET`, `POST` | 公开（匿名提交与查询） | 地平线全站 D1 竞速排行榜（`?track=twilight_lake|tidal_coast` 分赛道；`speed_trap` 测速、`drift_score` 漂移连击、`lap_time` 环道单圈前 10 榜，每（赛道，类别）自动前 50 裁剪；提交可带 `trackId`/`modelId`，无效赛道返回 400） |
+| `/api/sd` | `GET`, `POST` | 生图/查询/存画廊公开；改配置/启停/开关 Tunnel/删作品需 `ADMIN_PASSWORD`；Worker 协议需 `X-SD-Worker-Token` | Kaggle GPU AI 画室控制面：一键推送/查询 Kaggle Private GPU Script、ComfyUI / SD WebUI Forge 双引擎配置、SDXL Turbo/Lightning 预设、D1 生图队列与动态 `cloudflared` 隧道（`tunnel_url` 仅对管理员可见） |
+| `/api/sd-image` | `GET`, `HEAD`, `POST` | `GET/HEAD` 公开；`POST` 需 `X-SD-Worker-Token` | AI 画室成品图 `512 KB` D1 分块上传与不可变缓存流式输出 |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
 八戒永久中继使用 `/api/sub?type=bajie&key=<独立中继密钥>`。D1 的 `private_sub_sources` 保存上游 URL 和中继密钥，`id` 为 `bajie`。表尚未配置或密钥错误时拒绝访问。上游使用八戒官方面板域名的 HTTPS 接口。Cloudflare Fetch 使用 `redirect: "manual"`，将重定向视为失败，并设置 10 秒超时。八戒会把有效订阅标为 `text/html`，中继按正文识别 Clash YAML 或 v2ray 节点列表，再使用正确的 MIME 返回。鉴权通过后，失败响应只通过 `X-Sub-Upstream-Status`、`X-Sub-Upstream-Type` 和 `X-Sub-Upstream-Redirect` 暴露上游状态、MIME 类型及跳转类别。EdgeOne 上使用 `format=v2ray` 显式选择 v2ray 格式。
 
 ### D1 数据库初始化与词库脚本（[`data/schema.sql`](./data/schema.sql)）
-D1 核心表：`textbook_words`、`word_derivatives`、`site_stats`、`videos`、`clash_control`、`recite_sync`、`guestbook_messages`，以及按需幂等自动创建的网盘表（`pan_files`、`pan_blobs`、`pan_folders`、`pan_api_keys`、`pan_meta`、`pan_clips` via [`ensurePanTables`](./functions/_lib/db.ts) & [`ensurePanClipsTable`](./functions/_lib/db.ts)）、画廊媒体表（`media_items`、`media_blobs`、`media_thumbs`、`media_meta` via [`ensureGalleryTables`](./functions/_lib/db.ts)）、临时订阅链接表 `sub_temp_links`（[`ensureSubLinksTable`](./functions/_lib/db.ts)）、外卖账本表 `takeout_ledger`（[`ensureTakeoutTable`](./functions/_lib/db.ts)）、方块世界公共沙盒表 `voxel_worlds` / `voxel_blocks`（[`ensureVoxelTables`](./functions/_lib/db.ts)）、游乐场小游戏纪录表 `game_records`（[`ensureGameRecordsTable`](./functions/_lib/db.ts)）、签名展板表 `sign_board_meta` / `sign_strokes`（[`ensureSignTables`](./functions/_lib/db.ts)）与地平线排行榜表 `horizon_scores`（[`ensureHorizonTables`](./functions/_lib/db.ts)）。初始化与词库维护命令：
+D1 核心表：`textbook_words`、`word_derivatives`、`site_stats`、`videos`、`clash_control`、`recite_sync`、`guestbook_messages`，以及按需幂等自动创建的网盘表（`pan_files`、`pan_blobs`、`pan_folders`、`pan_api_keys`、`pan_meta`、`pan_clips` via [`ensurePanTables`](./functions/_lib/db.ts) & [`ensurePanClipsTable`](./functions/_lib/db.ts)）、画廊媒体表（`media_items`、`media_blobs`、`media_thumbs`、`media_meta` via [`ensureGalleryTables`](./functions/_lib/db.ts)）、临时订阅链接表 `sub_temp_links`（[`ensureSubLinksTable`](./functions/_lib/db.ts)）、外卖账本表 `takeout_ledger`（[`ensureTakeoutTable`](./functions/_lib/db.ts)）、方块世界公共沙盒表 `voxel_worlds` / `voxel_blocks`（[`ensureVoxelTables`](./functions/_lib/db.ts)）、游乐场小游戏纪录表 `game_records`（[`ensureGameRecordsTable`](./functions/_lib/db.ts)）、签名展板表 `sign_board_meta` / `sign_strokes`（[`ensureSignTables`](./functions/_lib/db.ts)）、地平线排行榜表 `horizon_scores`（[`ensureHorizonTables`](./functions/_lib/db.ts)）与 AI 画室表（`sd_config`、`sd_worker`、`sd_jobs`、`sd_image_blobs` via [`ensureSdTables`](./functions/_lib/db.ts)）。初始化与词库维护命令：
 ```bash
 npx wrangler d1 execute web-vocab-db --remote --file=data/schema.sql
 python scripts/seed_d1.py
@@ -217,6 +224,7 @@ python scripts/verify_vocab.py
 
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
+- **Kaggle GPU AI 画室（[`studio.html`](./studio.html) / [`src/pages/studio/main.ts`](./src/pages/studio/main.ts) / [`functions/api/sd.ts`](./functions/api/sd.ts) / [`functions/api/sd-image.ts`](./functions/api/sd-image.ts) / [`public/kaggle/worker.py`](./public/kaggle/worker.py)）**：已完成全栈实现并通过单测与 MPA 构建；采用混合模式（站内暖纸风文生图/ComfyUI API Workflow JSON 队列 + 可选管理员专属 `cloudflared` 临时隧道直连原生 ComfyUI / SD WebUI Forge UI），全员免密生图并支持自动唤醒、成品 D1 永久存储与一键转存「视界画廊」，引擎/模型/休眠超时/隧道管控由 `ADMIN_PASSWORD` 锁定。**上线前待办**：在 Cloudflare Pages Dashboard 注入 `KAGGLE_USERNAME`、`KAGGLE_KEY`（来自 `kaggle.json`，切勿入库）并重新部署，随后在「AI 画室 → 配置算力」实测首次 Kaggle GPU 唤醒与 SDXL Turbo 出图。
 - **地平线已修复**：最后一次选车生效，首次下载失败可重试，按每条赛道的最佳圈车型加载幽灵。Chromium 模拟了 458 首次请求失败、GT 请求延迟、458 玩家与 RS 幽灵、暂停切车及回到默认车型后的 URL 更新。
 - **车模返工（第 1 阶段，已完成未经浏览器验证）**：`scripts/build_horizon_cars.py` v3 重建两车——真镂空车窗（`window_trim`/`glass`）、独立轮拱衬筒 `wheel_liners`、三件式后视镜 `mirror_caps/stalks/glass`、四层灯具（`lights_red` 位置灯 / `lights_brake` 刹车灯 / `lamp_lenses` 烟熏灯罩 / 前灯）、分叉锻造与拉力 12 辐轮毂；`scene.ts` 新增 `brakeLightMaterial`、感知抽屉的车库镜头（`garageStageTime`）；`tests/horizon-models.test.ts` 增加 GLB 体积（350KB–1.8MB）、节点与材质校验。**未验证**：游戏内车库/港口截图、手机 390×844 视觉、真实 FPS、连续切车内存、跨车型幽灵/重试回归（沙箱浏览器对 glb 返回 403、软件 WebGL 超时，仅 DOM 测量与单测）。第 2 阶段（潮汐海岸地图返工）未开始，下一步需在真实 GPU 浏览器验证。
 - **待 Carbon 返工（地图部分仍待办）**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，以暮光湖环线为参照验收整圈路线节奏、场景衔接、地标与光照，并检查车模的座舱、车身和尾部。

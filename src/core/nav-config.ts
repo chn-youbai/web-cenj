@@ -8,6 +8,7 @@ export type PageId =
   | "vocab"
   | "recite"
   | "gallery"
+  | "studio"
   | "upload"
   | "pan"
   | "games"
@@ -117,6 +118,33 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
     ],
     iconSvg:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
+  },
+  {
+    id: "studio",
+    label: "AI 画室",
+    shortLabel: "画室",
+    subtitle: "Kaggle GPU · ComfyUI / SD Forge 生图工坊",
+    href: "./studio.html",
+    group: "media",
+    keywords: [
+      "studio",
+      "ai",
+      "sd",
+      "sdxl",
+      "comfy",
+      "comfyui",
+      "forge",
+      "kaggle",
+      "diffusion",
+      "draw",
+      "画室",
+      "生图",
+      "绘图",
+      "绘画",
+      "模型",
+    ],
+    iconSvg:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.7L18.5 9.5l-4.6 1.8L12 16l-1.9-4.7L5.5 9.5l4.6-1.8L12 3z"/><path d="M5 18l.9 2.1L8 21l-2.1.9L5 24l-.9-2.1L2 21l2.1-.9L5 18z"/><path d="M19 14l.8 1.7L21.5 16.5l-1.7.8L19 19l-.8-1.7-1.7-.8 1.7-.8L19 14z"/></svg>',
   },
   {
     id: "pan",
@@ -301,7 +329,7 @@ const EXTRA_PAGE_META: Partial<Record<PageId, NavItemMeta>> = {
     href: "./games.html",
     group: "playground",
     keywords: [],
-    iconSvg: NAV_ITEMS[6]?.iconSvg ?? "",
+    iconSvg: NAV_ITEMS.find((item) => item.id === "game-puzzle")?.iconSvg ?? "",
   },
   takeout: {
     id: "takeout",

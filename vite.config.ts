@@ -49,6 +49,7 @@ export default defineConfig({
       input: {
         index: resolve(__dirname, "index.html"),
         gallery: resolve(__dirname, "gallery.html"),
+        studio: resolve(__dirname, "studio.html"),
         upload: resolve(__dirname, "upload.html"),
         pan: resolve(__dirname, "pan.html"),
         board: resolve(__dirname, "board.html"),

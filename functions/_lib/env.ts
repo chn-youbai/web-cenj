@@ -18,6 +18,9 @@ export interface Env {
   APPLE_ID_EMAIL?: string;
   APPLE_ID_PASSWORD?: string;
   GITHUB_MEDIA_TOKEN?: string;
+  KAGGLE_USERNAME?: string;
+  KAGGLE_KEY?: string;
+  SD_WORKER_SECRET?: string;
 }
 
 export type AppContext<Params extends Record<string, string> = Record<string, string>> =

@@ -1,0 +1,901 @@
+#!/usr/bin/env python3
+"""
+Web-Cenj Kaggle GPU Worker (ComfyUI + Stable Diffusion WebUI Forge + Optional Quick Tunnel)
+
+在 Kaggle 免费 GPU（T4 / P100）环境中运行：
+1. 启动后向 Cloudflare Pages (/api/sd) 上报心跳并拉取最新配置（引擎、模型、Tunnel、空闲超时）
+2. 优先从 /kaggle/input/** 挂载的数据集零等待软链模型；否则从配置直链高速下载 SDXL 模型
+3. 根据配置启动 ComfyUI (:8188) 或 Stable Diffusion WebUI Forge (:7860)
+4. 轮询认领 D1 生图队列（支持文生图与 ComfyUI Workflow JSON），实时回报进度并回传 PNG 至 /api/sd-image
+5. 混合模式：按管理员实时开关动态启停 cloudflared 临时隧道，直连原生 ComfyUI / Forge UI
+6. 空闲超时或收到管理员休眠指令后自动安全退出，最大化节省 Kaggle 每周 30h GPU 额度
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Optional
+
+WORK_DIR = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path.cwd() / ".sd_work"
+MODELS_DIR = WORK_DIR / "sd_models" / "checkpoints"
+COMFY_DIR = WORK_DIR / "ComfyUI"
+FORGE_DIR = WORK_DIR / "sd-webui-forge"
+CLOUDFLARED_BIN = WORK_DIR / "cloudflared"
+
+COMFY_PORT = 8188
+FORGE_PORT = 7860
+
+FORGE_SAMPLER_MAP = {
+    "euler": "Euler",
+    "euler_ancestral": "Euler a",
+    "dpmpp_2m": "DPM++ 2M",
+    "dpmpp_sde": "DPM++ SDE",
+    "dpmpp_2m_sde": "DPM++ 2M SDE",
+    "lcm": "LCM",
+    "ddim": "DDIM",
+}
+
+
+def log(msg: str) -> None:
+    ts = time.strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", flush=True)
+
+
+def resolve_worker_token() -> str:
+    token = os.environ.get("WEB_CENJ_WORKER_TOKEN", "").strip()
+    if token:
+        return token
+    token = os.environ.get("SD_WORKER_SECRET", "").strip()
+    if token:
+        return token
+    try:
+        from kaggle_secrets import UserSecretsClient  # type: ignore
+
+        client = UserSecretsClient()
+        secret = client.get_secret("SD_WORKER_SECRET")
+        if secret and str(secret).strip():
+            return str(secret).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def query_gpu_info() -> tuple[str, int, int]:
+    try:
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            text=True,
+        ).strip()
+        if not out:
+            return ("Unknown GPU", 0, 0)
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        first = lines[0].split(",")
+        name = first[0].strip()
+        if len(lines) > 1:
+            name = f"{name} ×{len(lines)}"
+        used = int(float(first[1].strip())) if len(first) > 1 else 0
+        total = int(float(first[2].strip())) if len(first) > 2 else 0
+        return (name, used, total)
+    except Exception:
+        return ("CPU / 未检测到 GPU", 0, 0)
+
+
+class ApiClient:
+    def __init__(self, site_url: str, token: str) -> None:
+        self.site_url = site_url.rstrip("/")
+        self.token = token
+
+    def post_sd(self, payload: dict[str, Any], timeout: int = 25) -> dict[str, Any]:
+        url = f"{self.site_url}/api/sd"
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-SD-Worker-Token": self.token,
+                "User-Agent": "web-cenj-kaggle-worker/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+
+    def upload_image(
+        self,
+        job_id: str,
+        image_bytes: bytes,
+        mime: str,
+        width: int,
+        height: int,
+        seed: int,
+        model_name: str,
+        duration_ms: int,
+    ) -> dict[str, Any]:
+        url = f"{self.site_url}/api/sd-image"
+        req = urllib.request.Request(
+            url,
+            data=image_bytes,
+            method="POST",
+            headers={
+                "Content-Type": mime,
+                "X-SD-Worker-Token": self.token,
+                "X-SD-Job-Id": job_id,
+                "X-SD-Mime": mime,
+                "X-SD-Width": str(width),
+                "X-SD-Height": str(height),
+                "X-SD-Seed": str(seed),
+                "X-SD-Model": urllib.parse.quote(model_name, safe=""),
+                "X-SD-Duration-Ms": str(duration_ms),
+                "User-Agent": "web-cenj-kaggle-worker/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+
+
+class WorkerState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.status = "starting"
+        self.active_engine = "comfyui"
+        self.loaded_model = ""
+        self.tunnel_url = ""
+        self.status_message = "Kaggle GPU 实例已启动，正在初始化…"
+        self.current_job_id = ""
+        self.stop_requested = False
+        self.tunnel_requested = False
+        self.idle_timeout_min = 15
+        self.config: dict[str, Any] = {}
+        self.model_spec: dict[str, str] = {}
+
+    def set(self, **kwargs: Any) -> None:
+        with self.lock:
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "status": self.status,
+                "active_engine": self.active_engine,
+                "loaded_model": self.loaded_model,
+                "tunnel_url": self.tunnel_url,
+                "status_message": self.status_message,
+                "current_job_id": self.current_job_id,
+                "stop_requested": self.stop_requested,
+                "tunnel_requested": self.tunnel_requested,
+                "idle_timeout_min": self.idle_timeout_min,
+            }
+
+
+class TunnelManager:
+    """按需下载并动态启停 Cloudflare Quick Tunnel（trycloudflare.com）。"""
+
+    def __init__(self, state: WorkerState) -> None:
+        self.state = state
+        self.proc: Optional[subprocess.Popen[str]] = None
+        self.target_port: Optional[int] = None
+
+    def ensure_binary(self) -> bool:
+        if CLOUDFLARED_BIN.exists() and os.access(CLOUDFLARED_BIN, os.X_OK):
+            return True
+        url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+        log(f"Downloading cloudflared from {url}")
+        tmp = CLOUDFLARED_BIN.with_suffix(".part")
+        try:
+            urllib.request.urlretrieve(url, tmp)
+            tmp.chmod(0o755)
+            tmp.replace(CLOUDFLARED_BIN)
+            return True
+        except Exception as exc:
+            log(f"Failed to download cloudflared: {exc}")
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+            return False
+
+    def sync(self, want_open: bool, port: int) -> None:
+        if want_open:
+            if self.proc is not None and self.proc.poll() is None and self.target_port == port:
+                return
+            self.stop()
+            if not self.ensure_binary():
+                return
+            log(f"Starting Cloudflare Quick Tunnel for 127.0.0.1:{port}")
+            self.target_port = port
+            self.proc = subprocess.Popen(
+                [
+                    str(CLOUDFLARED_BIN),
+                    "tunnel",
+                    "--url",
+                    f"http://127.0.0.1:{port}",
+                    "--no-autoupdate",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            threading.Thread(target=self._watch_stderr, args=(self.proc,), daemon=True).start()
+        else:
+            if self.proc is not None:
+                self.stop()
+
+    def _watch_stderr(self, proc: subprocess.Popen[str]) -> None:
+        pattern = re.compile(r"(https://[a-z0-9-]+\.trycloudflare\.com)", re.IGNORECASE)
+        if not proc.stderr:
+            return
+        for line in proc.stderr:
+            m = pattern.search(line)
+            if m:
+                url = m.group(1)
+                log(f"Cloudflare Quick Tunnel ready: {url}")
+                self.state.set(tunnel_url=url)
+        if self.proc is proc:
+            self.state.set(tunnel_url="")
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            log("Stopping Cloudflare Quick Tunnel")
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+            self.target_port = None
+        self.state.set(tunnel_url="")
+
+
+def find_local_kaggle_model(preferred_filename: str) -> Optional[Path]:
+    """优先从 /kaggle/input 挂载的 Kaggle Dataset 查找同名或首个 .safetensors 模型（0 秒加载）。"""
+    input_root = Path("/kaggle/input")
+    if not input_root.exists():
+        return None
+    candidates: list[Path] = []
+    for path in input_root.rglob("*.safetensors"):
+        if path.is_file():
+            if preferred_filename and path.name.lower() == preferred_filename.lower():
+                return path
+            candidates.append(path)
+    if not preferred_filename and candidates:
+        return candidates[0]
+    return None
+
+
+def download_with_progress(url: str, dest: Path, state: WorkerState, label: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "web-cenj-kaggle-worker/1.0"})
+    log(f"Downloading model {label} from {url}")
+    with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
+        total = int(resp.headers.get("Content-Length") or 0)
+        downloaded = 0
+        last_report = 0.0
+        chunk_size = 4 * 1024 * 1024
+        while True:
+            buf = resp.read(chunk_size)
+            if not buf:
+                break
+            out.write(buf)
+            downloaded += len(buf)
+            now = time.time()
+            if now - last_report >= 3.0:
+                last_report = now
+                if total > 0:
+                    pct = int(downloaded * 100 / total)
+                    mb_done = downloaded / (1024 * 1024)
+                    mb_total = total / (1024 * 1024)
+                    state.set(
+                        status_message=f"正在下载模型 {label} ({pct}% · {mb_done:.0f}/{mb_total:.0f} MB)"
+                    )
+                else:
+                    mb_done = downloaded / (1024 * 1024)
+                    state.set(status_message=f"正在下载模型 {label} ({mb_done:.0f} MB)")
+    tmp.replace(dest)
+    log(f"Model ready: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} MB)")
+
+
+def ensure_checkpoint(model_spec: dict[str, str], state: WorkerState) -> Path:
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    filename = (model_spec.get("filename") or "sd_xl_turbo_1.0_fp16.safetensors").strip()
+    url = (model_spec.get("url") or "").strip()
+
+    local_hit = find_local_kaggle_model(filename)
+    if local_hit is not None:
+        target = MODELS_DIR / local_hit.name
+        if not target.exists():
+            os.symlink(local_hit, target)
+        log(f"Found local Kaggle Dataset model (0s load): {local_hit}")
+        state.set(loaded_model=local_hit.name, status_message=f"已挂载本地模型 {local_hit.name}")
+        return target
+
+    dest = MODELS_DIR / filename
+    if dest.exists() and dest.stat().st_size > 100 * 1024 * 1024:
+        log(f"Reusing cached model: {dest}")
+        state.set(loaded_model=dest.name)
+        return dest
+
+    if not url:
+        raise RuntimeError("未配置模型下载直链，且在 /kaggle/input 中未找到 .safetensors 模型文件")
+
+    state.set(status_message=f"正在下载模型 {filename}…")
+    download_with_progress(url, dest, state, filename)
+    state.set(loaded_model=dest.name)
+    return dest
+
+
+def run_cmd(cmd: list[str], cwd: Optional[Path] = None, env: Optional[dict[str, str]] = None) -> None:
+    log("Running: " + " ".join(cmd))
+    subprocess.check_call(cmd, cwd=str(cwd) if cwd else None, env=env)
+
+
+def symlink_force(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_symlink() or dst.exists():
+        dst.unlink()
+    os.symlink(src, dst)
+
+
+def wait_http_ready(url: str, timeout_sec: int, proc: subprocess.Popen[Any]) -> None:
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"渲染引擎进程异常退出（exit code {proc.returncode}）")
+        try:
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                if resp.status == 200:
+                    return
+        except Exception:
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"等待渲染引擎就绪超时（{timeout_sec}s）")
+
+
+def start_comfyui(model_path: Path, state: WorkerState) -> subprocess.Popen[Any]:
+    if not (COMFY_DIR / "main.py").exists():
+        state.set(status_message="正在拉取 ComfyUI 引擎…")
+        run_cmd(
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "https://github.com/comfyanonymous/ComfyUI.git",
+                str(COMFY_DIR),
+            ]
+        )
+
+    req_file = COMFY_DIR / "requirements.txt"
+    if req_file.exists():
+        state.set(status_message="正在安装 ComfyUI 轻量依赖（复用 Kaggle CUDA PyTorch）…")
+        filtered_lines = []
+        skip_prefixes = ("torch", "torchvision", "torchaudio", "xformers")
+        for raw_line in req_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            pkg = re.split(r"[<>=!~\[;\s]", line, maxsplit=1)[0].lower()
+            if pkg in skip_prefixes:
+                continue
+            filtered_lines.append(line)
+        filtered_req = WORK_DIR / "comfy_req_filtered.txt"
+        filtered_req.write_text("\n".join(filtered_lines) + "\n", encoding="utf-8")
+        run_cmd([sys.executable, "-m", "pip", "install", "-q", "-r", str(filtered_req)])
+
+    symlink_force(model_path, COMFY_DIR / "models" / "checkpoints" / model_path.name)
+
+    state.set(status_message="正在启动 ComfyUI 并初始化显卡…")
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "main.py",
+            "--listen",
+            "127.0.0.1",
+            "--port",
+            str(COMFY_PORT),
+            "--disable-auto-launch",
+            "--fp16-vae",
+        ],
+        cwd=str(COMFY_DIR),
+    )
+    wait_http_ready(f"http://127.0.0.1:{COMFY_PORT}/system_stats", timeout_sec=240, proc=proc)
+    log("ComfyUI is ready on 127.0.0.1:8188")
+    return proc
+
+
+def start_forge(model_path: Path, state: WorkerState) -> subprocess.Popen[Any]:
+    if not (FORGE_DIR / "launch.py").exists():
+        state.set(status_message="正在拉取 Stable Diffusion WebUI Forge 引擎…")
+        run_cmd(
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "https://github.com/lllyasviel/stable-diffusion-webui-forge.git",
+                str(FORGE_DIR),
+            ]
+        )
+
+    symlink_force(model_path, FORGE_DIR / "models" / "Stable-diffusion" / model_path.name)
+
+    state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
+    env = os.environ.copy()
+    env["TORCH_COMMAND"] = "echo skip_torch_reinstall"
+    env["COMMANDLINE_ARGS"] = (
+        f"--listen --port {FORGE_PORT} --api --skip-torch-cuda-test "
+        "--skip-version-check --no-download-sd-model --disable-safe-unpickle"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "launch.py"],
+        cwd=str(FORGE_DIR),
+        env=env,
+    )
+    wait_http_ready(f"http://127.0.0.1:{FORGE_PORT}/sdapi/v1/sd-models", timeout_sec=600, proc=proc)
+    log("SD WebUI Forge is ready on 127.0.0.1:7860")
+    return proc
+
+
+def build_comfy_txt2img_workflow(job: dict[str, Any], ckpt_name: str, actual_seed: int) -> dict[str, Any]:
+    steps = int(job.get("steps") or 4)
+    cfg = float(job.get("cfg") if job.get("cfg") is not None else 1.0)
+    width = int(job.get("width") or 768)
+    height = int(job.get("height") or 768)
+    sampler = str(job.get("sampler") or "euler_ancestral")
+    scheduler = "sgm_uniform" if steps <= 8 else "karras"
+
+    return {
+        "4": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": ckpt_name},
+        },
+        "5": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {"width": width, "height": height, "batch_size": 1},
+        },
+        "6": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": str(job.get("prompt") or ""), "clip": ["4", 1]},
+        },
+        "7": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": str(job.get("negative_prompt") or ""), "clip": ["4", 1]},
+        },
+        "3": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": actual_seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "denoise": 1.0,
+                "model": ["4", 0],
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["5", 0],
+            },
+        },
+        "8": {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
+        },
+        "9": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "web_cenj", "images": ["8", 0]},
+        },
+    }
+
+
+def execute_comfy_job(
+    job: dict[str, Any],
+    ckpt_name: str,
+    api: ApiClient,
+) -> tuple[bytes, str, int, int, int]:
+    raw_seed = int(job.get("seed") if job.get("seed") is not None else -1)
+    actual_seed = raw_seed if raw_seed >= 0 else random.randint(1, 2_147_483_647)
+
+    if job.get("mode") == "workflow" and job.get("workflow_json"):
+        workflow_raw = str(job["workflow_json"]).replace("__MODEL__", ckpt_name)
+        workflow = json.loads(workflow_raw)
+    else:
+        workflow = build_comfy_txt2img_workflow(job, ckpt_name, actual_seed)
+
+    base = f"http://127.0.0.1:{COMFY_PORT}"
+    req_data = json.dumps({"prompt": workflow, "client_id": "web-cenj-worker"}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/prompt",
+        data=req_data,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        queued = json.loads(resp.read().decode("utf-8"))
+
+    prompt_id = queued.get("prompt_id")
+    if not prompt_id:
+        raise RuntimeError(f"ComfyUI 拒绝提交工作流: {queued}")
+
+    api.post_sd(
+        {
+            "action": "worker_progress",
+            "job_id": job["id"],
+            "progress": 20,
+            "progress_text": "ComfyUI 正在采样推理…",
+        }
+    )
+
+    deadline = time.time() + 300
+    tick = 0
+    while time.time() < deadline:
+        with urllib.request.urlopen(f"{base}/history/{prompt_id}", timeout=15) as resp:
+            hist = json.loads(resp.read().decode("utf-8"))
+        if prompt_id in hist:
+            entry = hist[prompt_id]
+            status_obj = entry.get("status", {})
+            if status_obj.get("status_str") == "error":
+                raise RuntimeError(f"ComfyUI 执行出错: {status_obj.get('messages')}")
+            outputs = entry.get("outputs", {})
+            for node_out in outputs.values():
+                images = node_out.get("images") or []
+                if images:
+                    img = images[0]
+                    qs = urllib.parse.urlencode(
+                        {
+                            "filename": img.get("filename", ""),
+                            "subfolder": img.get("subfolder", ""),
+                            "type": img.get("type", "output"),
+                        }
+                    )
+                    with urllib.request.urlopen(f"{base}/view?{qs}", timeout=30) as img_resp:
+                        img_bytes = img_resp.read()
+                        mime = img_resp.headers.get("Content-Type", "image/png").split(";")[0]
+                    return (
+                        img_bytes,
+                        mime,
+                        int(job.get("width") or 768),
+                        int(job.get("height") or 768),
+                        actual_seed,
+                    )
+            raise RuntimeError("ComfyUI 工作流未输出任何图片节点（请确认包含 SaveImage 节点）")
+        tick += 1
+        est = min(92, 22 + tick * 6)
+        try:
+            api.post_sd(
+                {
+                    "action": "worker_progress",
+                    "job_id": job["id"],
+                    "progress": est,
+                    "progress_text": "ComfyUI 渲染中…",
+                }
+            )
+        except Exception:
+            pass
+        time.sleep(1.5)
+
+    raise RuntimeError("ComfyUI 渲染超时（>300s）")
+
+
+def execute_forge_job(
+    job: dict[str, Any],
+    api: ApiClient,
+) -> tuple[bytes, str, int, int, int]:
+    if job.get("mode") == "workflow":
+        raise RuntimeError("当前运行引擎为 SD WebUI Forge，请切换为 ComfyUI 后再运行工作流 JSON")
+
+    base = f"http://127.0.0.1:{FORGE_PORT}"
+    steps = int(job.get("steps") or 4)
+    cfg = float(job.get("cfg") if job.get("cfg") is not None else 1.0)
+    width = int(job.get("width") or 768)
+    height = int(job.get("height") or 768)
+    raw_seed = int(job.get("seed") if job.get("seed") is not None else -1)
+    actual_seed = raw_seed if raw_seed >= 0 else random.randint(1, 2_147_483_647)
+    sampler_key = str(job.get("sampler") or "euler_ancestral")
+    sampler_name = FORGE_SAMPLER_MAP.get(sampler_key, "Euler a")
+
+    stop_poll = threading.Event()
+
+    def poll_progress() -> None:
+        while not stop_poll.is_set():
+            try:
+                with urllib.request.urlopen(f"{base}/sdapi/v1/progress?skip_current_image=true", timeout=5) as r:
+                    p = json.loads(r.read().decode("utf-8"))
+                pct = int(float(p.get("progress") or 0) * 95)
+                st = p.get("state") or {}
+                step = st.get("sampling_step")
+                total_steps = st.get("sampling_steps")
+                text = f"Step {step}/{total_steps}" if total_steps else "Forge 渲染中…"
+                api.post_sd(
+                    {
+                        "action": "worker_progress",
+                        "job_id": job["id"],
+                        "progress": max(10, min(95, pct)),
+                        "progress_text": text,
+                    }
+                )
+            except Exception:
+                pass
+            stop_poll.wait(1.5)
+
+    poller = threading.Thread(target=poll_progress, daemon=True)
+    poller.start()
+    try:
+        payload = {
+            "prompt": str(job.get("prompt") or ""),
+            "negative_prompt": str(job.get("negative_prompt") or ""),
+            "steps": steps,
+            "cfg_scale": cfg,
+            "width": width,
+            "height": height,
+            "seed": actual_seed,
+            "sampler_name": sampler_name,
+            "scheduler": "SGM Uniform" if steps <= 8 else "Karras",
+            "batch_size": 1,
+        }
+        req = urllib.request.Request(
+            f"{base}/sdapi/v1/txt2img",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+    finally:
+        stop_poll.set()
+        poller.join(timeout=2)
+
+    images = result.get("images") or []
+    if not images:
+        raise RuntimeError("SD WebUI Forge 未返回图片")
+    img_bytes = base64.b64decode(images[0])
+    try:
+        info = json.loads(result.get("info") or "{}")
+        if isinstance(info.get("seed"), int):
+            actual_seed = info["seed"]
+    except Exception:
+        pass
+    return (img_bytes, "image/png", width, height, actual_seed)
+
+
+def send_heartbeat(api: ApiClient, state: WorkerState) -> Optional[dict[str, Any]]:
+    snap = state.snapshot()
+    gpu_name, vram_used, vram_total = query_gpu_info()
+    try:
+        resp = api.post_sd(
+            {
+                "action": "worker_heartbeat",
+                "status": snap["status"],
+                "active_engine": snap["active_engine"],
+                "gpu_name": gpu_name,
+                "vram_used_mb": vram_used,
+                "vram_total_mb": vram_total,
+                "loaded_model": snap["loaded_model"],
+                "tunnel_url": snap["tunnel_url"],
+                "status_message": snap["status_message"],
+                "current_job_id": snap["current_job_id"],
+            },
+            timeout=20,
+        )
+        if resp.get("status") == "ok":
+            cfg = resp.get("config") or {}
+            state.set(
+                config=cfg,
+                model_spec=resp.get("model") or {},
+                stop_requested=bool(resp.get("stop_requested")),
+                tunnel_requested=bool(resp.get("tunnel_requested")),
+                idle_timeout_min=int(cfg.get("idle_timeout_min") or 15),
+            )
+            return resp
+    except Exception as exc:
+        log(f"Heartbeat error: {exc}")
+    return None
+
+
+def main() -> None:
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    site_url = os.environ.get("WEB_CENJ_SITE_URL", "https://web-cenj.pages.dev").strip()
+    token = resolve_worker_token()
+    if not token:
+        raise SystemExit(
+            "Missing WEB_CENJ_WORKER_TOKEN / SD_WORKER_SECRET. "
+            "Use one-click wake from Web-Cenj or add SD_WORKER_SECRET in Kaggle Secrets."
+        )
+
+    api = ApiClient(site_url, token)
+    state = WorkerState()
+    tunnel = TunnelManager(state)
+    engine_proc: Optional[subprocess.Popen[Any]] = None
+    shutdown_event = threading.Event()
+
+    def handle_signal(_sig: int, _frame: Any) -> None:
+        shutdown_event.set()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    # 1. 首次心跳拉取最新配置
+    log(f"Connecting to {site_url} ...")
+    init_resp = send_heartbeat(api, state)
+    if not init_resp:
+        raise SystemExit("Unable to reach Web-Cenj /api/sd or invalid worker token.")
+
+    cfg = init_resp.get("config") or {}
+    engine = "forge" if cfg.get("engine") == "forge" else "comfyui"
+    model_spec = init_resp.get("model") or {}
+    state.set(active_engine=engine, status_message=f"正在准备 {engine.upper()} 引擎与模型…")
+
+    # 2. 后台持续心跳线程（每 12 秒同步状态、显存与远程控制标记）
+    def heartbeat_loop() -> None:
+        while not shutdown_event.is_set():
+            send_heartbeat(api, state)
+            shutdown_event.wait(12)
+
+    hb_thread = threading.Thread(target=heartbeat_loop, daemon=True)
+    hb_thread.start()
+
+    try:
+        model_path = ensure_checkpoint(model_spec, state)
+        if engine == "forge":
+            engine_proc = start_forge(model_path, state)
+            engine_port = FORGE_PORT
+        else:
+            engine_proc = start_comfyui(model_path, state)
+            engine_port = COMFY_PORT
+
+        last_activity = time.time()
+        state.set(
+            status="ready",
+            loaded_model=model_path.name,
+            status_message=f"{'SD WebUI Forge' if engine == 'forge' else 'ComfyUI'} 已就绪，等待生图任务",
+        )
+        send_heartbeat(api, state)
+
+        # 3. 主循环：动态维护 Tunnel + 消费队列 + 空闲自动休眠
+        while not shutdown_event.is_set():
+            snap = state.snapshot()
+
+            if snap["stop_requested"]:
+                log("Stop requested by admin. Shutting down cleanly.")
+                break
+
+            if engine_proc.poll() is not None:
+                raise RuntimeError(f"底层引擎意外退出（code {engine_proc.returncode}）")
+
+            tunnel.sync(bool(snap["tunnel_requested"]), engine_port)
+
+            idle_sec = time.time() - last_activity
+            timeout_sec = max(5, int(snap["idle_timeout_min"])) * 60
+            # 若开启了 Tunnel，最低保留 30 分钟交互窗口后仍按超时休眠，防止意外耗尽 30h 额度
+            effective_timeout = max(timeout_sec, 1800) if snap["tunnel_requested"] else timeout_sec
+            remain_min = max(0, int((effective_timeout - idle_sec + 59) // 60))
+
+            if idle_sec >= effective_timeout:
+                log(f"Idle timeout reached ({effective_timeout}s). Auto-shutting down to save GPU quota.")
+                break
+
+            try:
+                claim = api.post_sd({"action": "worker_claim"}, timeout=20)
+            except Exception as exc:
+                log(f"Claim error: {exc}")
+                time.sleep(4)
+                continue
+
+            if claim.get("stop_requested"):
+                state.set(stop_requested=True)
+                continue
+
+            if "tunnel_requested" in claim:
+                state.set(tunnel_requested=bool(claim["tunnel_requested"]))
+
+            job = claim.get("job")
+            if not job:
+                state.set(
+                    status="ready",
+                    current_job_id="",
+                    status_message=f"待命中 · 约 {remain_min} 分钟无任务自动休眠",
+                )
+                time.sleep(3)
+                continue
+
+            job_id = str(job["id"])
+            last_activity = time.time()
+            state.set(
+                status="busy",
+                current_job_id=job_id,
+                status_message=f"正在渲染任务 {job_id}…",
+            )
+            log(f"Claimed job {job_id} ({job.get('mode')}, {job.get('width')}x{job.get('height')}, {job.get('steps')} steps)")
+
+            started = time.time()
+            try:
+                if engine == "forge":
+                    img_bytes, mime, w, h, seed = execute_forge_job(job, api)
+                else:
+                    img_bytes, mime, w, h, seed = execute_comfy_job(job, model_path.name, api)
+
+                duration_ms = int((time.time() - started) * 1000)
+                api.upload_image(
+                    job_id=job_id,
+                    image_bytes=img_bytes,
+                    mime=mime,
+                    width=w,
+                    height=h,
+                    seed=seed,
+                    model_name=model_path.name,
+                    duration_ms=duration_ms,
+                )
+                log(f"Completed job {job_id} in {duration_ms}ms ({len(img_bytes)} bytes)")
+                last_activity = time.time()
+                state.set(status="ready", current_job_id="", status_message="渲染完成，继续待命")
+            except Exception as job_err:
+                log(f"Job {job_id} failed: {job_err}")
+                try:
+                    api.post_sd(
+                        {
+                            "action": "worker_fail",
+                            "job_id": job_id,
+                            "error_message": str(job_err)[:480],
+                        }
+                    )
+                except Exception:
+                    pass
+                last_activity = time.time()
+                state.set(status="ready", current_job_id="", status_message="任务渲染失败，继续待命")
+
+    except Exception as fatal_err:
+        log(f"Fatal worker error: {fatal_err}")
+        state.set(status="error", status_message=str(fatal_err)[:220], tunnel_url="")
+        send_heartbeat(api, state)
+        raise
+    finally:
+        shutdown_event.set()
+        tunnel.stop()
+        if engine_proc is not None and engine_proc.poll() is None:
+            log("Stopping diffusion engine process...")
+            try:
+                engine_proc.terminate()
+                engine_proc.wait(timeout=8)
+            except Exception:
+                try:
+                    engine_proc.kill()
+                except Exception:
+                    pass
+        if state.snapshot()["status"] != "error":
+            state.set(
+                status="offline",
+                current_job_id="",
+                tunnel_url="",
+                status_message="Kaggle GPU 已安全休眠",
+            )
+            send_heartbeat(api, state)
+        log("Worker exited cleanly.")
+
+
+if __name__ == "__main__":
+    main()

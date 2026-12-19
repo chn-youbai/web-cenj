@@ -1,0 +1,825 @@
+import { ApiRequestError, postJson, requestJson } from "@/core/api";
+import { byId, escapeHtml } from "@/core/dom";
+import "@/core/fonts";
+import { bindModalDismiss } from "@/core/modal";
+import { initAppShell } from "@/core/shell";
+import { getStorageItem, removeStorageItem, setStorageItem } from "@/core/storage";
+import { showToast } from "@/core/toast";
+import type {
+  SdActionResponse,
+  SdConfig,
+  SdEngine,
+  SdJobItem,
+  SdJobMode,
+  SdModelPreset,
+  SdStatusResponse,
+  SdWorkerState,
+  SdWorkerStatus,
+} from "@shared/types";
+
+const ADMIN_PWD_KEY = "cenj_studio_admin_pwd";
+const NICKNAME_KEY = "cenj_studio_nickname";
+
+interface StudioState {
+  adminPwd: string;
+  isAdmin: boolean;
+  kaggleConfigured: boolean;
+  kaggleUsernameHint: string;
+  config: SdConfig | null;
+  worker: SdWorkerState | null;
+  jobs: SdJobItem[];
+  presets: SdModelPreset[];
+  mode: SdJobMode;
+  width: number;
+  height: number;
+  selectedJobId: string | null;
+  appliedDefaults: boolean;
+  pollTimer: number | null;
+}
+
+const state: StudioState = {
+  adminPwd: getStorageItem(ADMIN_PWD_KEY) || "",
+  isAdmin: false,
+  kaggleConfigured: false,
+  kaggleUsernameHint: "",
+  config: null,
+  worker: null,
+  jobs: [],
+  presets: [],
+  mode: "txt2img",
+  width: 768,
+  height: 768,
+  selectedJobId: null,
+  appliedDefaults: false,
+  pollTimer: null,
+};
+
+function authHeaders(): Record<string, string> {
+  return state.adminPwd ? { "X-Admin-Password": state.adminPwd } : {};
+}
+
+function formatEngineName(engine: SdEngine | "" | undefined): string {
+  if (engine === "forge") return "SD WebUI Forge";
+  if (engine === "comfyui") return "ComfyUI";
+  return "ComfyUI";
+}
+
+function formatWorkerStatusLabel(status: SdWorkerStatus): string {
+  switch (status) {
+    case "ready":
+      return "GPU 在线待命";
+    case "busy":
+      return "正在渲染";
+    case "waking":
+      return "正在唤醒 Kaggle";
+    case "starting":
+      return "引擎启动中";
+    case "stopping":
+      return "正在休眠";
+    case "error":
+      return "算力异常";
+    default:
+      return "休眠中";
+  }
+}
+
+function formatDuration(ms: number): string {
+  if (!ms || ms <= 0) return "";
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function formatTimeAgo(ts: number): string {
+  const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return new Date(ts).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+function setMode(mode: SdJobMode): void {
+  state.mode = mode;
+  const txtFields = byId("txt2imgFields");
+  const wfFields = byId("workflowFields");
+  if (txtFields) txtFields.hidden = mode !== "txt2img";
+  if (wfFields) wfFields.hidden = mode !== "workflow";
+
+  const buttons = document.querySelectorAll<HTMLButtonElement>("#modeTabs .sd-seg");
+  for (const btn of buttons) {
+    btn.classList.toggle("active", btn.dataset.mode === mode);
+  }
+}
+
+function setSize(width: number, height: number): void {
+  state.width = width;
+  state.height = height;
+  const preview = byId("sizePreview");
+  if (preview) preview.textContent = `${width} × ${height}`;
+
+  const chips = document.querySelectorAll<HTMLButtonElement>("#ratioRow .sd-chip");
+  for (const chip of chips) {
+    const cw = Number(chip.dataset.w);
+    const ch = Number(chip.dataset.h);
+    chip.classList.toggle("active", cw === width && ch === height);
+  }
+}
+
+function renderWorkerStatus(): void {
+  const worker = state.worker;
+  const cfg = state.config;
+  if (!worker || !cfg) return;
+
+  const pill = byId("workerStatusPill");
+  const label = byId("workerStatusLabel");
+  const engineChip = byId("workerEngineChip");
+  const modelChip = byId("workerModelChip");
+  const gpuChip = byId("workerGpuChip");
+  const msgEl = byId("workerStatusMsg");
+  const summaryEl = byId("sdStatusSummary");
+  const tunnelBtn = byId<HTMLAnchorElement>("btnOpenTunnel");
+  const tunnelBtnText = byId("btnOpenTunnelText");
+  const adminBtnText = byId("btnAdminConfigText");
+
+  if (pill) pill.dataset.state = worker.status;
+  if (label) label.textContent = formatWorkerStatusLabel(worker.status);
+
+  const displayEngine = formatEngineName(worker.active_engine || cfg.engine);
+  if (engineChip) engineChip.textContent = `引擎：${displayEngine}`;
+
+  const preset = state.presets.find((p) => p.id === cfg.model_preset);
+  const displayModel = worker.loaded_model || cfg.model_filename || preset?.name || "SDXL Turbo";
+  if (modelChip) modelChip.textContent = `模型：${displayModel}`;
+
+  if (gpuChip) {
+    if (worker.gpu_name && worker.status !== "offline") {
+      const vram =
+        worker.vram_total_mb > 0
+          ? ` · ${(worker.vram_used_mb / 1024).toFixed(1)}/${(worker.vram_total_mb / 1024).toFixed(0)} GB`
+          : "";
+      gpuChip.textContent = `${worker.gpu_name}${vram}`;
+      gpuChip.hidden = false;
+    } else {
+      gpuChip.hidden = true;
+    }
+  }
+
+  if (msgEl) {
+    msgEl.textContent =
+      worker.status_message ||
+      (cfg.auto_wake
+        ? "当前休眠中，提交生图任务将自动唤醒 Kaggle GPU"
+        : "当前休眠中，等待管理员手动唤醒 Kaggle GPU");
+  }
+
+  const doneCount = state.jobs.filter((j) => j.status === "done").length;
+  const activeCount = state.jobs.filter(
+    (j) => j.status === "queued" || j.status === "running",
+  ).length;
+  if (summaryEl) {
+    summaryEl.textContent = `${displayEngine} · 已有 ${doneCount} 幅作品${activeCount > 0 ? ` · ${activeCount} 项排队/渲染中` : ""} · 空闲 ${cfg.idle_timeout_min} 分钟自动休眠`;
+  }
+
+  if (tunnelBtn) {
+    if (state.isAdmin && worker.tunnel_url) {
+      tunnelBtn.href = worker.tunnel_url;
+      tunnelBtn.hidden = false;
+      if (tunnelBtnText) {
+        tunnelBtnText.textContent = `打开原生 ${displayEngine}`;
+      }
+    } else {
+      tunnelBtn.hidden = true;
+    }
+  }
+
+  if (adminBtnText) {
+    adminBtnText.textContent = state.isAdmin ? "算力控制台" : "配置算力";
+  }
+
+  const toggleTunnelBtn = byId("btnToggleTunnel");
+  if (toggleTunnelBtn) {
+    const enabled = worker.tunnel_requested || cfg.enable_tunnel;
+    toggleTunnelBtn.textContent = enabled ? "关闭原生 UI Tunnel" : "开启原生 UI Tunnel";
+  }
+}
+
+function renderJobs(): void {
+  const activeSection = byId("activeQueueSection");
+  const activeList = byId("activeQueueList");
+  const queueBadge = byId("queueCountBadge");
+  const galleryGrid = byId("sdGalleryGrid");
+  const emptyState = byId("sdEmptyState");
+  const clearFailedBtn = byId("btnClearFailed");
+
+  const activeJobs = state.jobs.filter((j) => j.status === "queued" || j.status === "running");
+  const finishedJobs = state.jobs.filter(
+    (j) => j.status === "done" || j.status === "failed" || j.status === "cancelled",
+  );
+  const hasFailed = state.jobs.some((j) => j.status === "failed" || j.status === "cancelled");
+
+  if (clearFailedBtn) {
+    clearFailedBtn.hidden = !(state.isAdmin && hasFailed);
+  }
+
+  if (activeSection && activeList && queueBadge) {
+    activeSection.hidden = activeJobs.length === 0;
+    queueBadge.textContent = String(activeJobs.length);
+    activeList.innerHTML = activeJobs
+      .map((job) => {
+        const pct = Math.max(job.status === "running" ? 8 : 3, Math.min(100, job.progress));
+        const canCancel = job.status === "queued" || state.isAdmin;
+        return `
+          <article class="sd-queue-card" data-job-id="${escapeHtml(job.id)}">
+            <div class="sd-queue-top">
+              <div class="sd-queue-prompt">${escapeHtml(job.prompt)}</div>
+              ${canCancel ? `<button type="button" class="sd-text-btn" data-action="cancel" data-id="${escapeHtml(job.id)}">取消</button>` : ""}
+            </div>
+            <div class="sd-progress-track">
+              <div class="sd-progress-fill" style="width:${pct}%"></div>
+            </div>
+            <div class="sd-queue-meta">
+              <span>${escapeHtml(job.progress_text || (job.status === "running" ? "渲染中…" : "排队中…"))}</span>
+              <span>·</span>
+              <span>${job.width}×${job.height} · ${job.steps} 步</span>
+              <span>·</span>
+              <span>${escapeHtml(job.nickname)} · ${formatTimeAgo(job.created_at)}</span>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  if (galleryGrid && emptyState) {
+    emptyState.hidden = finishedJobs.length > 0 || activeJobs.length > 0;
+    galleryGrid.innerHTML = finishedJobs
+      .map((job) => {
+        if (job.status === "done" && job.image_url) {
+          return `
+            <article class="sd-card" data-job-id="${escapeHtml(job.id)}">
+              <div class="sd-card-media" data-action="open" data-id="${escapeHtml(job.id)}">
+                <img src="${escapeHtml(job.image_url)}" alt="${escapeHtml(job.prompt.slice(0, 60))}" loading="lazy">
+              </div>
+              <div class="sd-card-body">
+                <p class="sd-card-prompt">${escapeHtml(job.prompt)}</p>
+                <div class="sd-card-foot">
+                  <span>${escapeHtml(job.nickname)} · ${formatDuration(job.duration_ms) || `${job.steps} 步`}</span>
+                  <span class="sd-mono">${job.engine === "forge" ? "Forge" : "Comfy"}</span>
+                </div>
+              </div>
+            </article>
+          `;
+        }
+        return `
+          <article class="sd-card" data-job-id="${escapeHtml(job.id)}">
+            <div class="sd-card-media">
+              <div class="sd-card-failed">
+                <strong>${job.status === "cancelled" ? "已取消" : "渲染失败"}</strong>
+                <span>${escapeHtml(job.error_message || job.progress_text || "任务未完成")}</span>
+              </div>
+            </div>
+            <div class="sd-card-body">
+              <p class="sd-card-prompt">${escapeHtml(job.prompt)}</p>
+              <div class="sd-card-foot">
+                <span>${escapeHtml(job.nickname)}</span>
+                <span>${formatTimeAgo(job.created_at)}</span>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  }
+}
+
+function applyInitialComposerDefaults(cfg: SdConfig): void {
+  if (state.appliedDefaults) return;
+  state.appliedDefaults = true;
+  setSize(cfg.default_width, cfg.default_height);
+  const stepsInput = byId<HTMLInputElement>("stepsInput");
+  const stepsVal = byId("stepsVal");
+  const cfgInput = byId<HTMLInputElement>("cfgInput");
+  const cfgVal = byId("cfgVal");
+  if (stepsInput) stepsInput.value = String(cfg.default_steps);
+  if (stepsVal) stepsVal.textContent = String(cfg.default_steps);
+  if (cfgInput) cfgInput.value = String(cfg.default_cfg);
+  if (cfgVal) cfgVal.textContent = cfg.default_cfg.toFixed(1);
+}
+
+function populateConfigModal(): void {
+  const cfg = state.config;
+  if (!cfg) return;
+
+  const statusEl = byId("kaggleConfigStatus");
+  if (statusEl) {
+    statusEl.textContent = state.kaggleConfigured
+      ? `Kaggle API 已就绪（账号：${state.kaggleUsernameHint || "已配置"}）· 支持一键唤醒 GPU`
+      : "提示：尚未在 Cloudflare Pages Secrets 配置 KAGGLE_USERNAME / KAGGLE_KEY，当前仅支持手动运行 worker.py";
+  }
+
+  const presetSelect = byId<HTMLSelectElement>("cfgPresetSelect");
+  if (presetSelect) {
+    presetSelect.innerHTML = state.presets
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} — ${escapeHtml(p.subtitle)}</option>`,
+      )
+      .join("");
+    presetSelect.value = cfg.model_preset;
+  }
+
+  const setVal = (id: string, val: string | number) => {
+    const el = byId<HTMLInputElement | HTMLSelectElement>(id);
+    if (el) el.value = String(val);
+  };
+
+  setVal("cfgEngineSelect", cfg.engine);
+  setVal("cfgModelUrl", cfg.model_url);
+  setVal("cfgModelFilename", cfg.model_filename);
+  setVal("cfgKaggleSlug", cfg.kaggle_slug);
+  setVal("cfgKaggleDatasets", cfg.kaggle_datasets);
+  setVal("cfgIdleTimeout", cfg.idle_timeout_min);
+  setVal("cfgDefaultWidth", cfg.default_width);
+  setVal("cfgDefaultHeight", cfg.default_height);
+  setVal("cfgDefaultSteps", cfg.default_steps);
+  setVal("cfgDefaultCfg", cfg.default_cfg);
+
+  const autoWakeEl = byId<HTMLInputElement>("cfgAutoWake");
+  if (autoWakeEl) autoWakeEl.checked = cfg.auto_wake;
+  const tunnelEl = byId<HTMLInputElement>("cfgEnableTunnel");
+  if (tunnelEl) tunnelEl.checked = cfg.enable_tunnel;
+}
+
+function openLightbox(jobId: string): void {
+  const job = state.jobs.find((j) => j.id === jobId);
+  if (!job || !job.image_url) return;
+  state.selectedJobId = job.id;
+
+  const modal = byId("lightboxModal");
+  const img = byId<HTMLImageElement>("lbImage");
+  const promptEl = byId("lbPrompt");
+  const metaEl = byId("lbMeta");
+  const downloadEl = byId<HTMLAnchorElement>("btnLbDownload");
+  const delBtn = byId("btnLbDelete");
+
+  if (img) {
+    img.src = job.image_url;
+    img.alt = job.prompt;
+  }
+  if (promptEl) promptEl.textContent = job.prompt;
+  if (downloadEl) {
+    downloadEl.href = `${job.image_url}&download=1`;
+    downloadEl.download = `${job.id}.png`;
+  }
+  if (delBtn) delBtn.hidden = !state.isAdmin;
+
+  if (metaEl) {
+    const items = [
+      ["引擎", formatEngineName(job.engine)],
+      ["模型", job.model_used || "SDXL"],
+      ["尺寸", `${job.width} × ${job.height}`],
+      ["步数 / CFG", `${job.steps} 步 / ${job.cfg}`],
+      ["Seed", String(job.actual_seed ?? job.seed)],
+      ["耗时", formatDuration(job.duration_ms) || "-"],
+      ["采样器", job.sampler],
+      ["创作者", job.nickname],
+    ];
+    metaEl.innerHTML = items
+      .map(
+        ([k, v]) =>
+          `<div class="sd-lb-meta-item"><strong>${escapeHtml(k ?? "")}</strong><span class="sd-mono">${escapeHtml(v ?? "")}</span></div>`,
+      )
+      .join("");
+  }
+
+  if (modal) modal.hidden = false;
+}
+
+function closeLightbox(): void {
+  const modal = byId("lightboxModal");
+  if (modal) modal.hidden = true;
+  state.selectedJobId = null;
+}
+
+function scheduleNextPoll(): void {
+  if (state.pollTimer !== null) {
+    window.clearTimeout(state.pollTimer);
+  }
+  const hasActive = state.jobs.some((j) => j.status === "queued" || j.status === "running");
+  const waking =
+    state.worker?.status === "waking" ||
+    state.worker?.status === "starting" ||
+    state.worker?.status === "busy";
+  const delay = hasActive || waking ? 3500 : 12000;
+  state.pollTimer = window.setTimeout(() => {
+    void fetchStatus(waking && state.worker?.status === "waking");
+  }, delay);
+}
+
+async function fetchStatus(refreshKaggle = false): Promise<void> {
+  try {
+    const url = refreshKaggle ? "/api/sd?refresh_kaggle=1" : "/api/sd";
+    const resp = await requestJson<SdStatusResponse>(url, {
+      headers: authHeaders(),
+      timeoutMs: 15000,
+    });
+    if (resp.status !== "ok") {
+      throw new Error(resp.message || "加载状态失败");
+    }
+    state.isAdmin = resp.is_admin;
+    state.kaggleConfigured = resp.kaggle_configured;
+    state.kaggleUsernameHint = resp.kaggle_username_hint || "";
+    state.config = resp.config;
+    state.worker = resp.worker;
+    state.jobs = resp.jobs || [];
+    state.presets = resp.presets || [];
+
+    if (!resp.is_admin && state.adminPwd) {
+      state.adminPwd = "";
+      removeStorageItem(ADMIN_PWD_KEY);
+    }
+
+    applyInitialComposerDefaults(resp.config);
+    renderWorkerStatus();
+    renderJobs();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "加载 AI 画室状态失败";
+    const summaryEl = byId("sdStatusSummary");
+    if (summaryEl) summaryEl.textContent = msg;
+  } finally {
+    scheduleNextPoll();
+  }
+}
+
+async function handleCreateJob(e: SubmitEvent): Promise<void> {
+  e.preventDefault();
+  const submitBtn = byId<HTMLButtonElement>("btnSubmitJob");
+  const submitText = byId("btnSubmitJobText");
+
+  const promptInput = byId<HTMLTextAreaElement>("promptInput");
+  const negInput = byId<HTMLInputElement>("negPromptInput");
+  const stepsInput = byId<HTMLInputElement>("stepsInput");
+  const cfgInput = byId<HTMLInputElement>("cfgInput");
+  const samplerSelect = byId<HTMLSelectElement>("samplerSelect");
+  const seedInput = byId<HTMLInputElement>("seedInput");
+  const nickInput = byId<HTMLInputElement>("nicknameInput");
+  const wfLabelInput = byId<HTMLInputElement>("workflowLabelInput");
+  const wfJsonInput = byId<HTMLTextAreaElement>("workflowJsonInput");
+
+  const nickname = (nickInput?.value || "").trim() || "访客";
+  setStorageItem(NICKNAME_KEY, nickname);
+
+  const payload: Record<string, unknown> = {
+    action: "create_job",
+    mode: state.mode,
+    nickname,
+  };
+
+  if (state.mode === "workflow") {
+    const workflowJson = (wfJsonInput?.value || "").trim();
+    if (!workflowJson) {
+      showToast("请先粘贴 ComfyUI API Workflow JSON");
+      wfJsonInput?.focus();
+      return;
+    }
+    payload.workflow_json = workflowJson;
+    payload.prompt = (wfLabelInput?.value || "").trim() || "[ComfyUI 自定义工作流]";
+    payload.engine = "comfyui";
+  } else {
+    const prompt = (promptInput?.value || "").trim();
+    if (!prompt) {
+      showToast("请输入画面描述（Prompt）");
+      promptInput?.focus();
+      return;
+    }
+    payload.prompt = prompt;
+    payload.negative_prompt = (negInput?.value || "").trim();
+    payload.width = state.width;
+    payload.height = state.height;
+    payload.steps = Number(stepsInput?.value || 4);
+    payload.cfg = Number(cfgInput?.value || 1.0);
+    payload.sampler = samplerSelect?.value || "euler_ancestral";
+    payload.seed = Number(seedInput?.value ?? -1);
+  }
+
+  if (submitBtn) submitBtn.disabled = true;
+  if (submitText) submitText.textContent = "提交任务中…";
+
+  try {
+    const resp = await postJson<SdActionResponse>("/api/sd", payload, {
+      headers: authHeaders(),
+      timeoutMs: 25000,
+    });
+    showToast(resp.message || "任务已提交", 3400);
+    if (resp.wake_error) {
+      showToast(`自动唤醒提示：${resp.wake_error}`, 4200);
+    }
+    await fetchStatus(Boolean(resp.auto_woke));
+  } catch (err) {
+    const msg = err instanceof ApiRequestError ? err.message : "提交失败，请重试";
+    showToast(msg, 3600);
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+    if (submitText) submitText.textContent = "立即生成图像";
+  }
+}
+
+async function handleAdminAuth(e: SubmitEvent): Promise<void> {
+  e.preventDefault();
+  const pwdInput = byId<HTMLInputElement>("adminPwdInput");
+  const pwd = (pwdInput?.value || "").trim();
+  if (!pwd) {
+    showToast("请输入管理员密码");
+    return;
+  }
+
+  try {
+    await postJson("/api/auth", { password: pwd });
+    state.adminPwd = pwd;
+    state.isAdmin = true;
+    setStorageItem(ADMIN_PWD_KEY, pwd);
+    const authModal = byId("adminAuthModal");
+    if (authModal) authModal.hidden = true;
+    if (pwdInput) pwdInput.value = "";
+    await fetchStatus(false);
+    populateConfigModal();
+    const cfgModal = byId("configModal");
+    if (cfgModal) cfgModal.hidden = false;
+    showToast("管理员已解锁");
+  } catch (err) {
+    const msg = err instanceof ApiRequestError ? err.message : "管理员密码验证失败";
+    showToast(msg, 3200);
+  }
+}
+
+async function handleSaveConfig(e: SubmitEvent): Promise<void> {
+  e.preventDefault();
+  const getVal = (id: string) => byId<HTMLInputElement | HTMLSelectElement>(id)?.value ?? "";
+  const isChecked = (id: string) => Boolean(byId<HTMLInputElement>(id)?.checked);
+
+  try {
+    const resp = await postJson<SdActionResponse>(
+      "/api/sd",
+      {
+        action: "update_config",
+        engine: getVal("cfgEngineSelect"),
+        model_preset: getVal("cfgPresetSelect"),
+        model_url: getVal("cfgModelUrl"),
+        model_filename: getVal("cfgModelFilename"),
+        kaggle_slug: getVal("cfgKaggleSlug"),
+        kaggle_datasets: getVal("cfgKaggleDatasets"),
+        idle_timeout_min: Number(getVal("cfgIdleTimeout") || 15),
+        default_width: Number(getVal("cfgDefaultWidth") || 768),
+        default_height: Number(getVal("cfgDefaultHeight") || 768),
+        default_steps: Number(getVal("cfgDefaultSteps") || 4),
+        default_cfg: Number(getVal("cfgDefaultCfg") || 1.0),
+        auto_wake: isChecked("cfgAutoWake"),
+        enable_tunnel: isChecked("cfgEnableTunnel"),
+      },
+      { headers: authHeaders() },
+    );
+    showToast(resp.message || "配置已保存");
+    const cfgModal = byId("configModal");
+    if (cfgModal) cfgModal.hidden = true;
+    await fetchStatus(false);
+  } catch (err) {
+    const msg = err instanceof ApiRequestError ? err.message : "保存配置失败";
+    showToast(msg, 3400);
+  }
+}
+
+async function runAdminAction(
+  payload: Record<string, unknown>,
+  refreshKaggle = false,
+): Promise<void> {
+  try {
+    const resp = await postJson<SdActionResponse>("/api/sd", payload, {
+      headers: authHeaders(),
+      timeoutMs: 30000,
+    });
+    showToast(resp.message || "操作成功", 3600);
+    await fetchStatus(refreshKaggle);
+    populateConfigModal();
+  } catch (err) {
+    const msg = err instanceof ApiRequestError ? err.message : "操作失败";
+    showToast(msg, 3600);
+  }
+}
+
+function bindEvents(): void {
+  const nickInput = byId<HTMLInputElement>("nicknameInput");
+  if (nickInput) {
+    nickInput.value = getStorageItem(NICKNAME_KEY) || "";
+  }
+
+  // 模式切换
+  byId("modeTabs")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-mode]");
+    if (!btn) return;
+    setMode(btn.dataset.mode === "workflow" ? "workflow" : "txt2img");
+  });
+
+  // 灵感提示词点击
+  byId("promptInspirations")?.addEventListener("click", (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-prompt]");
+    if (!chip) return;
+    const promptEl = byId<HTMLTextAreaElement>("promptInput");
+    if (promptEl && chip.dataset.prompt) {
+      promptEl.value = chip.dataset.prompt;
+      promptEl.focus();
+    }
+  });
+
+  // 画幅选择
+  byId("ratioRow")?.addEventListener("click", (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-w]");
+    if (!chip) return;
+    setSize(Number(chip.dataset.w) || 768, Number(chip.dataset.h) || 768);
+  });
+
+  // 滑块实时显示
+  byId<HTMLInputElement>("stepsInput")?.addEventListener("input", (e) => {
+    const val = (e.target as HTMLInputElement).value;
+    const el = byId("stepsVal");
+    if (el) el.textContent = val;
+  });
+  byId<HTMLInputElement>("cfgInput")?.addEventListener("input", (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    const el = byId("cfgVal");
+    if (el) el.textContent = val.toFixed(1);
+  });
+
+  // 模型预设切换时同步推荐默认参数
+  byId<HTMLSelectElement>("cfgPresetSelect")?.addEventListener("change", (e) => {
+    const id = (e.target as HTMLSelectElement).value;
+    const preset = state.presets.find((p) => p.id === id);
+    if (!preset || preset.id === "custom") return;
+    const setNum = (elId: string, v: number) => {
+      const el = byId<HTMLInputElement>(elId);
+      if (el) el.value = String(v);
+    };
+    setNum("cfgDefaultSteps", preset.recommendedSteps);
+    setNum("cfgDefaultCfg", preset.recommendedCfg);
+    setNum("cfgDefaultWidth", preset.recommendedWidth);
+    setNum("cfgDefaultHeight", preset.recommendedHeight);
+  });
+
+  // 表单提交
+  byId<HTMLFormElement>("sdForm")?.addEventListener("submit", (e) => {
+    void handleCreateJob(e);
+  });
+  byId<HTMLFormElement>("adminAuthForm")?.addEventListener("submit", (e) => {
+    void handleAdminAuth(e);
+  });
+  byId<HTMLFormElement>("configForm")?.addEventListener("submit", (e) => {
+    void handleSaveConfig(e);
+  });
+
+  // 刷新状态
+  byId("btnRefreshStatus")?.addEventListener("click", () => {
+    showToast("正在刷新 Kaggle 算力状态…", 1600);
+    void fetchStatus(true);
+  });
+
+  // 打开配置 / 解锁弹窗
+  byId("btnAdminConfig")?.addEventListener("click", () => {
+    if (state.isAdmin) {
+      populateConfigModal();
+      const cfgModal = byId("configModal");
+      if (cfgModal) cfgModal.hidden = false;
+    } else {
+      const authModal = byId("adminAuthModal");
+      if (authModal) authModal.hidden = false;
+      byId<HTMLInputElement>("adminPwdInput")?.focus();
+    }
+  });
+
+  // 管理员控制条
+  byId("btnWakeWorker")?.addEventListener("click", () => {
+    const engine = byId<HTMLSelectElement>("cfgEngineSelect")?.value || state.config?.engine;
+    const enableTunnel = Boolean(byId<HTMLInputElement>("cfgEnableTunnel")?.checked);
+    void runAdminAction({ action: "wake_worker", engine, enable_tunnel: enableTunnel }, true);
+  });
+
+  byId("btnStopWorker")?.addEventListener("click", () => {
+    void runAdminAction({ action: "stop_worker" });
+  });
+
+  byId("btnToggleTunnel")?.addEventListener("click", () => {
+    const currentlyOn = Boolean(state.worker?.tunnel_requested || state.config?.enable_tunnel);
+    void runAdminAction({ action: "toggle_tunnel", enable_tunnel: !currentlyOn });
+  });
+
+  byId("btnAdminLogout")?.addEventListener("click", () => {
+    state.adminPwd = "";
+    state.isAdmin = false;
+    removeStorageItem(ADMIN_PWD_KEY);
+    const cfgModal = byId("configModal");
+    if (cfgModal) cfgModal.hidden = true;
+    showToast("已退出管理员模式");
+    void fetchStatus(false);
+  });
+
+  byId("btnClearFailed")?.addEventListener("click", () => {
+    void runAdminAction({ action: "clear_failed" });
+  });
+
+  // 队列取消
+  byId("activeQueueList")?.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-action="cancel"]');
+    if (!btn?.dataset.id) return;
+    void postJson<SdActionResponse>(
+      "/api/sd",
+      { action: "cancel_job", job_id: btn.dataset.id },
+      { headers: authHeaders() },
+    )
+      .then((resp) => {
+        showToast(resp.message || "已取消任务");
+        return fetchStatus(false);
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : "取消失败");
+      });
+  });
+
+  // 点击画廊卡片打开灯箱
+  byId("sdGalleryGrid")?.addEventListener("click", (e) => {
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action="open"]');
+    if (!target?.dataset.id) return;
+    openLightbox(target.dataset.id);
+  });
+
+  // 灯箱操作
+  byId("btnLbReuse")?.addEventListener("click", () => {
+    const job = state.jobs.find((j) => j.id === state.selectedJobId);
+    if (!job) return;
+    setMode("txt2img");
+    const promptEl = byId<HTMLTextAreaElement>("promptInput");
+    const negEl = byId<HTMLInputElement>("negPromptInput");
+    const stepsEl = byId<HTMLInputElement>("stepsInput");
+    const cfgEl = byId<HTMLInputElement>("cfgInput");
+    const samplerEl = byId<HTMLSelectElement>("samplerSelect");
+    const seedEl = byId<HTMLInputElement>("seedInput");
+    if (promptEl) promptEl.value = job.prompt;
+    if (negEl) negEl.value = job.negative_prompt;
+    if (stepsEl) {
+      stepsEl.value = String(job.steps);
+      const sv = byId("stepsVal");
+      if (sv) sv.textContent = String(job.steps);
+    }
+    if (cfgEl) {
+      cfgEl.value = String(job.cfg);
+      const cv = byId("cfgVal");
+      if (cv) cv.textContent = job.cfg.toFixed(1);
+    }
+    if (samplerEl) samplerEl.value = job.sampler;
+    if (seedEl) seedEl.value = String(job.actual_seed ?? job.seed);
+    setSize(job.width, job.height);
+    closeLightbox();
+    showToast("已将参数填入左侧创作台");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  byId("btnLbSaveGallery")?.addEventListener("click", () => {
+    if (!state.selectedJobId) return;
+    void postJson<SdActionResponse>("/api/sd", {
+      action: "save_to_gallery",
+      job_id: state.selectedJobId,
+    })
+      .then((resp) => {
+        showToast(resp.message || "已保存到视界画廊", 3400);
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : "保存失败");
+      });
+  });
+
+  byId("btnLbDelete")?.addEventListener("click", () => {
+    if (!state.selectedJobId || !state.isAdmin) return;
+    const id = state.selectedJobId;
+    closeLightbox();
+    void runAdminAction({ action: "delete_job", job_id: id });
+  });
+
+  // 弹窗关闭绑定
+  const closeAuth = () => {
+    const m = byId("adminAuthModal");
+    if (m) m.hidden = true;
+  };
+  const closeConfig = () => {
+    const m = byId("configModal");
+    if (m) m.hidden = true;
+  };
+  byId("btnCloseAuthModal")?.addEventListener("click", closeAuth);
+  byId("btnCancelAuth")?.addEventListener("click", closeAuth);
+  byId("btnCloseConfigModal")?.addEventListener("click", closeConfig);
+  byId("btnCancelConfig")?.addEventListener("click", closeConfig);
+  byId("btnCloseLightbox")?.addEventListener("click", closeLightbox);
+
+  bindModalDismiss(byId("adminAuthModal"), closeAuth);
+  bindModalDismiss(byId("configModal"), closeConfig);
+  bindModalDismiss(byId("lightboxModal"), closeLightbox);
+}
+
+initAppShell({ activePage: "studio" });
+bindEvents();
+void fetchStatus(false);
