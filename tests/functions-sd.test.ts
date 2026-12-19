@@ -127,6 +127,7 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
 
   const jobs: MockJobRow[] = [];
   const blobs = new Map<string, Uint8Array>();
+  const secrets = new Map<string, string>();
 
   const db = {
     prepare(sql: string) {
@@ -160,6 +161,11 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
           return null;
         },
         async all() {
+          if (s.includes("FROM sd_secrets")) {
+            return {
+              results: Array.from(secrets.entries()).map(([key, value]) => ({ key, value })),
+            };
+          }
           if (s.includes("FROM sd_jobs ORDER BY created_at DESC")) {
             const limit = Number(args[0]) || 40;
             const sorted = [...jobs].sort((a, b) => b.created_at - a.created_at).slice(0, limit);
@@ -307,6 +313,10 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
             }
           } else if (s.startsWith("INSERT INTO sd_image_blobs")) {
             blobs.set(`${String(args[0])}:${Number(args[1])}`, args[2] as Uint8Array);
+          } else if (s.startsWith("INSERT INTO sd_secrets")) {
+            secrets.set(String(args[0]), String(args[1]));
+          } else if (s.startsWith("DELETE FROM sd_secrets")) {
+            secrets.delete(String(args[0]));
           } else if (s.startsWith("DELETE FROM sd_jobs WHERE id = ?")) {
             const idx = jobs.findIndex((j) => j.id === String(args[0]));
             if (idx >= 0) jobs.splice(idx, 1);
@@ -667,5 +677,90 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(getResp.status).toBe(200);
     expect(getResp.headers.get("X-SD-Storage")).toBe("gdrive");
     expect(Array.from(new Uint8Array(await getResp.arrayBuffer()))).toEqual(Array.from(fakePng));
+  });
+
+  it("saves Kaggle and Apps Script Bridge secrets in D1 via admin config and mints Drive tokens via bridge", async () => {
+    clearGDriveCaches();
+    const fetchMock = vi.fn().mockImplementation(async (input: string | URL) => {
+      const url = String(input);
+      if (url.startsWith("https://script.google.com/macros/s/demo-bridge/exec")) {
+        expect(url).toContain("secret=gd_secret_test");
+        return new Response(
+          JSON.stringify({ ok: true, access_token: "ya29.bridge-token", expires_in: 3300 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("www.googleapis.com/drive/v3/files?q=")) {
+        return new Response(JSON.stringify({ files: [{ id: "folder_bridge_id", name: "mock" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { env } = createMockSdEnv({
+      KAGGLE_USERNAME: "",
+      KAGGLE_KEY: "",
+    });
+
+    // 1. 管理员通过网页配置台保存 Apps Script 桥与 Kaggle 凭据至 D1
+    const saveResp = await postSd(
+      makeCtx(
+        new Request("https://web-cenj.pages.dev/api/sd", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Password": "secret-admin-pass",
+          },
+          body: JSON.stringify({
+            action: "update_config",
+            kaggle_username: "youbai443",
+            kaggle_key: "d1-saved-kaggle-key",
+            gdrive_bridge_url: "https://script.google.com/macros/s/demo-bridge/exec",
+            gdrive_bridge_secret: "gd_secret_test",
+          }),
+        }),
+        env,
+      ),
+    );
+    expect(saveResp.status).toBe(200);
+
+    // 2. GET /api/sd 返回 bridge 模式，且绝不泄露 secret 明文
+    const statusData = (await (
+      await getSd(
+        makeCtx(
+          new Request("https://web-cenj.pages.dev/api/sd", {
+            headers: { "X-Admin-Password": "secret-admin-pass" },
+          }),
+          env,
+        ),
+      )
+    ).json()) as SdStatusResponse;
+    expect(statusData.kaggle_configured).toBe(true);
+    expect(statusData.kaggle_username_hint).toBe("youbai443");
+    expect(statusData.gdrive_configured).toBe(true);
+    expect(statusData.gdrive_mode).toBe("bridge");
+    expect(JSON.stringify(statusData)).not.toContain("gd_secret_test");
+    expect(JSON.stringify(statusData)).not.toContain("d1-saved-kaggle-key");
+
+    // 3. Worker 通过桥接换取短期 Drive Access Token
+    const tokResp = await postSd(
+      makeCtx(
+        new Request("https://web-cenj.pages.dev/api/sd", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-SD-Worker-Token": "static-worker-secret",
+          },
+          body: JSON.stringify({ action: "worker_gdrive_token" }),
+        }),
+        env,
+      ),
+    );
+    const tokData = (await tokResp.json()) as { enabled: boolean; access_token?: string };
+    expect(tokData.enabled).toBe(true);
+    expect(tokData.access_token).toBe("ya29.bridge-token");
   });
 });

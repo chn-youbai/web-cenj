@@ -146,9 +146,12 @@ export async function verifyWorkerToken(
   return false;
 }
 
-export function getKaggleCredentials(env: Env): { username: string; key: string } | null {
-  const username = getEnvString(env, "KAGGLE_USERNAME");
-  const key = getEnvString(env, "KAGGLE_KEY");
+export function getKaggleCredentials(
+  env: Env,
+  d1Secrets: Record<string, string> = {},
+): { username: string; key: string } | null {
+  const username = (d1Secrets.kaggle_username || getEnvString(env, "KAGGLE_USERNAME")).trim();
+  const key = (d1Secrets.kaggle_key || getEnvString(env, "KAGGLE_KEY")).trim();
   if (!username || !key) return null;
   return { username, key };
 }

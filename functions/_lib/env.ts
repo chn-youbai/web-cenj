@@ -24,6 +24,8 @@ export interface Env {
   GDRIVE_CLIENT_ID?: string;
   GDRIVE_CLIENT_SECRET?: string;
   GDRIVE_REFRESH_TOKEN?: string;
+  GDRIVE_BRIDGE_URL?: string;
+  GDRIVE_BRIDGE_SECRET?: string;
   GDRIVE_ROOT_FOLDER_ID?: string;
 }
 

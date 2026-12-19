@@ -4,7 +4,7 @@
  * - 若未配置 Google Drive Secrets 或关闭了开关，自动降级存储至 Cloudflare D1 分块（sd_image_blobs）
  * - GET / HEAD ?id=<job_id>[&download=1]：自动按存储后端零拷贝流式输出成图
  */
-import { ensureSdTables } from "../_lib/db";
+import { ensureSdTables, readSdSecrets } from "../_lib/db";
 import type { Env } from "../_lib/env";
 import {
   ensureGDriveStudioFolders,
@@ -117,10 +117,17 @@ async function handleGetImage(
 
   // 1. Google Drive 零拷贝流式读取
   if (gdriveFileId) {
-    const cfgRow = await db
-      .prepare("SELECT gdrive_root_folder_id FROM sd_config WHERE id = 'main'")
-      .first<{ gdrive_root_folder_id?: string }>();
-    const gdCreds = getGDriveCredentials(context.env, cfgRow?.gdrive_root_folder_id || "");
+    const [cfgRow, d1Secrets] = await Promise.all([
+      db
+        .prepare("SELECT gdrive_root_folder_id FROM sd_config WHERE id = 'main'")
+        .first<{ gdrive_root_folder_id?: string }>(),
+      readSdSecrets(db),
+    ]);
+    const gdCreds = getGDriveCredentials(
+      context.env,
+      cfgRow?.gdrive_root_folder_id || "",
+      d1Secrets,
+    );
     if (!gdCreds) {
       return jsonResponse(
         { status: "error", message: "服务端未配置 Google Drive 凭据，无法读取网盘图片" },
@@ -175,13 +182,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   try {
     await ensureSdTables(db);
-    const [workerRow, cfgRow] = await Promise.all([
+    const [workerRow, cfgRow, d1Secrets] = await Promise.all([
       db
         .prepare("SELECT session_token_hash FROM sd_worker WHERE id = 'main'")
         .first<{ session_token_hash?: string }>(),
       db
         .prepare("SELECT use_gdrive, gdrive_root_folder_id FROM sd_config WHERE id = 'main'")
         .first<{ use_gdrive?: number; gdrive_root_folder_id?: string }>(),
+      readSdSecrets(db),
     ]);
 
     const authed = await verifyWorkerToken(request, env, workerRow?.session_token_hash || "");
@@ -254,7 +262,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const useGDrive = cfgRow ? Number(cfgRow.use_gdrive ?? 1) === 1 : true;
     const gdCreds = useGDrive
-      ? getGDriveCredentials(env, cfgRow?.gdrive_root_folder_id || "")
+      ? getGDriveCredentials(env, cfgRow?.gdrive_root_folder_id || "", d1Secrets)
       : null;
 
     let gdriveFileId = "";

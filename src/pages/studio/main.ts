@@ -26,6 +26,7 @@ interface StudioState {
   kaggleConfigured: boolean;
   kaggleUsernameHint: string;
   gdriveConfigured: boolean;
+  gdriveBridgeUrlHint: string;
   config: SdConfig | null;
   worker: SdWorkerState | null;
   jobs: SdJobItem[];
@@ -44,6 +45,7 @@ const state: StudioState = {
   kaggleConfigured: false,
   kaggleUsernameHint: "",
   gdriveConfigured: false,
+  gdriveBridgeUrlHint: "",
   config: null,
   worker: null,
   jobs: [],
@@ -355,6 +357,10 @@ function populateConfigModal(): void {
   setVal("cfgKaggleSlug", cfg.kaggle_slug);
   setVal("cfgKaggleDatasets", cfg.kaggle_datasets);
   setVal("cfgGDriveRootId", cfg.gdrive_root_folder_id);
+  setVal("cfgGDriveBridgeUrl", state.gdriveBridgeUrlHint);
+  setVal("cfgGDriveBridgeSecret", "");
+  setVal("cfgKaggleUser", state.kaggleUsernameHint);
+  setVal("cfgKaggleKey", "");
   setVal("cfgIdleTimeout", cfg.idle_timeout_min);
   setVal("cfgDefaultWidth", cfg.default_width);
   setVal("cfgDefaultHeight", cfg.default_height);
@@ -449,6 +455,7 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     state.kaggleConfigured = resp.kaggle_configured;
     state.kaggleUsernameHint = resp.kaggle_username_hint || "";
     state.gdriveConfigured = Boolean(resp.gdrive_configured);
+    state.gdriveBridgeUrlHint = resp.gdrive_bridge_url_hint || "";
     state.config = resp.config;
     state.worker = resp.worker;
     state.jobs = resp.jobs || [];
@@ -590,6 +597,10 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
         kaggle_datasets: getVal("cfgKaggleDatasets"),
         use_gdrive: isChecked("cfgUseGDrive"),
         gdrive_root_folder_id: getVal("cfgGDriveRootId"),
+        gdrive_bridge_url: getVal("cfgGDriveBridgeUrl").trim(),
+        gdrive_bridge_secret: getVal("cfgGDriveBridgeSecret").trim(),
+        kaggle_username: getVal("cfgKaggleUser").trim(),
+        kaggle_key: getVal("cfgKaggleKey").trim(),
         idle_timeout_min: Number(getVal("cfgIdleTimeout") || 15),
         default_width: Number(getVal("cfgDefaultWidth") || 768),
         default_height: Number(getVal("cfgDefaultHeight") || 768),
@@ -610,14 +621,64 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
   }
 }
 
+function buildAppsScriptSnippet(secret: string): string {
+  return [
+    `const BRIDGE_SECRET = ${JSON.stringify(secret)};`,
+    "",
+    "function doGet(e) {",
+    '  const secret = (e && e.parameter && e.parameter.secret) || "";',
+    "  if (!secret || secret !== BRIDGE_SECRET) {",
+    '    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "unauthorized" }))',
+    "      .setMimeType(ContentService.MimeType.JSON);",
+    "  }",
+    "  DriveApp.getRootFolder().getId();",
+    "  return ContentService.createTextOutput(JSON.stringify({",
+    "    ok: true,",
+    "    access_token: ScriptApp.getOAuthToken(),",
+    "    expires_in: 3300",
+    "  })).setMimeType(ContentService.MimeType.JSON);",
+    "}",
+  ].join("\n");
+}
+
+async function handleCopyBridgeScript(): Promise<void> {
+  const secretInput = byId<HTMLInputElement>("cfgGDriveBridgeSecret");
+  let secret = secretInput?.value.trim() || "";
+  if (!secret) {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    secret = `gd_${Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")}`;
+    if (secretInput) {
+      secretInput.value = secret;
+      secretInput.type = "text";
+    }
+  }
+  const snippet = buildAppsScriptSnippet(secret);
+  try {
+    await navigator.clipboard.writeText(snippet);
+    showToast("已生成密钥并复制 15 行 Apps Script！请粘贴到 script.google.com 部署", 4200);
+  } catch {
+    showToast("密钥已填入输入框，请从仓库 scripts/gdrive_bridge.gs 复制脚本", 4200);
+  }
+}
+
 async function handleCheckGDrive(): Promise<void> {
   const listEl = byId("gdriveModelsList");
   const rootId = byId<HTMLInputElement>("cfgGDriveRootId")?.value.trim() || "";
+  const bridgeUrl = byId<HTMLInputElement>("cfgGDriveBridgeUrl")?.value.trim() || "";
+  const bridgeSecret = byId<HTMLInputElement>("cfgGDriveBridgeSecret")?.value.trim() || "";
   showToast("正在连接 Google Drive 检查模型目录…", 2000);
   try {
     const resp = await postJson<SdActionResponse>(
       "/api/sd",
-      { action: "gdrive_status", gdrive_root_folder_id: rootId },
+      {
+        action: "gdrive_status",
+        gdrive_root_folder_id: rootId,
+        ...(bridgeUrl ? { gdrive_bridge_url: bridgeUrl } : {}),
+        ...(bridgeSecret ? { gdrive_bridge_secret: bridgeSecret } : {}),
+      },
       { headers: authHeaders(), timeoutMs: 25000 },
     );
     showToast(resp.message || "Google Drive 连接正常", 3600);
@@ -729,7 +790,10 @@ function bindEvents(): void {
     void handleSaveConfig(e);
   });
 
-  // Google Drive 检测与一键选模型
+  // Google Drive 检测、一键复制脚本与一键选模型
+  byId("btnCopyBridgeScript")?.addEventListener("click", () => {
+    void handleCopyBridgeScript();
+  });
   byId("btnCheckGDrive")?.addEventListener("click", () => {
     void handleCheckGDrive();
   });

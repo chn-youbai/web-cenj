@@ -833,6 +833,15 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
       )
     `)
       .run(),
+    db
+      .prepare(`
+      CREATE TABLE IF NOT EXISTS sd_secrets (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+      .run(),
   ]);
 
   const migrations = [
@@ -869,4 +878,38 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
       .bind(now)
       .run(),
   ]);
+}
+
+export type SdSecretMap = Record<string, string>;
+
+export async function readSdSecrets(db: D1Database): Promise<SdSecretMap> {
+  try {
+    const res = await db.prepare("SELECT key, value FROM sd_secrets").all<{
+      key: string;
+      value: string;
+    }>();
+    const map: SdSecretMap = {};
+    for (const row of res.results || []) {
+      if (row.key && typeof row.value === "string") {
+        map[row.key] = row.value.trim();
+      }
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+export async function writeSdSecret(db: D1Database, key: string, value: string): Promise<void> {
+  const clean = value.trim();
+  if (!clean) {
+    await db.prepare("DELETE FROM sd_secrets WHERE key = ?").bind(key).run();
+    return;
+  }
+  await db
+    .prepare(
+      "INSERT INTO sd_secrets (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(key, clean, Date.now())
+    .run();
 }

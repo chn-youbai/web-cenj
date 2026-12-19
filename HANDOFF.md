@@ -1,8 +1,8 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-19，AI 画室全面接入 Google Drive API v3 存储（[`functions/_lib/gdrive.ts`](./functions/_lib/gdrive.ts)、`web-cenj-studio/` 目录树：模型/LoRA/VAE 由 Kaggle 短期令牌直连拉取并自动回传缓存，成品图与元数据 JSON 直存网盘并边缘流式读取，不占 D1 空间）。
-> **上次核对**：2026-12-19，新增 Kaggle GPU「AI 画室」（[`studio.html`](./studio.html)、`/api/sd`、`/api/sd-image`、[`public/kaggle/worker.py`](./public/kaggle/worker.py)），提交 `9c7a3ec`。
-> **本地验证**：`npm run format && npm run check` 通过（29 个测试文件、145 个用例）。
+> **最近核对**：2026-12-19，AI 画室新增手机友好的「15 行 Apps Script 令牌桥 + D1 `sd_secrets` 网页端凭据保存」（[`scripts/gdrive_bridge.gs`](./scripts/gdrive_bridge.gs)、[`functions/_lib/gdrive.ts`](./functions/_lib/gdrive.ts)），免 GCP OAuth、免跑 Python、免进 Cloudflare 后台即可接通 5 TB Google Drive 与 Kaggle GPU。
+> **上次核对**：2026-12-19，AI 画室接入 Google Drive API v3 存储，提交 `22d0791`。
+> **本地验证**：`npm run format && npm run check` 通过（29 个测试文件、146 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -174,7 +174,8 @@ npm run format && npm run check
 | `GITHUB_MEDIA_TOKEN` | Secret（可选） | 网盘与画廊等服务端访问 GitHub Releases 使用 |
 | `KAGGLE_USERNAME` / `KAGGLE_KEY` | Secret（可选） | Kaggle REST API 凭据（来自 `kaggle.json`），用于 AI 画室一键拉起/查询 Kaggle GPU Worker |
 | `SD_WORKER_SECRET` | Secret（可选） | 手动在 Kaggle 运行 `worker.py` 时的固定通信密钥（一键唤醒默认自动签发一次性会话令牌） |
-| `GDRIVE_CLIENT_ID` / `GDRIVE_CLIENT_SECRET` / `GDRIVE_REFRESH_TOKEN` | Secret（可选） | Google Drive API v3 OAuth 凭据，启用后 AI 画室成品图/元数据直存网盘，Kaggle 通过短期令牌同步模型/LoRA/VAE |
+| `GDRIVE_BRIDGE_URL` / `GDRIVE_BRIDGE_SECRET` | Secret（可选，支持网页 D1 保存） | Google Apps Script 15 行令牌桥 URL 与密钥（免 GCP OAuth、永不过期、手机友好，可在 `studio.html` 管理员后台直接填入 `sd_secrets`） |
+| `GDRIVE_CLIENT_ID` / `GDRIVE_CLIENT_SECRET` / `GDRIVE_REFRESH_TOKEN` | Secret（可选） | Google Drive API v3 标准 OAuth 凭据（未配置令牌桥时作为备用） |
 | `GDRIVE_ROOT_FOLDER_ID` | 变量（可选） | Google Drive 根目录 ID（默认 `18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk`，对应 `web-cenj-studio`） |
 
 ### Cloudflare Pages Functions 接口清单（`functions/api/`）

@@ -331,6 +331,33 @@
           <div class="sd-presets-row" id="gdriveModelsList" hidden></div>
         </div>
 
+        <div class="sd-switches">
+          <div class="sd-label-row">
+            <strong>手机免进 Cloudflare 后台 · 凭据配置（存 D1，留空保留原值）</strong>
+            <button type="button" class="sd-chip" id="btnCopyBridgeScript">生成密钥并复制 15 行脚本</button>
+          </div>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="cfgGDriveBridgeUrl">Apps Script Web 应用 URL（/exec）</label>
+              <input id="cfgGDriveBridgeUrl" type="url" class="sd-input sd-mono" placeholder="https://script.google.com/macros/s/.../exec">
+            </div>
+            <div class="sd-field">
+              <label for="cfgGDriveBridgeSecret">Apps Script 桥接密钥 (BRIDGE_SECRET)</label>
+              <input id="cfgGDriveBridgeSecret" type="password" class="sd-input sd-mono" placeholder="留空则保持已存密钥">
+            </div>
+          </div>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="cfgKaggleUser">Kaggle Username（来自 kaggle.json）</label>
+              <input id="cfgKaggleUser" type="text" class="sd-input sd-mono" placeholder="例如：youbai443">
+            </div>
+            <div class="sd-field">
+              <label for="cfgKaggleKey">Kaggle API Key（来自 kaggle.json）</label>
+              <input id="cfgKaggleKey" type="password" class="sd-input sd-mono" placeholder="留空则保持已存 Key">
+            </div>
+          </div>
+        </div>
+
         <div class="sd-grid-4">
           <div class="sd-field">
             <label for="cfgDefaultWidth">默认宽</label>

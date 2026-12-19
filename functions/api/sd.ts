@@ -18,7 +18,7 @@ import type {
   SdWorkerStatus,
 } from "../../shared/types";
 import { verifyAdminPassword } from "../_lib/auth";
-import { ensureGalleryTables, ensureSdTables } from "../_lib/db";
+import { ensureGalleryTables, ensureSdTables, readSdSecrets, writeSdSecret } from "../_lib/db";
 import type { Env } from "../_lib/env";
 import {
   DEFAULT_GDRIVE_ROOT_FOLDER_ID,
@@ -304,14 +304,17 @@ function resolveSiteOrigin(request: Request): string {
 async function readConfigAndWorker(db: D1Database): Promise<{
   config: SdConfig;
   workerRow: SdWorkerRow | null;
+  d1Secrets: Record<string, string>;
 }> {
-  const [configRow, workerRow] = await Promise.all([
+  const [configRow, workerRow, d1Secrets] = await Promise.all([
     db.prepare("SELECT * FROM sd_config WHERE id = 'main'").first<SdConfigRow>(),
     db.prepare("SELECT * FROM sd_worker WHERE id = 'main'").first<SdWorkerRow>(),
+    readSdSecrets(db),
   ]);
   return {
     config: mapConfigRow(configRow ?? null),
     workerRow: workerRow ?? null,
+    d1Secrets,
   };
 }
 
@@ -320,12 +323,13 @@ async function triggerKaggleWake(options: {
   env: Env;
   request: Request;
   config: SdConfig;
+  d1Secrets: Record<string, string>;
 }): Promise<{ ok: boolean; ref?: string; url?: string; error?: string }> {
-  const creds = getKaggleCredentials(options.env);
+  const creds = getKaggleCredentials(options.env, options.d1Secrets);
   if (!creds) {
     return {
       ok: false,
-      error: "服务端尚未配置 KAGGLE_USERNAME / KAGGLE_KEY 环境变量",
+      error: "尚未配置 Kaggle 凭据，请在「配置算力」填写或配置环境变量",
     };
   }
 
@@ -402,9 +406,9 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
     const adminAuth = verifyAdminPassword(env, request);
     const isAdmin = adminAuth.configured && adminAuth.valid;
-    const creds = getKaggleCredentials(env);
 
-    const { config, workerRow: initialWorkerRow } = await readConfigAndWorker(db);
+    const { config, workerRow: initialWorkerRow, d1Secrets } = await readConfigAndWorker(db);
+    const creds = getKaggleCredentials(env, d1Secrets);
     let workerRow = initialWorkerRow;
 
     if (refreshKaggle && creds) {
@@ -450,7 +454,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
     const jobs = (jobsResult.results || []).map(mapJobRow);
     const worker = computeEffectiveWorkerState(workerRow, isAdmin);
-    const gdriveConfigured = Boolean(getGDriveCredentials(env, config.gdrive_root_folder_id));
+    const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
 
     const payload: SdStatusResponse = {
       status: "ok",
@@ -458,7 +462,11 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       is_admin: isAdmin,
       kaggle_configured: Boolean(creds),
       ...(isAdmin && creds ? { kaggle_username_hint: creds.username } : {}),
-      gdrive_configured: gdriveConfigured,
+      gdrive_configured: Boolean(gdCreds),
+      gdrive_mode: gdCreds ? gdCreds.mode : "none",
+      ...(isAdmin && gdCreds?.mode === "bridge"
+        ? { gdrive_bridge_url_hint: gdCreds.bridgeUrl }
+        : {}),
       config,
       worker,
       jobs,
@@ -501,6 +509,10 @@ interface SdPostBody extends Record<string, unknown> {
   default_cfg?: number;
   default_width?: number;
   default_height?: number;
+  kaggle_username?: string;
+  kaggle_key?: string;
+  gdrive_bridge_url?: string;
+  gdrive_bridge_secret?: string;
   // Worker heartbeat/progress fields
   status?: string;
   active_engine?: string;
@@ -537,7 +549,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       return noStoreJsonResponse({ status: "error", message: "缺少 action 参数" }, 400);
     }
 
-    const { config, workerRow } = await readConfigAndWorker(db);
+    const { config, workerRow, d1Secrets } = await readConfigAndWorker(db);
 
     // =========================================================================
     // 1. 公开生图动作（全员无限制生图）
@@ -636,8 +648,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const effectiveWorker = computeEffectiveWorkerState(workerRow, false, now);
       let autoWoke = false;
       let wakeError: string | undefined;
-      if (config.auto_wake && effectiveWorker.status === "offline" && getKaggleCredentials(env)) {
-        const wakeRes = await triggerKaggleWake({ db, env, request, config });
+      if (
+        config.auto_wake &&
+        effectiveWorker.status === "offline" &&
+        getKaggleCredentials(env, d1Secrets)
+      ) {
+        const wakeRes = await triggerKaggleWake({ db, env, request, config, d1Secrets });
         if (wakeRes.ok) {
           autoWoke = true;
         } else {
@@ -711,7 +727,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const gdriveId = (job.gdrive_file_id || "").trim();
 
       if (gdriveId) {
-        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id);
+        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
         if (!gdCreds) {
           return noStoreJsonResponse(
             { status: "error", message: "Google Drive 凭据未配置，无法读取成图" },
@@ -816,7 +832,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         if (!config.use_gdrive) {
           return noStoreJsonResponse({ status: "ok", enabled: false });
         }
-        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id);
+        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
         if (!gdCreds) {
           return noStoreJsonResponse({ status: "ok", enabled: false });
         }
@@ -1025,13 +1041,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         typeof body.gdrive_root_folder_id === "string" && body.gdrive_root_folder_id.trim()
           ? body.gdrive_root_folder_id.trim()
           : config.gdrive_root_folder_id;
-      const gdCreds = getGDriveCredentials(env, rootOverride);
+      const mergedSecrets: Record<string, string> = { ...d1Secrets };
+      if (typeof body.gdrive_bridge_url === "string" && body.gdrive_bridge_url.trim()) {
+        mergedSecrets.gdrive_bridge_url = body.gdrive_bridge_url.trim();
+      }
+      if (typeof body.gdrive_bridge_secret === "string" && body.gdrive_bridge_secret.trim()) {
+        mergedSecrets.gdrive_bridge_secret = body.gdrive_bridge_secret.trim();
+      }
+      const gdCreds = getGDriveCredentials(env, rootOverride, mergedSecrets);
       if (!gdCreds) {
         return noStoreJsonResponse(
           {
             status: "error",
-            message:
-              "尚未配置 GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET / GDRIVE_REFRESH_TOKEN 环境变量",
+            message: "尚未配置 Google Drive 令牌桥（URL + 密钥）或 OAuth 环境变量",
           },
           503,
         );
@@ -1047,7 +1069,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
       return noStoreJsonResponse({
         status: "ok",
-        message: `Google Drive 连接正常：${checkpoints.length} 个主模型、${loras.length} 个 LoRA、${vae.length} 个 VAE`,
+        message: `Google Drive (${gdCreds.mode === "bridge" ? "Apps Script 桥" : "OAuth"}) 连接正常：${checkpoints.length} 个主模型、${loras.length} 个 LoRA、${vae.length} 个 VAE`,
         gdrive_folders: folders,
         gdrive_models: { checkpoints, loras, vae },
       });
@@ -1129,6 +1151,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         )
         .run();
 
+      // 手机友好：管理员可直接在页面内保存 Kaggle 与 Google Drive 令牌桥凭据至 D1（留空则保留原值）
+      const secretUpdates: Array<[string, unknown]> = [
+        ["kaggle_username", body.kaggle_username],
+        ["kaggle_key", body.kaggle_key],
+        ["gdrive_bridge_url", body.gdrive_bridge_url],
+        ["gdrive_bridge_secret", body.gdrive_bridge_secret],
+      ];
+      for (const [k, rawVal] of secretUpdates) {
+        if (typeof rawVal === "string" && rawVal.trim()) {
+          await writeSdSecret(db, k, rawVal.trim().slice(0, 500));
+        }
+      }
+
       await db
         .prepare("UPDATE sd_worker SET tunnel_requested = ?, updated_at = ? WHERE id = 'main'")
         .bind(nextEnableTunnel ? 1 : 0, now)
@@ -1137,7 +1172,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const updated = await readConfigAndWorker(db);
       return noStoreJsonResponse({
         status: "ok",
-        message: "引擎、存储与算力配置已保存",
+        message: "引擎、存储与凭据配置已保存",
         config: updated.config,
         worker: computeEffectiveWorkerState(updated.workerRow, true),
       });
@@ -1162,7 +1197,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         targetConfig = { ...config, engine: nextEngine, enable_tunnel: nextTunnel };
       }
 
-      const pushRes = await triggerKaggleWake({ db, env, request, config: targetConfig });
+      const pushRes = await triggerKaggleWake({
+        db,
+        env,
+        request,
+        config: targetConfig,
+        d1Secrets,
+      });
       const fresh = await readConfigAndWorker(db);
       if (!pushRes.ok) {
         return noStoreJsonResponse(
@@ -1235,7 +1276,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         .bind(jobId)
         .first<{ gdrive_file_id?: string; gdrive_meta_id?: string }>();
 
-      const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id);
+      const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
       if (gdCreds && (existing?.gdrive_file_id || existing?.gdrive_meta_id)) {
         try {
           const { accessToken } = await getGDriveAccessToken(gdCreds);

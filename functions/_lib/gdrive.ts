@@ -14,23 +14,51 @@ const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 
-export interface GDriveCredentials {
-  clientId: string;
-  clientSecret: string;
-  refreshToken: string;
-  rootFolderId: string;
-}
+export type GDriveCredentials =
+  | {
+      mode: "bridge";
+      bridgeUrl: string;
+      bridgeSecret: string;
+      rootFolderId: string;
+    }
+  | {
+      mode: "oauth";
+      clientId: string;
+      clientSecret: string;
+      refreshToken: string;
+      rootFolderId: string;
+    };
 
-export function getGDriveCredentials(env: Env, configRootId = ""): GDriveCredentials | null {
-  const clientId = getEnvString(env, "GDRIVE_CLIENT_ID");
-  const clientSecret = getEnvString(env, "GDRIVE_CLIENT_SECRET");
-  const refreshToken = getEnvString(env, "GDRIVE_REFRESH_TOKEN");
-  if (!clientId || !clientSecret || !refreshToken) {
-    return null;
-  }
+export function getGDriveCredentials(
+  env: Env,
+  configRootId = "",
+  d1Secrets: Record<string, string> = {},
+): GDriveCredentials | null {
   const envRootId = getEnvString(env, "GDRIVE_ROOT_FOLDER_ID");
   const rootFolderId = configRootId.trim() || envRootId || DEFAULT_GDRIVE_ROOT_FOLDER_ID;
-  return { clientId, clientSecret, refreshToken, rootFolderId };
+
+  // 1. 优先支持 Apps Script 15 行令牌桥（免 GCP OAuth、永不过期、手机友好）
+  const bridgeUrl = (d1Secrets.gdrive_bridge_url || getEnvString(env, "GDRIVE_BRIDGE_URL")).trim();
+  const bridgeSecret = (
+    d1Secrets.gdrive_bridge_secret || getEnvString(env, "GDRIVE_BRIDGE_SECRET")
+  ).trim();
+  if (bridgeUrl && bridgeSecret && /^https:\/\/script\.google\.com\/macros\//i.test(bridgeUrl)) {
+    return { mode: "bridge", bridgeUrl, bridgeSecret, rootFolderId };
+  }
+
+  // 2. 回退标准 OAuth 2.0 Refresh Token 模式
+  const clientId = (d1Secrets.gdrive_client_id || getEnvString(env, "GDRIVE_CLIENT_ID")).trim();
+  const clientSecret = (
+    d1Secrets.gdrive_client_secret || getEnvString(env, "GDRIVE_CLIENT_SECRET")
+  ).trim();
+  const refreshToken = (
+    d1Secrets.gdrive_refresh_token || getEnvString(env, "GDRIVE_REFRESH_TOKEN")
+  ).trim();
+  if (clientId && clientSecret && refreshToken) {
+    return { mode: "oauth", clientId, clientSecret, refreshToken, rootFolderId };
+  }
+
+  return null;
 }
 
 interface CachedToken {
@@ -51,12 +79,46 @@ export async function getGDriveAccessToken(
   creds: GDriveCredentials,
 ): Promise<{ accessToken: string; expiresInSec: number }> {
   const now = Date.now();
-  const cacheKey = `${creds.clientId}:${creds.refreshToken.slice(-8)}`;
+  const cacheKey =
+    creds.mode === "bridge"
+      ? `bridge:${creds.bridgeUrl}:${creds.bridgeSecret.slice(-6)}`
+      : `oauth:${creds.clientId}:${creds.refreshToken.slice(-8)}`;
+
   if (cachedToken && cachedToken.cacheKey === cacheKey && cachedToken.expiresAt - now > 120_000) {
     return {
       accessToken: cachedToken.accessToken,
       expiresInSec: Math.max(60, Math.floor((cachedToken.expiresAt - now) / 1000)),
     };
+  }
+
+  if (creds.mode === "bridge") {
+    const u = new URL(creds.bridgeUrl);
+    u.searchParams.set("secret", creds.bridgeSecret);
+    const resp = await fetch(u.toString(), {
+      method: "GET",
+      redirect: "follow",
+      headers: { Accept: "application/json" },
+    });
+    const text = await resp.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      // non-json response (e.g. Google login page if not deployed as "Anyone")
+    }
+    if (!resp.ok || data.ok !== true || typeof data.access_token !== "string") {
+      const errDetail =
+        (typeof data.error === "string" && data.error) ||
+        `Apps Script 返回 HTTP ${resp.status}（请确认部署权限为「任何人 / Anyone」且密钥一致）`;
+      throw new Error(`Google Drive 令牌桥获取失败: ${errDetail}`);
+    }
+    const expiresIn = Math.max(300, Number(data.expires_in) || 3300);
+    cachedToken = {
+      cacheKey,
+      accessToken: data.access_token,
+      expiresAt: now + expiresIn * 1000,
+    };
+    return { accessToken: data.access_token, expiresInSec: expiresIn };
   }
 
   const form = new URLSearchParams({
