@@ -1,3 +1,4 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { SdActionResponse, SdStatusResponse } from "@shared/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../functions/_lib/env";
@@ -7,327 +8,50 @@ import {
   normalizeKaggleSlug,
   parseKaggleDatasets,
 } from "../functions/_lib/kaggle";
+// @vitest-environment node
+import { onRequestDelete as deleteMedia } from "../functions/api/media";
+import { onRequestGet as getMedia } from "../functions/api/media-file";
 import { onRequestGet as getSd, onRequestPost as postSd } from "../functions/api/sd";
+import { onRequestHead as headSdImage, retryDrive } from "../functions/api/sd-image";
 import {
   onRequestGet as getSdImage,
   onRequestPost as postSdImage,
 } from "../functions/api/sd-image";
 
-interface MockConfigRow {
-  id: string;
-  engine: string;
-  model_preset: string;
-  model_url: string;
-  model_filename: string;
-  kaggle_slug: string;
-  kaggle_datasets: string;
-  use_gdrive: number;
-  gdrive_root_folder_id: string;
-  enable_tunnel: number;
-  idle_timeout_min: number;
-  auto_wake: number;
-  default_steps: number;
-  default_cfg: number;
-  default_width: number;
-  default_height: number;
-  updated_at: number;
-}
-
-interface MockWorkerRow {
-  id: string;
-  status: string;
-  active_engine: string;
-  gpu_name: string;
-  vram_used_mb: number;
-  vram_total_mb: number;
-  loaded_model: string;
-  tunnel_url: string;
-  status_message: string;
-  current_job_id: string;
-  kaggle_status: string;
-  stop_requested: number;
-  tunnel_requested: number;
-  session_token_hash: string;
-  session_started_at: number;
-  last_heartbeat_at: number;
-  updated_at: number;
-}
-
-interface MockJobRow {
-  id: string;
-  prompt: string;
-  negative_prompt: string;
-  engine: string;
-  mode: string;
-  workflow_json: string;
-  width: number;
-  height: number;
-  steps: number;
-  cfg: number;
-  seed: number;
-  sampler: string;
-  nickname: string;
-  status: string;
-  progress: number;
-  progress_text: string;
-  error_message: string;
-  image_mime: string;
-  image_size: number;
-  gdrive_file_id: string;
-  gdrive_meta_id: string;
-  actual_seed: number | null;
-  model_used: string;
-  duration_ms: number;
-  created_at: number;
-  started_at: number | null;
-  finished_at: number | null;
-}
-
 function createMockSdEnv(extraEnv: Partial<Env> = {}) {
-  const now = Date.now();
-  const config: MockConfigRow = {
-    id: "main",
-    engine: "comfyui",
-    model_preset: "sdxl_turbo",
-    model_url: "",
-    model_filename: "",
-    kaggle_slug: "web-cenj-sd-worker",
-    kaggle_datasets: "",
-    use_gdrive: 1,
-    gdrive_root_folder_id: "root_folder_123",
-    enable_tunnel: 0,
-    idle_timeout_min: 15,
-    auto_wake: 1,
-    default_steps: 4,
-    default_cfg: 1.0,
-    default_width: 768,
-    default_height: 768,
-    updated_at: now,
-  };
-
-  const worker: MockWorkerRow = {
-    id: "main",
-    status: "offline",
-    active_engine: "",
-    gpu_name: "",
-    vram_used_mb: 0,
-    vram_total_mb: 0,
-    loaded_model: "",
-    tunnel_url: "",
-    status_message: "",
-    current_job_id: "",
-    kaggle_status: "",
-    stop_requested: 0,
-    tunnel_requested: 0,
-    session_token_hash: "",
-    session_started_at: 0,
-    last_heartbeat_at: 0,
-    updated_at: now,
-  };
-
-  const jobs: MockJobRow[] = [];
-  const blobs = new Map<string, Uint8Array>();
-  const secrets = new Map<string, string>();
-
+  const sqlite = new DatabaseSync(":memory:");
   const db = {
     prepare(sql: string) {
-      const s = sql.replace(/\s+/g, " ").trim();
-      let args: unknown[] = [];
-
-      const stmt = {
-        bind(...params: unknown[]) {
-          args = params;
-          return stmt;
+      const stmt = sqlite.prepare(sql);
+      let values: SQLInputValue[] = [];
+      return {
+        bind(...params: SQLInputValue[]) {
+          values = params;
+          return this;
         },
         async first() {
-          if (s.includes("FROM sd_config")) return { ...config };
-          if (s.includes("FROM sd_worker")) return { ...worker };
-          if (s.includes("FROM sd_jobs WHERE status = 'queued'")) {
-            const queued = jobs
-              .filter((j) => j.status === "queued")
-              .sort((a, b) => a.created_at - b.created_at);
-            return queued[0] ? { ...queued[0] } : null;
-          }
-          if (s.includes("FROM sd_jobs WHERE id = ?")) {
-            const id = String(args[0]);
-            const found = jobs.find((j) => j.id === id);
-            return found ? { ...found } : null;
-          }
-          if (s.includes("FROM sd_image_blobs WHERE job_id = ? AND chunk_index = ?")) {
-            const key = `${String(args[0])}:${Number(args[1])}`;
-            const data = blobs.get(key);
-            return data ? { data } : null;
-          }
-          return null;
-        },
-        async all() {
-          if (s.includes("FROM sd_secrets")) {
-            return {
-              results: Array.from(secrets.entries()).map(([key, value]) => ({ key, value })),
-            };
-          }
-          if (s.includes("FROM sd_jobs ORDER BY created_at DESC")) {
-            const limit = Number(args[0]) || 40;
-            const sorted = [...jobs].sort((a, b) => b.created_at - a.created_at).slice(0, limit);
-            return { results: sorted.map((j) => ({ ...j })) };
-          }
-          return { results: [] };
+          return stmt.get(...values) ?? null;
         },
         async run() {
-          let changes = 1;
-          if (s.startsWith("INSERT INTO sd_jobs")) {
-            jobs.push({
-              id: String(args[0]),
-              prompt: String(args[1]),
-              negative_prompt: String(args[2]),
-              engine: String(args[3]),
-              mode: String(args[4]),
-              workflow_json: String(args[5]),
-              width: Number(args[6]),
-              height: Number(args[7]),
-              steps: Number(args[8]),
-              cfg: Number(args[9]),
-              seed: Number(args[10]),
-              sampler: String(args[11]),
-              nickname: String(args[12]),
-              status: "queued",
-              progress: 0,
-              progress_text: "排队等待 GPU 算力…",
-              error_message: "",
-              image_mime: "",
-              image_size: 0,
-              gdrive_file_id: "",
-              gdrive_meta_id: "",
-              actual_seed: null,
-              model_used: "",
-              duration_ms: 0,
-              created_at: Number(args[13]),
-              started_at: null,
-              finished_at: null,
-            });
-          } else if (s.startsWith("UPDATE sd_config SET engine = ?, model_preset = ?")) {
-            config.engine = String(args[0]);
-            config.model_preset = String(args[1]);
-            config.model_url = String(args[2]);
-            config.model_filename = String(args[3]);
-            config.kaggle_slug = String(args[4]);
-            config.kaggle_datasets = String(args[5]);
-            config.use_gdrive = Number(args[6]);
-            config.gdrive_root_folder_id = String(args[7]);
-            config.enable_tunnel = Number(args[8]);
-            config.idle_timeout_min = Number(args[9]);
-            config.auto_wake = Number(args[10]);
-            config.default_steps = Number(args[11]);
-            config.default_cfg = Number(args[12]);
-            config.default_width = Number(args[13]);
-            config.default_height = Number(args[14]);
-            config.updated_at = Number(args[15]);
-          } else if (s.startsWith("UPDATE sd_config SET engine = ?, enable_tunnel = ?")) {
-            config.engine = String(args[0]);
-            config.enable_tunnel = Number(args[1]);
-            config.updated_at = Number(args[2]);
-          } else if (s.startsWith("UPDATE sd_config SET enable_tunnel = ?")) {
-            config.enable_tunnel = Number(args[0]);
-            config.updated_at = Number(args[1]);
-          } else if (s.startsWith("UPDATE sd_worker SET status = 'waking'")) {
-            worker.status = "waking";
-            worker.active_engine = String(args[0]);
-            worker.tunnel_url = "";
-            worker.status_message = String(args[1]);
-            worker.current_job_id = "";
-            worker.kaggle_status = "queued";
-            worker.stop_requested = 0;
-            worker.tunnel_requested = Number(args[2]);
-            worker.session_token_hash = String(args[3]);
-            worker.session_started_at = Number(args[4]);
-            worker.updated_at = Number(args[5]);
-          } else if (s.startsWith("UPDATE sd_worker SET status = ?, active_engine = ?")) {
-            worker.status = String(args[0]);
-            worker.active_engine = String(args[1]);
-            worker.gpu_name = String(args[2]);
-            worker.vram_used_mb = Number(args[3]);
-            worker.vram_total_mb = Number(args[4]);
-            worker.loaded_model = String(args[5]);
-            worker.tunnel_url = String(args[6]);
-            worker.status_message = String(args[7]);
-            worker.current_job_id = String(args[8]);
-            worker.kaggle_status = worker.status === "offline" ? "complete" : "running";
-            if (worker.status === "offline") worker.stop_requested = 0;
-            worker.last_heartbeat_at = Number(args[11]);
-            worker.updated_at = Number(args[12]);
-          } else if (s.startsWith("UPDATE sd_worker SET status = 'busy'")) {
-            worker.status = "busy";
-            worker.current_job_id = String(args[0]);
-            worker.last_heartbeat_at = Number(args[1]);
-            worker.updated_at = Number(args[2]);
-          } else if (s.startsWith("UPDATE sd_worker SET status = 'ready'")) {
-            worker.status = "ready";
-            worker.current_job_id = "";
-            worker.last_heartbeat_at = Number(args[0]);
-            worker.updated_at = Number(args[1]);
-          } else if (s.startsWith("UPDATE sd_worker SET stop_requested = 1")) {
-            worker.stop_requested = 1;
-            worker.status_message = "已下发休眠指令，等待 Kaggle 算力安全退出…";
-            worker.updated_at = Number(args[0]);
-          } else if (s.startsWith("UPDATE sd_worker SET tunnel_requested = ?")) {
-            worker.tunnel_requested = Number(args[0]);
-            worker.updated_at = Number(args[1]);
-          } else if (s.startsWith("UPDATE sd_jobs SET status = 'running'")) {
-            const job = jobs.find((j) => j.id === String(args[1]) && j.status === "queued");
-            if (job) {
-              job.status = "running";
-              job.progress = 5;
-              job.started_at = Number(args[0]);
-            } else {
-              changes = 0;
-            }
-          } else if (s.startsWith("UPDATE sd_jobs SET status = 'done'")) {
-            const job = jobs.find((j) => j.id === String(args[10]));
-            if (job) {
-              job.status = "done";
-              job.progress = 100;
-              job.progress_text = "生成完成";
-              job.image_mime = String(args[0]);
-              job.image_size = Number(args[1]);
-              job.gdrive_file_id = String(args[2]);
-              job.gdrive_meta_id = String(args[3]);
-              job.width = Number(args[4]);
-              job.height = Number(args[5]);
-              job.actual_seed = args[6] === null ? null : Number(args[6]);
-              job.model_used = String(args[7]);
-              job.duration_ms = Number(args[8]);
-              job.finished_at = Number(args[9]);
-            }
-          } else if (s.startsWith("UPDATE sd_jobs SET status = 'cancelled'")) {
-            const job = jobs.find((j) => j.id === String(args[1]));
-            if (job && (job.status === "queued" || s.includes("'running'"))) {
-              job.status = "cancelled";
-              job.finished_at = Number(args[0]);
-            } else {
-              changes = 0;
-            }
-          } else if (s.startsWith("DELETE FROM sd_image_blobs WHERE job_id = ?")) {
-            const prefix = `${String(args[0])}:`;
-            for (const key of Array.from(blobs.keys())) {
-              if (key.startsWith(prefix)) blobs.delete(key);
-            }
-          } else if (s.startsWith("INSERT INTO sd_image_blobs")) {
-            blobs.set(`${String(args[0])}:${Number(args[1])}`, args[2] as Uint8Array);
-          } else if (s.startsWith("INSERT INTO sd_secrets")) {
-            secrets.set(String(args[0]), String(args[1]));
-          } else if (s.startsWith("DELETE FROM sd_secrets")) {
-            secrets.delete(String(args[0]));
-          } else if (s.startsWith("DELETE FROM sd_jobs WHERE id = ?")) {
-            const idx = jobs.findIndex((j) => j.id === String(args[0]));
-            if (idx >= 0) jobs.splice(idx, 1);
-          }
-          return { success: true, meta: { changes } };
+          return { meta: stmt.run(...values) };
+        },
+        async all() {
+          return { results: stmt.all(...values) };
         },
       };
-      return stmt as unknown as D1PreparedStatement;
+    },
+    async batch(stmts: D1PreparedStatement[]) {
+      sqlite.exec("BEGIN");
+      try {
+        const results = await Promise.all(stmts.map((stmt) => stmt.run()));
+        sqlite.exec("COMMIT");
+        return results;
+      } catch (err) {
+        sqlite.exec("ROLLBACK");
+        throw err;
+      }
     },
   } as unknown as D1Database;
-
   const env: Env = {
     DB: db,
     ADMIN_PASSWORD: "secret-admin-pass",
@@ -337,7 +61,7 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
     ...extraEnv,
   };
 
-  return { env, config, worker, jobs, blobs };
+  return { env, sqlite };
 }
 
 function makeCtx<T>(request: Request, env: Env) {
@@ -348,6 +72,26 @@ function makeCtx<T>(request: Request, env: Env) {
   } as unknown as T;
 }
 
+const worker = { "X-SD-Worker-Token": "static-worker-secret" };
+const admin = { "X-Admin-Password": "secret-admin-pass" };
+const url = "https://web-cenj.pages.dev/api/sd";
+async function send(env: Env, body: Record<string, unknown>, headers: Record<string, string> = {}) {
+  const resp = await postSd(
+    makeCtx(
+      new Request(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }),
+      env,
+    ),
+  );
+  return (await resp.json()) as {
+    status: string;
+    message: string;
+    job: { id: string; lease: string; slot: number; visibility: string };
+  };
+}
 describe("Kaggle helpers", () => {
   it("normalizes slugs and dataset lists cleanly", () => {
     expect(normalizeKaggleSlug("my-sd-worker", "YouBai443")).toEqual({
@@ -413,6 +157,10 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     );
     expect(deniedResp.status).toBe(401);
 
+    expect((await send(env, { action: "update_config", engine: "forge" }, admin)).status).toBe(
+      "error",
+    );
+    await send(env, { action: "cancel_job", job_id: created.job?.id }, admin);
     // 3. 管理员携带 ADMIN_PASSWORD 成功切换至 SD Forge 并开启混合 Tunnel
     const adminResp = await postSd(
       makeCtx(
@@ -475,6 +223,9 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     const jobId = submitData.job?.id ?? "";
     expect(jobId).toBeTruthy();
 
+    const token = JSON.parse(fetchMock.mock.calls[0]?.[1].body).text.match(
+      /SESSION_TOKEN = "([^"]+)"/,
+    )[1];
     // 2. Worker 上报心跳（含 Tunnel URL）
     const hbResp = await postSd(
       makeCtx(
@@ -482,7 +233,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-SD-Worker-Token": "static-worker-secret",
+            "X-SD-Worker-Token": token,
           },
           body: JSON.stringify({
             action: "worker_heartbeat",
@@ -529,14 +280,14 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-SD-Worker-Token": "static-worker-secret",
+            "X-SD-Worker-Token": token,
           },
           body: JSON.stringify({ action: "worker_claim" }),
         }),
         env,
       ),
     );
-    const claimData = (await claimResp.json()) as { job: { id: string } | null };
+    const claimData = (await claimResp.json()) as { job: { id: string; lease: string } | null };
     expect(claimData.job?.id).toBe(jobId);
 
     const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
@@ -546,8 +297,9 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
           method: "POST",
           headers: {
             "Content-Type": "image/png",
-            "X-SD-Worker-Token": "static-worker-secret",
+            "X-SD-Worker-Token": token,
             "X-SD-Job-Id": jobId,
+            "X-SD-Lease": claimData.job?.lease || "",
             "X-SD-Seed": "424242",
             "X-SD-Model": "sd_xl_turbo_1.0_fp16.safetensors",
             "X-SD-Duration-Ms": "2150",
@@ -609,7 +361,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const { env, blobs } = createMockSdEnv({
+    const { env, sqlite } = createMockSdEnv({
       KAGGLE_USERNAME: "",
       KAGGLE_KEY: "",
       GDRIVE_CLIENT_ID: "mock-client-id",
@@ -617,7 +369,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
       GDRIVE_REFRESH_TOKEN: "mock-refresh-token",
     });
 
-    // 1. Worker 换取短期 Google Drive Access Token
+    // 1. Worker 请求模型列表，不返回令牌
     const tokResp = await postSd(
       makeCtx(
         new Request("https://web-cenj.pages.dev/api/sd", {
@@ -626,7 +378,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
             "Content-Type": "application/json",
             "X-SD-Worker-Token": "static-worker-secret",
           },
-          body: JSON.stringify({ action: "worker_gdrive_token" }),
+          body: JSON.stringify({ action: "worker_models" }),
         }),
         env,
       ),
@@ -634,7 +386,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(tokResp.status).toBe(200);
     const tokData = (await tokResp.json()) as { enabled: boolean; access_token?: string };
     expect(tokData.enabled).toBe(true);
-    expect(tokData.access_token).toBe("ya29.mock-token");
+    expect(tokData.access_token).toBeUndefined();
 
     // 2. 创建任务并上传成图 -> 应走 Google Drive 且不占用 D1 sd_image_blobs
     const createResp = await postSd(
@@ -649,6 +401,8 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     );
     const jobId = ((await createResp.json()) as SdActionResponse).job?.id ?? "";
     expect(jobId).toBeTruthy();
+    await send(env, { action: "worker_heartbeat", status: "ready" }, worker);
+    const claimed = await send(env, { action: "worker_claim" }, worker);
 
     const uploadResp = await postSdImage(
       makeCtx(
@@ -658,6 +412,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
             "Content-Type": "image/png",
             "X-SD-Worker-Token": "static-worker-secret",
             "X-SD-Job-Id": jobId,
+            "X-SD-Lease": claimed.job.lease,
           },
           body: fakePng,
         }),
@@ -668,7 +423,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     const uploadJson = (await uploadResp.json()) as { storage: string; gdrive_file_id: string };
     expect(uploadJson.storage).toBe("gdrive");
     expect(uploadJson.gdrive_file_id).toBe("gd_img_001");
-    expect(blobs.size).toBe(0);
+    expect(sqlite.prepare("SELECT * FROM sd_image_blobs").all()).toHaveLength(0);
 
     // 3. 浏览器读取成图 -> 从 Google Drive 零拷贝流式返回
     const getResp = await getSdImage(
@@ -684,7 +439,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     const fetchMock = vi.fn().mockImplementation(async (input: string | URL) => {
       const url = String(input);
       if (url.startsWith("https://script.google.com/macros/s/demo-bridge/exec")) {
-        expect(url).toContain("secret=gd_secret_test");
+        expect(url).not.toContain("secret=");
         return new Response(
           JSON.stringify({ ok: true, access_token: "ya29.bridge-token", expires_in: 3300 }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -745,7 +500,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(JSON.stringify(statusData)).not.toContain("gd_secret_test");
     expect(JSON.stringify(statusData)).not.toContain("d1-saved-kaggle-key");
 
-    // 3. Worker 通过桥接换取短期 Drive Access Token
+    // 3. 桥接令牌保留在服务端
     const tokResp = await postSd(
       makeCtx(
         new Request("https://web-cenj.pages.dev/api/sd", {
@@ -754,13 +509,192 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
             "Content-Type": "application/json",
             "X-SD-Worker-Token": "static-worker-secret",
           },
-          body: JSON.stringify({ action: "worker_gdrive_token" }),
+          body: JSON.stringify({ action: "worker_models" }),
         }),
         env,
       ),
     );
     const tokData = (await tokResp.json()) as { enabled: boolean; access_token?: string };
     expect(tokData.enabled).toBe(true);
-    expect(tokData.access_token).toBe("ya29.bridge-token");
+    expect(tokData.access_token).toBeUndefined();
+  });
+});
+
+describe("Studio queue and access", () => {
+  const local = () => createMockSdEnv({ KAGGLE_KEY: "" });
+  const owner = { "X-SD-Owner": crypto.randomUUID() };
+  const create = { action: "create_job", prompt: "湖面" };
+  const heartbeat = {
+    action: "worker_heartbeat",
+    status: "ready",
+    active_engine: "comfyui",
+    gpu_count: 2,
+  };
+  const claim = { action: "worker_claim" };
+  const status = async (env: Env, headers: Record<string, string> = {}) =>
+    (await (await getSd(makeCtx(new Request(url, { headers }), env))).json()) as SdStatusResponse;
+  const upload = (env: Env, job: { id: string; lease: string }) =>
+    postSdImage(
+      makeCtx(
+        new Request(`${url}-image`, {
+          method: "POST",
+          headers: { ...worker, "X-SD-Job-Id": job.id, "X-SD-Lease": job.lease },
+          body: new Uint8Array([1, 2, 3]),
+        }),
+        env,
+      ),
+    );
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearGDriveCaches();
+  });
+  it("deduplicates concurrent wakeups and lists more than one job", async () => {
+    const { env } = createMockSdEnv();
+    const push = vi.fn(async () => new Response(JSON.stringify({ ref: "demo/test" })));
+    vi.stubGlobal("fetch", push);
+    await Promise.all([send(env, create), send(env, create)]);
+    expect(push).toHaveBeenCalledTimes(1);
+    expect((await status(env)).jobs).toHaveLength(2);
+  });
+  it("isolates slots, refuses late results and protects other users' jobs", async () => {
+    const { env } = local();
+    await send(env, heartbeat, worker);
+    await Promise.all([send(env, create, owner), send(env, create, owner)]);
+    const results = await Promise.all(
+      [0, 0, 1].map((slot) => send(env, { ...claim, slot }, worker)),
+    );
+    const jobs = results.map((r) => r.job).filter(Boolean);
+    expect(jobs).toHaveLength(2);
+    expect(new Set(jobs.map((j) => j.id)).size).toBe(2);
+    expect(jobs.map((j) => j.slot).sort()).toEqual([0, 1]);
+    const cancel = { action: "cancel_job", job_id: jobs[0]?.id };
+    expect((await send(env, cancel)).status).toBe("error");
+    expect((await send(env, cancel, owner)).status).toBe("ok");
+    expect((await upload(env, jobs[0]!)).ok).toBe(false);
+    expect((await upload(env, jobs[1]!)).ok).toBe(true);
+    expect((await status(env)).jobs.map((j) => j.status).sort()).toEqual(["cancelled", "done"]);
+  });
+  it("reclaims a stale job only once and rejects the previous lease", async () => {
+    const { env, sqlite } = local();
+    await send(env, heartbeat, worker);
+    await send(env, create);
+    const first = (await send(env, claim, worker)).job;
+    sqlite.exec("UPDATE sd_worker SET last_heartbeat_at=1");
+    expect((await status(env)).jobs[0]?.status).toBe("queued");
+    await send(env, heartbeat, worker);
+    const second = (await send(env, claim, worker)).job;
+    expect(first.lease).not.toBe(second.lease);
+    expect((await upload(env, first)).ok).toBe(false);
+    sqlite.exec("UPDATE sd_jobs SET last_progress=1");
+    expect((await status(env)).jobs[0]?.status).toBe("failed");
+  });
+  it("requires an admin session for private lists, downloads and HEAD even for the creator", async () => {
+    const { env } = local();
+    await send(env, heartbeat, worker);
+    expect((await send(env, { ...create, visibility: "private" }, owner)).job).toBeUndefined();
+    const job = (await send(env, claim, worker)).job;
+    expect((await upload(env, job)).ok).toBe(true);
+    expect((await status(env, owner)).jobs).toHaveLength(0);
+    const login = await postSd(
+      makeCtx(
+        new Request(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "login", password: env.ADMIN_PASSWORD }),
+        }),
+        env,
+      ),
+    );
+    const session = { Cookie: login.headers.get("Set-Cookie")?.split(";")[0] || "" };
+    expect((await status(env, session)).jobs[0]?.visibility).toBe("private");
+    const read = (headers: Record<string, string>, fn = getSdImage) =>
+      fn(makeCtx(new Request(`${url}-image?download=1&id=${job.id}`, { headers }), env));
+    expect((await read(owner)).status).toBe(404);
+    expect((await read(owner, headSdImage)).status).toBe(404);
+    expect((await read(session)).headers.get("Cache-Control")).toContain("no-store");
+    expect((await send(env, { action: "save_to_gallery", job_id: job.id }, admin)).status).toBe(
+      "error",
+    );
+    await send(env, { action: "logout" }, session);
+    expect((await read(session)).status).toBe(404);
+  });
+  it("shares gallery storage and preserves a referenced image after studio removal", async () => {
+    const { env, sqlite } = local();
+    await send(env, heartbeat, worker);
+    await send(env, create, owner);
+    const job = (await send(env, claim, worker)).job;
+    await upload(env, job);
+    const save = { action: "save_to_gallery", job_id: job.id };
+    expect((await send(env, save, admin)).status).toBe("ok");
+    await send(env, save, admin);
+    expect(sqlite.prepare("SELECT * FROM media_items").all()).toHaveLength(1);
+    expect(sqlite.prepare("SELECT * FROM media_blobs").all()).toHaveLength(0);
+    expect((await send(env, { action: "delete_job", job_id: job.id }, owner)).status).toBe("ok");
+    expect((await status(env)).jobs).toHaveLength(0);
+    const image = await getMedia(
+      makeCtx(new Request(`https://example.org/api/media-file?id=med_${job.id}`), env),
+    );
+    expect(image.status).toBe(200);
+    expect((await image.arrayBuffer()).byteLength).toBe(3);
+    const deleted = await deleteMedia(
+      makeCtx(
+        new Request(`https://example.org/api/media?id=med_${job.id}`, {
+          method: "DELETE",
+          headers: admin,
+        }),
+        env,
+      ),
+    );
+    expect(deleted.status).toBe(200);
+    expect(sqlite.prepare("SELECT * FROM sd_image_blobs").all()).toHaveLength(0);
+  });
+  it("enforces queue limits, pause, workflow permissions and single GPU fallback", async () => {
+    const { env } = local();
+    await send(
+      env,
+      { action: "update_config", user_limit: 1, paused: true, engine: "forge" },
+      admin,
+    );
+    expect((await send(env, create)).status).toBe("error");
+    await send(env, { action: "update_config", paused: false }, admin);
+    const workflow = { ...create, mode: "workflow", workflow_json: "{}" };
+    expect((await send(env, workflow, admin)).status).toBe("error");
+    await send(env, { action: "update_config", engine: "comfyui" }, admin);
+    expect((await send(env, workflow)).status).toBe("error");
+    await send(env, { ...heartbeat, gpu_count: 1 }, worker);
+    expect((await send(env, create, owner)).status).toBe("ok");
+    expect((await send(env, create, owner)).status).toBe("error");
+    expect((await send(env, { ...claim, slot: 1 }, worker)).job).toBeNull();
+  });
+  it("keeps a rendered image when Drive fails and migrates it when Drive recovers", async () => {
+    const { env, sqlite } = createMockSdEnv({
+      KAGGLE_KEY: "",
+      GDRIVE_CLIENT_ID: "client",
+      GDRIVE_CLIENT_SECRET: "example",
+      GDRIVE_REFRESH_TOKEN: "refresh",
+    });
+    await send(env, heartbeat, worker);
+    await send(env, create);
+    const job = (await send(env, claim, worker)).job;
+    const failing = vi.fn(async () => new Response("{}", { status: 503 }));
+    vi.stubGlobal("fetch", failing);
+    expect((await upload(env, job)).ok).toBe(true);
+    expect(failing).toHaveBeenCalledTimes(2);
+    expect((await status(env)).jobs[0]?.storage_backend).toBe("d1");
+    sqlite.exec("UPDATE sd_jobs SET retry_drive=1");
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            access_token: "token",
+            files: [{ id: "folder", name: "mock" }],
+            id: "file",
+          }),
+        ),
+    );
+    await retryDrive(env.DB!, env, "root", {});
+    expect((await status(env)).jobs[0]?.storage_backend).toBe("gdrive");
+    expect(sqlite.prepare("SELECT * FROM sd_image_blobs").all()).toHaveLength(0);
   });
 });

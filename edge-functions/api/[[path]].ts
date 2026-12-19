@@ -25,6 +25,12 @@ export async function onRequest({ request }: { request: Request }): Promise<Resp
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
+  const studio = ["/api/sd", "/api/sd-image"].includes(url.pathname);
+  const cookie = request.headers
+    .get("Cookie")
+    ?.match(/(?:^|; *)sd_admin=[a-f0-9-]+/)?.[0]
+    .replace(/^; */, "");
+  if (studio && cookie) headers.set("Cookie", cookie);
   headers.set("Accept-Encoding", "identity");
 
   try {
@@ -36,7 +42,8 @@ export async function onRequest({ request }: { request: Request }): Promise<Resp
       redirect: "manual",
     });
     const outgoing = new Headers(response.headers);
-    outgoing.delete("set-cookie");
+    if (!studio || !outgoing.get("set-cookie")?.startsWith("sd_admin="))
+      outgoing.delete("set-cookie");
     outgoing.set("Cache-Control", "private, no-store");
     return new Response(response.body, { status: response.status, headers: outgoing });
   } catch {

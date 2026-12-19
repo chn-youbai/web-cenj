@@ -4,6 +4,7 @@ import { ensureGalleryTables } from "../_lib/db";
 import type { Env } from "../_lib/env";
 import { jsonResponse, noContentOptions } from "../_lib/http";
 import { CF_D1_CHUNK_BYTES } from "./pan";
+import { handleGetImage } from "./sd-image";
 
 interface MediaFileRow {
   id: string;
@@ -78,7 +79,7 @@ function buildDownloadName(title: string, mime: string, kind: string): string {
 }
 
 function buildContentDisposition(fileName: string, inline: boolean): string {
-  const safeAscii = fileName.replace(/["\\\r\n]/g, "_");
+  const safeAscii = fileName.replace(/[^ -~]/g, "_").replace(/["\\\r\n]/g, "_");
   const encoded = encodeURIComponent(fileName);
   const type = inline ? "inline" : "attachment";
   return `${type}; filename="${safeAscii}"; filename*=UTF-8''${encoded}`;
@@ -167,6 +168,7 @@ async function handleMediaFile(
     );
   }
 
+  if (item.storage_tier === "studio") return handleGetImage(context, isHead, item.asset_url);
   const fileName = buildDownloadName(item.title, item.mime_type, item.kind);
   const baseHeaders = new Headers();
   baseHeaders.set("Access-Control-Allow-Origin", "*");

@@ -22,7 +22,6 @@ const NICKNAME_KEY = "cenj_studio_nickname";
 const DRAFT_BRIDGE_SECRET_KEY = "cenj_studio_draft_bridge_secret";
 
 interface StudioState {
-  adminPwd: string;
   isAdmin: boolean;
   kaggleConfigured: boolean;
   kaggleUsernameHint: string;
@@ -42,8 +41,12 @@ interface StudioState {
   pollTimer: number | null;
 }
 
+removeStorageItem(ADMIN_PWD_KEY);
+removeStorageItem(DRAFT_BRIDGE_SECRET_KEY);
+let bridgeDraft = "";
+const owner = getStorageItem("sd_owner") || crypto.randomUUID();
+setStorageItem("sd_owner", owner);
 const state: StudioState = {
-  adminPwd: getStorageItem(ADMIN_PWD_KEY) || "",
   isAdmin: false,
   kaggleConfigured: false,
   kaggleUsernameHint: "",
@@ -64,7 +67,7 @@ const state: StudioState = {
 };
 
 function authHeaders(): Record<string, string> {
-  return state.adminPwd ? { "X-Admin-Password": state.adminPwd } : {};
+  return { "X-SD-Owner": owner };
 }
 
 function formatEngineName(engine: SdEngine | "" | undefined): string {
@@ -176,7 +179,7 @@ function renderWorkerStatus(): void {
         worker.vram_total_mb > 0
           ? ` · ${(worker.vram_used_mb / 1024).toFixed(1)}/${(worker.vram_total_mb / 1024).toFixed(0)} GB`
           : "";
-      gpuChip.textContent = `${worker.gpu_name}${vram}`;
+      gpuChip.textContent = `${worker.gpu_name} · ${worker.gpu_count} 路推理${vram}`;
       gpuChip.hidden = false;
     } else {
       gpuChip.hidden = true;
@@ -185,7 +188,8 @@ function renderWorkerStatus(): void {
 
   if (msgEl) {
     msgEl.textContent =
-      worker.status_message ||
+      (cfg.paused ? "已暂停访客提交" : worker.status_message) ||
+      (worker.status !== "offline" ? formatWorkerStatusLabel(worker.status) : "") ||
       (cfg.auto_wake
         ? "当前休眠中，提交生图任务将自动唤醒 Kaggle GPU"
         : "当前休眠中，等待管理员手动唤醒 Kaggle GPU");
@@ -196,7 +200,7 @@ function renderWorkerStatus(): void {
     (j) => j.status === "queued" || j.status === "running",
   ).length;
   if (summaryEl) {
-    summaryEl.textContent = `${displayEngine} · 已有 ${doneCount} 幅作品${activeCount > 0 ? ` · ${activeCount} 项排队/渲染中` : ""} · 空闲 ${cfg.idle_timeout_min} 分钟自动休眠`;
+    summaryEl.textContent = `${displayEngine} · 已有 ${doneCount} 幅作品${activeCount > 0 ? ` · ${activeCount} 项排队/渲染中` : ""} · 空闲 ${cfg.idle_timeout_min} 分钟自动休眠 · 本周在线约 ${(worker.online_ms / 3600000).toFixed(1)} 小时`;
   }
 
   if (tunnelBtn) {
@@ -222,6 +226,7 @@ function renderWorkerStatus(): void {
   }
 }
 
+let gallerySignature = "";
 function renderJobs(): void {
   const activeSection = byId("activeQueueSection");
   const activeList = byId("activeQueueList");
@@ -246,7 +251,7 @@ function renderJobs(): void {
     activeList.innerHTML = activeJobs
       .map((job) => {
         const pct = Math.max(job.status === "running" ? 8 : 3, Math.min(100, job.progress));
-        const canCancel = job.status === "queued" || state.isAdmin;
+        const canCancel = job.mine || state.isAdmin;
         return `
           <article class="sd-queue-card" data-job-id="${escapeHtml(job.id)}">
             <div class="sd-queue-top">
@@ -257,7 +262,7 @@ function renderJobs(): void {
               <div class="sd-progress-fill" style="width:${pct}%"></div>
             </div>
             <div class="sd-queue-meta">
-              <span>${escapeHtml(job.progress_text || (job.status === "running" ? "渲染中…" : "排队中…"))}</span>
+              <span>${job.slot !== null ? `GPU ${job.slot + 1} · ` : ""}${escapeHtml(job.progress_text || (job.status === "running" ? "渲染中…" : "排队中…"))}</span>
               <span>·</span>
               <span>${job.width}×${job.height} · ${job.steps} 步</span>
               <span>·</span>
@@ -271,6 +276,11 @@ function renderJobs(): void {
 
   if (galleryGrid && emptyState) {
     emptyState.hidden = finishedJobs.length > 0 || activeJobs.length > 0;
+    const signature = JSON.stringify(
+      finishedJobs.map((job) => [job.id, job.status, job.visibility]),
+    );
+    if (signature === gallerySignature) return;
+    gallerySignature = signature;
     galleryGrid.innerHTML = finishedJobs
       .map((job) => {
         if (job.status === "done" && job.image_url) {
@@ -280,7 +290,7 @@ function renderJobs(): void {
                 <img src="${escapeHtml(job.image_url)}" alt="${escapeHtml(job.prompt.slice(0, 60))}" loading="lazy">
               </div>
               <div class="sd-card-body">
-                <p class="sd-card-prompt">${escapeHtml(job.prompt)}</p>
+                <p class="sd-card-prompt">${job.visibility === "private" ? "【私密】" : ""}${escapeHtml(job.prompt)}</p>
                 <div class="sd-card-foot">
                   <span>${escapeHtml(job.nickname)} · ${formatDuration(job.duration_ms) || `${job.steps} 步`}</span>
                   <span class="sd-mono">${job.engine === "forge" ? "Forge" : "Comfy"}</span>
@@ -298,7 +308,7 @@ function renderJobs(): void {
               </div>
             </div>
             <div class="sd-card-body">
-              <p class="sd-card-prompt">${escapeHtml(job.prompt)}</p>
+              <p class="sd-card-prompt">${job.visibility === "private" ? "【私密】" : ""}${escapeHtml(job.prompt)}</p>
               <div class="sd-card-foot">
                 <span>${escapeHtml(job.nickname)}</span>
                 <span>${formatTimeAgo(job.created_at)}</span>
@@ -367,9 +377,9 @@ function populateConfigModal(): void {
 
   const bridgeSecretEl = byId<HTMLInputElement>("cfgGDriveBridgeSecret");
   if (bridgeSecretEl) {
-    const draftSecret = !state.hasBridgeSecret ? getStorageItem(DRAFT_BRIDGE_SECRET_KEY) || "" : "";
+    const draftSecret = !state.hasBridgeSecret ? bridgeDraft : "";
     bridgeSecretEl.value = draftSecret;
-    bridgeSecretEl.type = draftSecret ? "text" : "password";
+    bridgeSecretEl.type = "password";
     bridgeSecretEl.placeholder = state.hasBridgeSecret
       ? "✅ 已保存密钥（留空保留不变，填新值覆盖）"
       : "粘贴脚本中的 BRIDGE_SECRET";
@@ -382,6 +392,12 @@ function populateConfigModal(): void {
       ? "✅ 已保存 Key（留空保留不变，填新值覆盖）"
       : "粘贴 kaggle.json 中的 key";
   }
+  setVal("cfgGPU", cfg.max_gpus);
+  setVal("cfgUserLimit", cfg.user_limit);
+  setVal("cfgQueueLimit", cfg.queue_limit);
+  setVal("cfgAux", cfg.aux_models);
+  const paused = byId<HTMLInputElement>("cfgPaused");
+  if (paused) paused.checked = cfg.paused;
   setVal("cfgIdleTimeout", cfg.idle_timeout_min);
   setVal("cfgDefaultWidth", cfg.default_width);
   setVal("cfgDefaultHeight", cfg.default_height);
@@ -417,7 +433,14 @@ function openLightbox(jobId: string): void {
     downloadEl.href = `${job.image_url}&download=1`;
     downloadEl.download = `${job.id}.png`;
   }
-  if (delBtn) delBtn.hidden = !state.isAdmin;
+  if (delBtn) delBtn.hidden = !state.isAdmin && !job.mine;
+  const save = byId("btnLbSaveGallery");
+  if (save) save.hidden = !state.isAdmin || job.visibility === "private";
+  const toggle = byId("btnVisibility");
+  if (toggle) {
+    toggle.hidden = !state.isAdmin;
+    toggle.textContent = job.visibility === "private" ? "设为公开" : "设为私密";
+  }
 
   if (metaEl) {
     const items = [
@@ -445,6 +468,9 @@ function closeLightbox(): void {
   const modal = byId("lightboxModal");
   if (modal) modal.hidden = true;
   state.selectedJobId = null;
+  byId("lbImage")?.removeAttribute("src");
+  byId("btnLbDownload")?.removeAttribute("href");
+  for (const key of ["lbPrompt", "lbMeta"]) byId(key)?.replaceChildren();
 }
 
 function scheduleNextPoll(): void {
@@ -472,6 +498,14 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     if (resp.status !== "ok") {
       throw new Error(resp.message || "加载状态失败");
     }
+    if (state.isAdmin && !resp.is_admin) {
+      bridgeDraft = "";
+      closeLightbox();
+      const config = byId("configModal");
+      if (config) config.hidden = true;
+      byId<HTMLFormElement>("configForm")?.reset();
+      byId("btnOpenTunnel")?.removeAttribute("href");
+    }
     state.isAdmin = resp.is_admin;
     state.kaggleConfigured = resp.kaggle_configured;
     state.kaggleUsernameHint = resp.kaggle_username_hint || "";
@@ -484,9 +518,26 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     state.jobs = resp.jobs || [];
     state.presets = resp.presets || [];
 
-    if (!resp.is_admin && state.adminPwd) {
-      state.adminPwd = "";
-      removeStorageItem(ADMIN_PWD_KEY);
+    if (state.selectedJobId && !state.jobs.some((j) => j.id === state.selectedJobId))
+      closeLightbox();
+    const workflow = document.querySelector<HTMLButtonElement>('[data-mode="workflow"]');
+    if (workflow) {
+      workflow.hidden = !state.isAdmin || resp.config.engine !== "comfyui";
+      if (workflow.hidden && state.mode === "workflow") setMode("txt2img");
+    }
+    const select = byId<HTMLSelectElement>("sdLora");
+    const field = byId("loraField");
+    if (select && field && select.dataset.models !== resp.config.aux_models) {
+      select.dataset.models = resp.config.aux_models;
+      const models = resp.config.aux_models
+        .split("\n")
+        .filter((x) => x.startsWith("loras/"))
+        .map((x) => x.slice(6));
+      field.hidden = !models.length;
+      select.replaceChildren(
+        new Option("不使用", ""),
+        ...models.map((name) => new Option(name, name)),
+      );
     }
 
     applyInitialComposerDefaults(resp.config);
@@ -521,6 +572,10 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
 
   const payload: Record<string, unknown> = {
     action: "create_job",
+    visibility:
+      document.querySelector<HTMLInputElement>('input[name="visibility"]:checked')?.value ||
+      "public",
+    lora: state.mode === "txt2img" ? byId<HTMLSelectElement>("sdLora")?.value : "",
     mode: state.mode,
     nickname,
   };
@@ -560,7 +615,12 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
       headers: authHeaders(),
       timeoutMs: 25000,
     });
-    showToast(resp.message || "任务已提交", 3400);
+    showToast(
+      payload.visibility === "private" && !state.isAdmin
+        ? "私密任务已提交，仅管理员可查看"
+        : resp.message || "任务已提交",
+      3400,
+    );
     if (resp.wake_error) {
       showToast(`自动唤醒提示：${resp.wake_error}`, 4200);
     }
@@ -584,14 +644,13 @@ async function handleAdminAuth(e: SubmitEvent): Promise<void> {
   }
 
   try {
-    await postJson("/api/auth", { password: pwd });
-    state.adminPwd = pwd;
-    state.isAdmin = true;
-    setStorageItem(ADMIN_PWD_KEY, pwd);
+    await postJson("/api/sd", { action: "login", password: pwd });
+
     const authModal = byId("adminAuthModal");
     if (authModal) authModal.hidden = true;
     if (pwdInput) pwdInput.value = "";
     await fetchStatus(false);
+    if (!state.isAdmin) throw new Error("管理员会话未建立，请确认浏览器允许本站 Cookie");
     populateConfigModal();
     const cfgModal = byId("configModal");
     if (cfgModal) cfgModal.hidden = false;
@@ -612,6 +671,11 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
       "/api/sd",
       {
         action: "update_config",
+        paused: isChecked("cfgPaused"),
+        user_limit: Number(getVal("cfgUserLimit")),
+        queue_limit: Number(getVal("cfgQueueLimit")),
+        max_gpus: Number(getVal("cfgGPU")),
+        aux_models: getVal("cfgAux"),
         engine: getVal("cfgEngineSelect"),
         model_preset: getVal("cfgPresetSelect"),
         model_url: getVal("cfgModelUrl"),
@@ -635,7 +699,7 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
       { headers: authHeaders() },
     );
     if (getVal("cfgGDriveBridgeSecret").trim()) {
-      removeStorageItem(DRAFT_BRIDGE_SECRET_KEY);
+      bridgeDraft = "";
     }
     showToast(resp.message || "配置已保存");
     const cfgModal = byId("configModal");
@@ -651,7 +715,7 @@ function buildAppsScriptSnippet(secret: string): string {
   return [
     `const BRIDGE_SECRET = ${JSON.stringify(secret)};`,
     "",
-    "function doGet(e) {",
+    "function doPost(e) {",
     '  const secret = (e && e.parameter && e.parameter.secret) || "";',
     "  if (!secret || secret !== BRIDGE_SECRET) {",
     '    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "unauthorized" }))',
@@ -678,10 +742,10 @@ async function handleCopyBridgeScript(): Promise<void> {
       .join("")}`;
     if (secretInput) {
       secretInput.value = secret;
-      secretInput.type = "text";
+      secretInput.type = "password";
     }
   }
-  setStorageItem(DRAFT_BRIDGE_SECRET_KEY, secret);
+  bridgeDraft = secret;
   const snippet = buildAppsScriptSnippet(secret);
   try {
     await navigator.clipboard.writeText(snippet);
@@ -869,14 +933,18 @@ function bindEvents(): void {
     void runAdminAction({ action: "toggle_tunnel", enable_tunnel: !currentlyOn });
   });
 
-  byId("btnAdminLogout")?.addEventListener("click", () => {
-    state.adminPwd = "";
-    state.isAdmin = false;
-    removeStorageItem(ADMIN_PWD_KEY);
-    const cfgModal = byId("configModal");
-    if (cfgModal) cfgModal.hidden = true;
-    showToast("已退出管理员模式");
-    void fetchStatus(false);
+  byId("btnAdminLogout")?.addEventListener("click", async () => {
+    try {
+      await postJson("/api/sd", { action: "logout" });
+    } catch {
+      showToast("退出失败，请重试");
+      return;
+    }
+    bridgeDraft = "";
+    closeLightbox();
+    state.jobs = [];
+    renderJobs();
+    location.reload();
   });
 
   byId("btnClearFailed")?.addEventListener("click", () => {
@@ -933,6 +1001,12 @@ function bindEvents(): void {
     }
     if (samplerEl) samplerEl.value = job.sampler;
     if (seedEl) seedEl.value = String(job.actual_seed ?? job.seed);
+    const lora = byId<HTMLSelectElement>("sdLora");
+    if (lora) lora.value = job.lora;
+    const vis = document.querySelector<HTMLInputElement>(
+      `input[name="visibility"][value="${job.visibility}"]`,
+    );
+    vis?.click();
     setSize(job.width, job.height);
     closeLightbox();
     showToast("已将参数填入左侧创作台");
@@ -953,8 +1027,26 @@ function bindEvents(): void {
       });
   });
 
+  byId("btnVisibility")?.addEventListener("click", () => {
+    const job = state.jobs.find((j) => j.id === state.selectedJobId);
+    if (!job || !state.isAdmin) return;
+    if (job.visibility === "private" && !confirm("公开后所有访客均可查看原图和提示词，确认公开？"))
+      return;
+    closeLightbox();
+    void runAdminAction({
+      action: "set_visibility",
+      job_id: job.id,
+      visibility: job.visibility === "private" ? "public" : "private",
+    });
+  });
+  for (const el of document.querySelectorAll<HTMLInputElement>('input[name="visibility"]')) {
+    el.addEventListener("change", () => {
+      const hint = byId("privacyHint");
+      if (hint) hint.hidden = el.value !== "private";
+    });
+  }
   byId("btnLbDelete")?.addEventListener("click", () => {
-    if (!state.selectedJobId || !state.isAdmin) return;
+    if (!state.selectedJobId || !confirm("确定删除这幅作品？")) return;
     const id = state.selectedJobId;
     closeLightbox();
     void runAdminAction({ action: "delete_job", job_id: id });

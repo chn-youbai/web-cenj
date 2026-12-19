@@ -757,7 +757,7 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
         use_gdrive INTEGER NOT NULL DEFAULT 1,
         gdrive_root_folder_id TEXT NOT NULL DEFAULT '18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk',
         enable_tunnel INTEGER NOT NULL DEFAULT 0,
-        idle_timeout_min INTEGER NOT NULL DEFAULT 15,
+        idle_timeout_min INTEGER NOT NULL DEFAULT 10,
         auto_wake INTEGER NOT NULL DEFAULT 1,
         default_steps INTEGER NOT NULL DEFAULT 4,
         default_cfg REAL NOT NULL DEFAULT 1.5,
@@ -844,17 +844,46 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
       .run(),
   ]);
 
+  await db
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS sd_sessions (id TEXT PRIMARY KEY,expires INTEGER NOT NULL)",
+    )
+    .run();
   const migrations = [
+    "ALTER TABLE sd_jobs ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
+    "ALTER TABLE sd_jobs ADD COLUMN owner_hash TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN slot INTEGER DEFAULT NULL",
+    "ALTER TABLE sd_jobs ADD COLUMN lease TEXT DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN attempts INTEGER DEFAULT 0",
+    "ALTER TABLE sd_jobs ADD COLUMN last_progress INTEGER DEFAULT 0",
+    "ALTER TABLE sd_jobs ADD COLUMN archived INTEGER DEFAULT 0",
+    "ALTER TABLE sd_jobs ADD COLUMN retry_drive INTEGER DEFAULT 0",
+    "ALTER TABLE sd_jobs ADD COLUMN lora TEXT DEFAULT ''",
+    "ALTER TABLE sd_config ADD COLUMN paused INTEGER DEFAULT 0",
+    "ALTER TABLE sd_config ADD COLUMN user_limit INTEGER DEFAULT 5",
+    "ALTER TABLE sd_config ADD COLUMN queue_limit INTEGER DEFAULT 20",
+    "ALTER TABLE sd_config ADD COLUMN max_gpus INTEGER DEFAULT 2",
+    "ALTER TABLE sd_config ADD COLUMN aux_models TEXT DEFAULT ''",
+    "ALTER TABLE sd_worker ADD COLUMN gpu_count INTEGER DEFAULT 1",
+    "ALTER TABLE sd_worker ADD COLUMN week INTEGER DEFAULT 0",
+    "ALTER TABLE sd_worker ADD COLUMN online_ms INTEGER DEFAULT 0",
     "ALTER TABLE sd_config ADD COLUMN use_gdrive INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE sd_config ADD COLUMN gdrive_root_folder_id TEXT NOT NULL DEFAULT '18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk'",
     "ALTER TABLE sd_jobs ADD COLUMN gdrive_file_id TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE sd_jobs ADD COLUMN gdrive_meta_id TEXT NOT NULL DEFAULT ''",
   ];
+  const known = new Set<string>();
+  for (const table of ["sd_config", "sd_worker", "sd_jobs"]) {
+    const rows = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+    for (const row of rows.results) known.add(`${table}.${row.name}`);
+  }
   for (const sql of migrations) {
+    const parts = sql.split(" ");
+    if (known.has(`${parts[2]}.${parts[5]}`)) continue;
     try {
       await db.prepare(sql).run();
-    } catch {
-      // column already exists
+    } catch (err) {
+      if (!/duplicate column/i.test(String(err))) throw err;
     }
   }
 
@@ -862,6 +891,11 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
     db
       .prepare(
         "CREATE INDEX IF NOT EXISTS idx_sd_jobs_status_created ON sd_jobs(status, created_at)",
+      )
+      .run(),
+    db
+      .prepare(
+        "CREATE INDEX IF NOT EXISTS idx_sd_jobs_retry ON sd_jobs(retry_drive) WHERE retry_drive>0",
       )
       .run(),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_sd_jobs_created ON sd_jobs(created_at DESC)").run(),

@@ -873,3 +873,28 @@
     gap: 10px;
   }
 }
+
+[hidden] {
+  display: none !important;
+}
+.sd-visibility {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line, currentColor);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.sd-visibility label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 12px 4px 0;
+  cursor: pointer;
+}
+.sd-visibility input {
+  accent-color: var(--accent);
+}
+.sd-visibility legend {
+  padding-inline: 5px;
+  font-weight: 600;
+}

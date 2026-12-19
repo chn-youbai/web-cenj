@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
 """
 Web-Cenj Kaggle GPU Worker (ComfyUI + Stable Diffusion WebUI Forge + Google Drive + Optional Quick Tunnel)
 
 在 Kaggle 免费 GPU（T4 / P100）环境中运行：
-1. 启动后向 Cloudflare Pages (/api/sd) 上报心跳、拉取配置并换取短期 Google Drive Access Token
+1. 启动后向 Cloudflare Pages (/api/sd) 上报心跳、拉取配置并通过站点读取授权模型
 2. 模型加载优先级：/kaggle/input 本地挂载 → Google Drive (web-cenj-studio/models/checkpoints) → HuggingFace 直链（下载后自动回传缓存到 Google Drive）
 3. 自动同步 Google Drive 中的 LoRA (models/loras) 与 VAE (models/vae) 到 ComfyUI / SD Forge
 4. 轮询认领 D1 生图队列（支持文生图与 ComfyUI Workflow JSON），实时回报进度并回传成图至 /api/sd-image（自动存入 Google Drive outputs/）
@@ -26,8 +25,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 WORK_DIR = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path.cwd() / ".sd_work"
 MODELS_ROOT = WORK_DIR / "sd_models"
@@ -41,8 +42,6 @@ CLOUDFLARED_BIN = WORK_DIR / "cloudflared"
 COMFY_PORT = 8188
 FORGE_PORT = 7860
 
-DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
-DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
 
 FORGE_SAMPLER_MAP = {
     "euler": "Euler",
@@ -74,8 +73,8 @@ def resolve_worker_token() -> str:
         secret = client.get_secret("SD_WORKER_SECRET")
         if secret and str(secret).strip():
             return str(secret).strip()
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - Kaggle secret provider has runtime-specific exceptions
+        log(f"Worker token unavailable ({type(exc).__name__})")
     return ""
 
 
@@ -98,10 +97,10 @@ def query_gpu_info() -> tuple[str, int, int]:
         name = first[0].strip()
         if len(lines) > 1:
             name = f"{name} ×{len(lines)}"
-        used = int(float(first[1].strip())) if len(first) > 1 else 0
-        total = int(float(first[2].strip())) if len(first) > 2 else 0
+        used = sum(int(float(line.split(",")[1])) for line in lines)
+        total = sum(int(float(line.split(",")[2])) for line in lines)
         return (name, used, total)
-    except Exception:
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return ("CPU / 未检测到 GPU", 0, 0)
 
 
@@ -109,9 +108,13 @@ class ApiClient:
     def __init__(self, site_url: str, token: str) -> None:
         self.site_url = site_url.rstrip("/")
         self.token = token
+        self.slot = 0
+        self.lease = ""
 
     def post_sd(self, payload: dict[str, Any], timeout: int = 25) -> dict[str, Any]:
         url = f"{self.site_url}/api/sd"
+        if payload.get("action") in ("worker_progress", "worker_fail"):
+            payload = dict(payload, lease=self.lease)
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -125,7 +128,10 @@ class ApiClient:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
-            return json.loads(raw) if raw else {}
+            result = json.loads(raw) if raw else {}
+        if result.get("cancelled") and payload["action"] == "worker_progress":
+            raise Cancelled()
+        return result
 
     def upload_image(
         self,
@@ -147,6 +153,7 @@ class ApiClient:
                 "Content-Type": mime,
                 "X-SD-Worker-Token": self.token,
                 "X-SD-Job-Id": job_id,
+                "X-SD-Lease": self.lease,
                 "X-SD-Mime": mime,
                 "X-SD-Width": str(width),
                 "X-SD-Height": str(height),
@@ -161,57 +168,46 @@ class ApiClient:
             return json.loads(raw) if raw else {}
 
 
+class Cancelled(Exception):
+    pass
+
+
 class GDriveClient:
-    """使用从 Cloudflare /api/sd 换取的短期 Access Token 直接访问 Google Drive（绝不持有 Refresh Token）。"""
+    """Request only approved models. Google OAuth credentials stay on the server."""
 
     def __init__(self, api: ApiClient) -> None:
         self.api = api
-        self.enabled = False
-        self.access_token = ""
-        self.expires_at = 0.0
         self.folders: dict[str, str] = {}
+        self.files: dict[str, list[dict]] = {}
 
     def refresh(self) -> bool:
-        if self.enabled and self.access_token and time.time() < self.expires_at - 180:
+        if self.folders:
             return True
         try:
-            resp = self.api.post_sd({"action": "worker_gdrive_token"}, timeout=20)
-            if resp.get("status") == "ok" and resp.get("enabled") and resp.get("access_token"):
-                self.enabled = True
-                self.access_token = str(resp["access_token"])
-                ttl = int(resp.get("expires_in_sec") or 3000)
-                self.expires_at = time.time() + ttl
-                self.folders = dict(resp.get("folders") or {})
-                log("Google Drive short-lived access token acquired.")
+            resp = self.api.post_sd({"action": "worker_models", "folder": "checkpoints"})
+            if resp.get("enabled"):
+                self.folders = {key: key for key in ("checkpoints", "loras", "vae")}
+                self.files["checkpoints"] = resp.get("files", [])
                 return True
-        except Exception as exc:
-            log(f"Google Drive token unavailable (fallback to direct URL): {exc}")
-        self.enabled = False
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+            log(f"Model catalog unavailable: {exc}")
         return False
 
     def list_files(self, folder_id: str) -> list[dict[str, Any]]:
-        if not folder_id or not self.refresh():
-            return []
-        q = f"'{folder_id}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'"
-        url = (
-            f"{DRIVE_API_BASE}/files?q={urllib.parse.quote(q)}"
-            "&fields=files(id,name,size,modifiedTime)&pageSize=100"
-        )
-        req = urllib.request.Request(
-            url,
-            headers={"Authorization": f"Bearer {self.access_token}", "Accept": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return list(data.get("files") or [])
+        if folder_id not in self.files:
+            resp = self.api.post_sd({"action": "worker_models", "folder": folder_id})
+            self.files[folder_id] = resp.get("files", [])
+        return self.files[folder_id]
 
-    def download_file(self, file_id: str, dest: Path, state: "WorkerState", label: str) -> None:
-        if not self.refresh():
-            raise RuntimeError("Google Drive token expired")
+    def download_file(self, file_id: str, dest: Path, state: WorkerState, label: str) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".part")
-        url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(file_id)}?alt=media"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.access_token}"})
+        folder = next(key for key, files in self.files.items() if any(f["id"] == file_id for f in files))
+        req = urllib.request.Request(
+            self.api.site_url + "/api/sd",
+            data=json.dumps({"action": "worker_models", "folder": folder, "file_id": file_id}).encode(),
+            headers={"Content-Type": "application/json", "X-SD-Worker-Token": self.api.token},
+        )
         log(f"Downloading {label} from Google Drive ({file_id}) ...")
         with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
             total = int(resp.headers.get("Content-Length") or 0)
@@ -238,7 +234,7 @@ class GDriveClient:
         tmp.replace(dest)
         log(f"Downloaded from Google Drive: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} MB)")
 
-    def upload_resumable(self, src: Path, parent_id: str, state: "WorkerState") -> None:
+    def upload_resumable(self, src: Path, parent_id: str, state: WorkerState) -> None:
         """大文件（如 6GB SDXL 模型）断点续传回存到 Google Drive，供后续冷启动高速拉取。"""
         if not parent_id or not self.refresh() or not src.exists():
             return
@@ -247,19 +243,9 @@ class GDriveClient:
             return
         log(f"Caching {src.name} ({total_size / (1024 * 1024):.1f} MB) to Google Drive ...")
         state.set(status_message=f"正在将模型 {src.name} 缓存至 Google Drive…")
-        init_req = urllib.request.Request(
-            f"{DRIVE_UPLOAD_BASE}/files?uploadType=resumable",
-            data=json.dumps({"name": src.name, "parents": [parent_id]}).encode("utf-8"),
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {self.access_token}",
-                "Content-Type": "application/json; charset=UTF-8",
-                "X-Upload-Content-Type": "application/octet-stream",
-                "X-Upload-Content-Length": str(total_size),
-            },
-        )
-        with urllib.request.urlopen(init_req, timeout=30) as resp:
-            upload_url = resp.headers.get("Location")
+        upload_url = self.api.post_sd(
+            {"action": "worker_models", "operation": "cache", "name": src.name, "size": total_size}
+        ).get("url")
         if not upload_url:
             return
 
@@ -296,6 +282,7 @@ class GDriveClient:
 class WorkerState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.gpu_count = 1
         self.status = "starting"
         self.active_engine = "comfyui"
         self.loaded_model = ""
@@ -316,6 +303,7 @@ class WorkerState:
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             return {
+                "gpu_count": self.gpu_count,
                 "status": self.status,
                 "active_engine": self.active_engine,
                 "loaded_model": self.loaded_model,
@@ -328,13 +316,125 @@ class WorkerState:
             }
 
 
+def build_gateway(port: int, key: str, activity=None):
+    """Gate the native UI, including its websocket and API routes."""
+    import asyncio
+    import secrets
+
+    from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+
+    async def relay(src, dst):
+        async for message in src:
+            if message.type == WSMsgType.TEXT:
+                await dst.send_str(message.data)
+            elif message.type == WSMsgType.BINARY:
+                await dst.send_bytes(message.data)
+
+    async def handle(request):
+        if request.path == "/_studio" and request.method == "GET":
+            return web.Response(
+                content_type="text/html",
+                headers={"Cache-Control": "no-store"},
+                text="""
+            <script>
+            const body=location.hash.slice(1);
+            history.replaceState(null,"","/_studio");
+            fetch("/_studio",{method:"POST",body}).then(r=>{
+              if(r.ok) location.replace("/");
+              else document.body.textContent="请从画室管理面板重新打开";
+            })
+            </script>""",
+            )
+        if request.path == "/_studio" and request.method == "POST":
+            if not secrets.compare_digest(await request.read(), key.encode()):
+                raise web.HTTPForbidden()
+            response = web.Response(status=204)
+            response.set_cookie(
+                "studio_gate", key, secure=True, httponly=True, samesite="Strict", max_age=3600
+            )
+            return response
+        if not secrets.compare_digest(request.cookies.get("studio_gate", "").encode(), key.encode()):
+            raise web.HTTPForbidden()
+        if activity is not None and request.method == "POST":
+            activity[0] = time.monotonic()
+        target = f"http://127.0.0.1:{port}{request.raw_path}"
+        headers = {
+            k: v
+            for k, v in request.headers.items()
+            if k.lower() in ("content-type", "accept", "range", "if-none-match", "if-modified-since")
+        }
+        async with ClientSession(timeout=ClientTimeout(total=None), auto_decompress=False) as client:
+            if request.headers.get("Upgrade", "").lower() == "websocket":
+                async with client.ws_connect(target, max_msg_size=0) as remote:
+                    ws = web.WebSocketResponse(max_msg_size=0)
+                    await ws.prepare(request)
+                    tasks = [asyncio.create_task(relay(ws, remote)), asyncio.create_task(relay(remote, ws))]
+                    _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    return ws
+            async with client.request(
+                request.method,
+                target,
+                headers=headers,
+                data=request.content if request.can_read_body else None,
+                allow_redirects=False,
+            ) as upstream:
+                response = web.StreamResponse(
+                    status=upstream.status,
+                    headers={
+                        k: v
+                        for k, v in upstream.headers.items()
+                        if k.lower()
+                        not in (
+                            "connection",
+                            "transfer-encoding",
+                            "set-cookie",
+                            "keep-alive",
+                            "access-control-allow-origin",
+                        )
+                    },
+                )
+                response.headers["Cache-Control"] = "private, no-store"
+                await response.prepare(request)
+                async for buf in upstream.content.iter_any():
+                    await response.write(buf)
+                return response
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", handle)
+    return app
+
+
+def start_gateway(port: int, key: str, activity) -> int:
+    import asyncio
+
+    from aiohttp import web
+
+    loop = asyncio.new_event_loop()
+
+    async def start():
+        runner = web.AppRunner(build_gateway(port, key, activity), access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        return runner.addresses[0][1]
+
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    return asyncio.run_coroutine_threadsafe(start(), loop).result(timeout=10)
+
+
 class TunnelManager:
     """按需下载并动态启停 Cloudflare Quick Tunnel（trycloudflare.com）。"""
 
     def __init__(self, state: WorkerState) -> None:
         self.state = state
-        self.proc: Optional[subprocess.Popen[str]] = None
-        self.target_port: Optional[int] = None
+        self.proc: subprocess.Popen[str] | None = None
+        self.target_port: int | None = None
+        self.gateway_port: int | None = None
+        self.key = os.urandom(32).hex()
+        self.last_activity = [time.monotonic()]
 
     def ensure_binary(self) -> bool:
         if CLOUDFLARED_BIN.exists() and os.access(CLOUDFLARED_BIN, os.X_OK):
@@ -347,7 +447,7 @@ class TunnelManager:
             tmp.chmod(0o755)
             tmp.replace(CLOUDFLARED_BIN)
             return True
-        except Exception as exc:
+        except (OSError, HTTPException) as exc:
             log(f"Failed to download cloudflared: {exc}")
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
@@ -361,13 +461,19 @@ class TunnelManager:
             if not self.ensure_binary():
                 return
             log(f"Starting Cloudflare Quick Tunnel for 127.0.0.1:{port}")
+            if self.gateway_port is None:
+                try:
+                    self.gateway_port = start_gateway(port, self.key, self.last_activity)
+                except (ImportError, OSError, RuntimeError) as exc:
+                    log(f"Tunnel closed because authentication gateway is unavailable: {exc}")
+                    return
             self.target_port = port
             self.proc = subprocess.Popen(
                 [
                     str(CLOUDFLARED_BIN),
                     "tunnel",
                     "--url",
-                    f"http://127.0.0.1:{port}",
+                    f"http://127.0.0.1:{self.gateway_port}",
                     "--no-autoupdate",
                 ],
                 stdout=subprocess.DEVNULL,
@@ -389,7 +495,7 @@ class TunnelManager:
             if m:
                 url = m.group(1)
                 log(f"Cloudflare Quick Tunnel ready: {url}")
-                self.state.set(tunnel_url=url)
+                self.state.set(tunnel_url=f"{url}/_studio#{self.key}")
         if self.proc is proc:
             self.state.set(tunnel_url="")
 
@@ -399,17 +505,17 @@ class TunnelManager:
             try:
                 self.proc.terminate()
                 self.proc.wait(timeout=5)
-            except Exception:
+            except (OSError, subprocess.TimeoutExpired):
                 try:
                     self.proc.kill()
-                except Exception:
-                    pass
+                except OSError as err:
+                    log(f"Tunnel already stopped: {err}")
             self.proc = None
             self.target_port = None
         self.state.set(tunnel_url="")
 
 
-def find_local_kaggle_model(preferred_filename: str) -> Optional[Path]:
+def find_local_kaggle_model(preferred_filename: str) -> Path | None:
     input_root = Path("/kaggle/input")
     if not input_root.exists():
         return None
@@ -467,6 +573,8 @@ def ensure_checkpoint(
     url = (model_spec.get("url") or "").strip()
 
     # 1. 本地挂载 Kaggle Dataset（0 秒软链）
+    if Path(filename).name != filename or not filename.lower().endswith(".safetensors"):
+        raise ValueError("无效模型文件名")
     local_hit = find_local_kaggle_model(filename)
     if local_hit is not None:
         target = MODELS_DIR / local_hit.name
@@ -503,24 +611,23 @@ def ensure_checkpoint(
                 gdrive.download_file(str(matched["id"]), target_path, state, target_name)
                 state.set(loaded_model=target_name)
                 return target_path
-        except Exception as exc:
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             log(f"Google Drive checkpoint lookup/download failed, falling back to URL: {exc}")
 
     # 4. 直链下载（HuggingFace 等），并在 Google Drive 已启用时自动异步回传缓存
     if not url:
-        raise RuntimeError(
-            f"未在 Google Drive checkpoints/ 找到 {filename}，且未配置模型下载直链"
-        )
+        raise RuntimeError(f"未在 Google Drive checkpoints/ 找到 {filename}，且未配置模型下载直链")
 
     state.set(status_message=f"正在下载模型 {filename}…")
     download_with_progress(url, dest, state, filename)
     state.set(loaded_model=dest.name)
 
     if ckpt_folder:
+
         def cache_bg() -> None:
             try:
                 gdrive.upload_resumable(dest, ckpt_folder, state)
-            except Exception as exc:
+            except (OSError, HTTPException, ValueError, RuntimeError) as exc:
                 log(f"Background model cache to Google Drive skipped: {exc}")
 
         threading.Thread(target=cache_bg, daemon=True).start()
@@ -532,7 +639,7 @@ def sync_gdrive_aux_models(gdrive: GDriveClient, state: WorkerState) -> tuple[li
     """同步 Google Drive 中的 LoRA 与 VAE 文件到本地目录。"""
     loras: list[Path] = []
     vaes: list[Path] = []
-    if not gdrive.refresh():
+    if not state.config.get("aux_models") or not gdrive.refresh():
         return (loras, vaes)
 
     for key, target_dir, out_list in (
@@ -547,19 +654,19 @@ def sync_gdrive_aux_models(gdrive: GDriveClient, state: WorkerState) -> tuple[li
             for item in gdrive.list_files(folder_id):
                 name = str(item.get("name") or "")
                 fid = str(item.get("id") or "")
-                if not fid or not name.lower().endswith((".safetensors", ".pt", ".ckpt")):
+                if not fid or Path(name).name != name or not name.lower().endswith(".safetensors"):
                     continue
                 dest = target_dir / name
                 if not dest.exists():
                     gdrive.download_file(fid, dest, state, f"{key}/{name}")
                 out_list.append(dest)
-        except Exception as exc:
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             log(f"Sync {key} from Google Drive failed: {exc}")
 
     return (loras, vaes)
 
 
-def run_cmd(cmd: list[str], cwd: Optional[Path] = None, env: Optional[dict[str, str]] = None) -> None:
+def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     log("Running: " + " ".join(cmd))
     subprocess.check_call(cmd, cwd=str(cwd) if cwd else None, env=env)
 
@@ -580,10 +687,28 @@ def wait_http_ready(url: str, timeout_sec: int, proc: subprocess.Popen[Any]) -> 
             with urllib.request.urlopen(url, timeout=3) as resp:
                 if resp.status == 200:
                     return
-        except Exception:
-            pass
+        except (OSError, HTTPException):
+            time.sleep(2)
+            continue
         time.sleep(2)
     raise RuntimeError(f"等待渲染引擎就绪超时（{timeout_sec}s）")
+
+
+def engine_env(slot: int) -> dict[str, str]:
+    env = os.environ.copy()
+    for key in ("WEB_CENJ_WORKER_TOKEN", "SD_WORKER_SECRET", "KAGGLE_KEY", "KAGGLE_API_TOKEN"):
+        env.pop(key, None)
+    env["CUDA_VISIBLE_DEVICES"] = str(slot)
+    return env
+
+
+def wait_engine(url: str, timeout_sec: int, proc: subprocess.Popen[Any]) -> None:
+    try:
+        wait_http_ready(url, timeout_sec, proc)
+    except Exception:
+        if proc.poll() is None:
+            proc.kill()
+        raise
 
 
 def start_comfyui(
@@ -591,6 +716,7 @@ def start_comfyui(
     loras: list[Path],
     vaes: list[Path],
     state: WorkerState,
+    slot: int = 0,
 ) -> subprocess.Popen[Any]:
     if not (COMFY_DIR / "main.py").exists():
         state.set(status_message="正在拉取 ComfyUI 引擎…")
@@ -606,7 +732,7 @@ def start_comfyui(
         )
 
     req_file = COMFY_DIR / "requirements.txt"
-    if req_file.exists():
+    if slot == 0 and req_file.exists():
         state.set(status_message="正在安装 ComfyUI 轻量依赖（复用 Kaggle CUDA PyTorch）…")
         filtered_lines = []
         skip_prefixes = ("torch", "torchvision", "torchaudio", "xformers")
@@ -636,14 +762,23 @@ def start_comfyui(
             "--listen",
             "127.0.0.1",
             "--port",
-            str(COMFY_PORT),
+            str(COMFY_PORT + slot),
+            "--output-directory",
+            str(WORK_DIR / f"output-{slot}"),
+            "--temp-directory",
+            str(WORK_DIR / f"temp-{slot}"),
+            "--user-directory",
+            str(WORK_DIR / f"user-{slot}"),
+            "--database-url",
+            f"sqlite:///{WORK_DIR}/user-{slot}/comfy.db",
             "--disable-auto-launch",
             "--fp16-vae",
         ],
         cwd=str(COMFY_DIR),
+        env=engine_env(slot),
     )
-    wait_http_ready(f"http://127.0.0.1:{COMFY_PORT}/system_stats", timeout_sec=240, proc=proc)
-    log("ComfyUI is ready on 127.0.0.1:8188")
+    wait_engine(f"http://127.0.0.1:{COMFY_PORT + slot}/system_stats", timeout_sec=240, proc=proc)
+    log(f"ComfyUI ready on GPU {slot}, port {COMFY_PORT + slot}")
     return proc
 
 
@@ -652,6 +787,7 @@ def start_forge(
     loras: list[Path],
     vaes: list[Path],
     state: WorkerState,
+    slot: int = 0,
 ) -> subprocess.Popen[Any]:
     if not (FORGE_DIR / "launch.py").exists():
         state.set(status_message="正在拉取 Stable Diffusion WebUI Forge 引擎…")
@@ -673,19 +809,19 @@ def start_forge(
         symlink_force(p, FORGE_DIR / "models" / "VAE" / p.name)
 
     state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
-    env = os.environ.copy()
+    env = engine_env(slot)
     env["TORCH_COMMAND"] = "echo skip_torch_reinstall"
     env["COMMANDLINE_ARGS"] = (
-        f"--listen --port {FORGE_PORT} --api --skip-torch-cuda-test "
-        "--skip-version-check --no-download-sd-model --disable-safe-unpickle"
+        f"--port {FORGE_PORT + slot} --api --skip-torch-cuda-test --data-dir {WORK_DIR}/forge-{slot} --models-dir {FORGE_DIR}/models "
+        "--skip-version-check --no-download-sd-model"
     )
     proc = subprocess.Popen(
         [sys.executable, "launch.py"],
         cwd=str(FORGE_DIR),
         env=env,
     )
-    wait_http_ready(f"http://127.0.0.1:{FORGE_PORT}/sdapi/v1/sd-models", timeout_sec=600, proc=proc)
-    log("SD WebUI Forge is ready on 127.0.0.1:7860")
+    wait_engine(f"http://127.0.0.1:{FORGE_PORT + slot}/sdapi/v1/sd-models", timeout_sec=600, proc=proc)
+    log(f"Forge ready on GPU {slot}, port {FORGE_PORT + slot}")
     return proc
 
 
@@ -754,7 +890,22 @@ def execute_comfy_job(
     else:
         workflow = build_comfy_txt2img_workflow(job, ckpt_name, actual_seed)
 
-    base = f"http://127.0.0.1:{COMFY_PORT}"
+    if job.get("lora") and job.get("mode") != "workflow":
+        workflow["10"] = {
+            "class_type": "LoraLoader",
+            "inputs": {
+                "model": ["4", 0],
+                "clip": ["4", 1],
+                "lora_name": job["lora"],
+                "strength_model": 1.0,
+                "strength_clip": 1.0,
+            },
+        }
+        workflow["3"]["inputs"]["model"] = ["10", 0]
+        for node in ("6", "7"):
+            workflow[node]["inputs"]["clip"] = ["10", 1]
+
+    base = f"http://127.0.0.1:{COMFY_PORT + api.slot}"
     req_data = json.dumps({"prompt": workflow, "client_id": "web-cenj-worker"}).encode("utf-8")
     req = urllib.request.Request(
         f"{base}/prompt",
@@ -822,10 +973,13 @@ def execute_comfy_job(
                     "progress_text": "ComfyUI 渲染中…",
                 }
             )
-        except Exception:
-            pass
+        except Cancelled:
+            raise
+        except (OSError, HTTPException, ValueError) as exc:
+            log(f"Progress update unavailable: {exc}")
         time.sleep(1.5)
 
+    interrupt("comfyui", api.slot)
     raise RuntimeError("ComfyUI 渲染超时（>300s）")
 
 
@@ -836,7 +990,7 @@ def execute_forge_job(
     if job.get("mode") == "workflow":
         raise RuntimeError("当前运行引擎为 SD WebUI Forge，请切换为 ComfyUI 后再运行工作流 JSON")
 
-    base = f"http://127.0.0.1:{FORGE_PORT}"
+    base = f"http://127.0.0.1:{FORGE_PORT + api.slot}"
     steps = int(job.get("steps") or 4)
     cfg = float(job.get("cfg") if job.get("cfg") is not None else 1.0)
     width = int(job.get("width") or 768)
@@ -868,8 +1022,11 @@ def execute_forge_job(
                         "progress_text": text,
                     }
                 )
-            except Exception:
-                pass
+            except Cancelled:
+                interrupt("forge", api.slot)
+                return
+            except (OSError, HTTPException, ValueError) as exc:
+                log(f"Progress update unavailable: {exc}")
             stop_poll.wait(1.5)
 
     poller = threading.Thread(target=poll_progress, daemon=True)
@@ -887,6 +1044,8 @@ def execute_forge_job(
             "scheduler": "SGM Uniform" if steps <= 8 else "Karras",
             "batch_size": 1,
         }
+        if job.get("lora"):
+            payload["prompt"] += f" <lora:{Path(job['lora']).stem}:1>"
         req = urllib.request.Request(
             f"{base}/sdapi/v1/txt2img",
             data=json.dumps(payload).encode("utf-8"),
@@ -907,12 +1066,12 @@ def execute_forge_job(
         info = json.loads(result.get("info") or "{}")
         if isinstance(info.get("seed"), int):
             actual_seed = info["seed"]
-    except Exception:
-        pass
+    except (TypeError, ValueError, AttributeError) as exc:
+        log(f"Using requested seed: {exc}")
     return (img_bytes, "image/png", width, height, actual_seed)
 
 
-def send_heartbeat(api: ApiClient, state: WorkerState) -> Optional[dict[str, Any]]:
+def send_heartbeat(api: ApiClient, state: WorkerState) -> dict[str, Any] | None:
     snap = state.snapshot()
     gpu_name, vram_used, vram_total = query_gpu_info()
     try:
@@ -921,6 +1080,7 @@ def send_heartbeat(api: ApiClient, state: WorkerState) -> Optional[dict[str, Any
                 "action": "worker_heartbeat",
                 "status": snap["status"],
                 "active_engine": snap["active_engine"],
+                "gpu_count": snap["gpu_count"],
                 "gpu_name": gpu_name,
                 "vram_used_mb": vram_used,
                 "vram_total_mb": vram_total,
@@ -941,9 +1101,59 @@ def send_heartbeat(api: ApiClient, state: WorkerState) -> Optional[dict[str, Any
                 idle_timeout_min=int(cfg.get("idle_timeout_min") or 15),
             )
             return resp
-    except Exception as exc:
+    except (OSError, HTTPException, ValueError, RuntimeError) as exc:
         log(f"Heartbeat error: {exc}")
     return None
+
+
+def gpu_count(config: dict) -> int:
+    try:
+        lines = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"], text=True, timeout=5
+        ).splitlines()
+        return max(1, min(2, int(config.get("max_gpus", 2)), len(lines)))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 1
+
+
+def interrupt(engine: str, slot: int) -> None:
+    port, path = (FORGE_PORT, "/sdapi/v1/interrupt") if engine == "forge" else (COMFY_PORT, "/interrupt")
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port + slot}{path}", data=b"{}", timeout=5):
+            pass
+    except (OSError, HTTPException) as exc:
+        log(f"Interrupt failed: {exc}")
+
+
+def render(engine: str, model: Path, api: ApiClient, job: dict) -> None:
+    start = time.monotonic()
+    try:
+        if engine == "forge":
+            result = execute_forge_job(job, api)
+        else:
+            result = execute_comfy_job(job, model.name, api)
+        duration = int((time.monotonic() - start) * 1000)
+        for attempt in range(3):
+            try:
+                api.upload_image(job["id"], *result, model.name, duration)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (404, 409):
+                    return
+                if exc.code < 500 or attempt == 2:
+                    raise
+            except (OSError, TimeoutError):
+                if attempt == 2:
+                    raise
+            time.sleep(2**attempt)
+    except Cancelled:
+        interrupt(engine, api.slot)
+    except Exception as exc:  # noqa: BLE001 - isolate failures between GPU jobs
+        log(f"GPU {api.slot} job failed: {exc}")
+        try:
+            api.post_sd({"action": "worker_fail", "job_id": job["id"], "error_message": str(exc)[:480]})
+        except (OSError, HTTPException, ValueError) as err:
+            log(f"Failed to report job status: {err}")
 
 
 def main() -> None:
@@ -960,7 +1170,7 @@ def main() -> None:
     gdrive = GDriveClient(api)
     state = WorkerState()
     tunnel = TunnelManager(state)
-    engine_proc: Optional[subprocess.Popen[Any]] = None
+    processes: list[subprocess.Popen[Any]] = []
     shutdown_event = threading.Event()
 
     def handle_signal(_sig: int, _frame: Any) -> None:
@@ -978,7 +1188,11 @@ def main() -> None:
     cfg = init_resp.get("config") or {}
     engine = "forge" if cfg.get("engine") == "forge" else "comfyui"
     model_spec = init_resp.get("model") or {}
-    state.set(active_engine=engine, status_message=f"正在准备 {engine.upper()} 引擎与 Google Drive 模型…")
+    state.set(
+        config=cfg,
+        active_engine=engine,
+        status_message=f"正在准备 {engine.upper()} 引擎与 Google Drive 模型…",
+    )
 
     # 2. 后台持续心跳线程
     def heartbeat_loop() -> None:
@@ -992,116 +1206,78 @@ def main() -> None:
     try:
         model_path = ensure_checkpoint(model_spec, gdrive, state)
         loras, vaes = sync_gdrive_aux_models(gdrive, state)
-        if engine == "forge":
-            engine_proc = start_forge(model_path, loras, vaes, state)
-            engine_port = FORGE_PORT
-        else:
-            engine_proc = start_comfyui(model_path, loras, vaes, state)
-            engine_port = COMFY_PORT
+        start = start_forge if engine == "forge" else start_comfyui
+        port = FORGE_PORT if engine == "forge" else COMFY_PORT
+        for slot in range(gpu_count(cfg)):
+            if shutdown_event.is_set() or state.snapshot()["stop_requested"]:
+                return
+            try:
+                (WORK_DIR / f"user-{slot}").mkdir(exist_ok=True)
+                processes.append(start(model_path, loras, vaes, state, slot))
+            except Exception as exc:
+                if not processes:
+                    raise
+                log(f"Second GPU unavailable, continuing on one card: {exc}")
+                break
 
-        last_activity = time.time()
         state.set(
             status="ready",
             loaded_model=model_path.name,
-            status_message=f"{'SD WebUI Forge' if engine == 'forge' else 'ComfyUI'} 已就绪（LoRA {len(loras)} / VAE {len(vaes)}），等待任务",
+            gpu_count=len(processes),
+            status_message=f"{len(processes)} 路 GPU 已就绪",
         )
         send_heartbeat(api, state)
-
-        # 3. 主循环：动态维护 Tunnel + 消费队列 + 空闲自动休眠
-        while not shutdown_event.is_set():
-            snap = state.snapshot()
-
-            if snap["stop_requested"]:
-                log("Stop requested by admin. Shutting down cleanly.")
-                break
-
-            if engine_proc.poll() is not None:
-                raise RuntimeError(f"底层引擎意外退出（code {engine_proc.returncode}）")
-
-            tunnel.sync(bool(snap["tunnel_requested"]), engine_port)
-
-            idle_sec = time.time() - last_activity
-            timeout_sec = max(5, int(snap["idle_timeout_min"])) * 60
-            effective_timeout = max(timeout_sec, 1800) if snap["tunnel_requested"] else timeout_sec
-            remain_min = max(0, int((effective_timeout - idle_sec + 59) // 60))
-
-            if idle_sec >= effective_timeout:
-                log(f"Idle timeout reached ({effective_timeout}s). Auto-shutting down to save GPU quota.")
-                break
-
-            try:
-                claim = api.post_sd({"action": "worker_claim"}, timeout=20)
-            except Exception as exc:
-                log(f"Claim error: {exc}")
-                time.sleep(4)
-                continue
-
-            if claim.get("stop_requested"):
-                state.set(stop_requested=True)
-                continue
-
-            if "tunnel_requested" in claim:
-                state.set(tunnel_requested=bool(claim["tunnel_requested"]))
-
-            job = claim.get("job")
-            if not job:
+        last_activity = time.monotonic()
+        tasks = {}
+        with ThreadPoolExecutor(max_workers=len(processes)) as executor:
+            while not shutdown_event.is_set():
+                snap = state.snapshot()
+                for slot, (task, _) in list(tasks.items()):
+                    if task.done():
+                        task.result()
+                        tasks.pop(slot)
+                        last_activity = time.monotonic()
+                if snap["stop_requested"] and not tasks:
+                    break
+                if any(proc.poll() is not None for proc in processes):
+                    raise RuntimeError("推理引擎意外退出")
+                # With two GPUs, drain card 0 before handing it to the native UI.
+                reserved = bool(snap["tunnel_requested"]) and len(processes) > 1
+                tunnel.sync(bool(snap["tunnel_requested"]) and (not reserved or 0 not in tasks), port)
+                for slot in range(len(processes)):
+                    if slot in tasks or snap["stop_requested"] or (reserved and slot == 0):
+                        continue
+                    try:
+                        claim = api.post_sd({"action": "worker_claim", "slot": slot}, timeout=15)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code == 401:
+                            shutdown_event.set()
+                            break
+                        log(f"GPU {slot} claim failed: {exc}")
+                        continue
+                    except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+                        log(f"GPU {slot} connection failed: {exc}")
+                        continue
+                    if claim.get("stop_requested"):
+                        state.set(stop_requested=True)
+                        break
+                    job = claim.get("job")
+                    if job:
+                        client = ApiClient(site_url, token)
+                        client.slot, client.lease = slot, job["lease"]
+                        future = executor.submit(render, engine, model_path, client, job)
+                        tasks[slot] = (future, job["id"])
+                timeout = max(30 if snap["tunnel_requested"] else 5, int(snap["idle_timeout_min"])) * 60
+                if tunnel.proc and tunnel.proc.poll() is None:
+                    last_activity = max(last_activity, tunnel.last_activity[0])
+                if not tasks and time.monotonic() - last_activity >= timeout:
+                    break
                 state.set(
-                    status="ready",
-                    current_job_id="",
-                    status_message=f"待命中 · 约 {remain_min} 分钟无任务自动休眠",
+                    status="busy" if tasks else "ready",
+                    current_job_id=next((entry[1] for entry in tasks.values()), ""),
+                    status_message=f"{len(processes)} 路 GPU · {len(tasks)} 个任务运行中",
                 )
-                time.sleep(3)
-                continue
-
-            job_id = str(job["id"])
-            last_activity = time.time()
-            state.set(
-                status="busy",
-                current_job_id=job_id,
-                status_message=f"正在渲染任务 {job_id}…",
-            )
-            log(
-                f"Claimed job {job_id} ({job.get('mode')}, {job.get('width')}x{job.get('height')}, {job.get('steps')} steps)"
-            )
-
-            started = time.time()
-            try:
-                if engine == "forge":
-                    img_bytes, mime, w, h, seed = execute_forge_job(job, api)
-                else:
-                    img_bytes, mime, w, h, seed = execute_comfy_job(job, model_path.name, api)
-
-                duration_ms = int((time.time() - started) * 1000)
-                upload_res = api.upload_image(
-                    job_id=job_id,
-                    image_bytes=img_bytes,
-                    mime=mime,
-                    width=w,
-                    height=h,
-                    seed=seed,
-                    model_name=model_path.name,
-                    duration_ms=duration_ms,
-                )
-                storage = upload_res.get("storage", "d1")
-                log(
-                    f"Completed job {job_id} in {duration_ms}ms ({len(img_bytes)} bytes, storage={storage})"
-                )
-                last_activity = time.time()
-                state.set(status="ready", current_job_id="", status_message="渲染完成，继续待命")
-            except Exception as job_err:
-                log(f"Job {job_id} failed: {job_err}")
-                try:
-                    api.post_sd(
-                        {
-                            "action": "worker_fail",
-                            "job_id": job_id,
-                            "error_message": str(job_err)[:480],
-                        }
-                    )
-                except Exception:
-                    pass
-                last_activity = time.time()
-                state.set(status="ready", current_job_id="", status_message="任务渲染失败，继续待命")
+                shutdown_event.wait(2)
 
     except Exception as fatal_err:
         log(f"Fatal worker error: {fatal_err}")
@@ -1111,16 +1287,14 @@ def main() -> None:
     finally:
         shutdown_event.set()
         tunnel.stop()
-        if engine_proc is not None and engine_proc.poll() is None:
-            log("Stopping diffusion engine process...")
-            try:
-                engine_proc.terminate()
-                engine_proc.wait(timeout=8)
-            except Exception:
+        hb_thread.join(timeout=26)
+        for proc in processes:
+            if proc.poll() is None:
+                proc.terminate()
                 try:
-                    engine_proc.kill()
-                except Exception:
-                    pass
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
         if state.snapshot()["status"] != "error":
             state.set(
                 status="offline",

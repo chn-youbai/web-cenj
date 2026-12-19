@@ -98,3 +98,16 @@ describe("EdgeOne 共享云端数据", () => {
     }
   });
 });
+
+it("仅为画室转发管理员会话", async () => {
+  const cookie = "sd_admin=12345678-aaaa-bbbb-cccc-123456789abc";
+  const upstream = vi.fn(async (_url: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get("Cookie")).toBe(cookie);
+    return new Response("ok", { headers: { "Set-Cookie": `${cookie}; HttpOnly; Secure` } });
+  });
+  vi.stubGlobal("fetch", upstream);
+  for (const path of ["/api/sd", "/api/sd-image?id=test"]) {
+    const res = await proxy(path, { headers: { Cookie: `other=1; ${cookie}; ignored=3` } });
+    expect(res.headers.get("Set-Cookie")).toContain(cookie);
+  }
+});
