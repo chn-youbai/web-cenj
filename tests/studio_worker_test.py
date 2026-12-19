@@ -14,6 +14,52 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_engine_plan(self):
+        cfg = {"split_engines": True}
+        self.assertEqual(worker.engine_plan(cfg, 2), [("comfyui", 1), ("forge", 0)])
+        self.assertEqual(worker.engine_plan(cfg, 1), [("comfyui", 0)])
+        cfg["engine"] = "forge"
+        self.assertEqual(worker.engine_plan(cfg, 2), [("forge", 0), ("comfyui", 1)])
+
+    def test_black_image_is_rejected(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        for value in [0, 1]:
+            buf = BytesIO()
+            Image.new("RGB", (16, 16), (value, 0, 0)).save(buf, "PNG")
+            if value:
+                worker.check_image(buf.getvalue())
+            else:
+                with self.assertRaisesRegex(ValueError, "纯黑"):
+                    worker.check_image(buf.getvalue())
+
+    def test_native_sync(self):
+        import tempfile
+
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "WORK_DIR", Path(tmp)):
+            api = MagicMock()
+            api.post_sd.return_value = {
+                "settings": {"workflows/demo.json": {"nodes": []}, "workflows/../../bad.json": {}}
+            }
+            backup = worker.NativeBackup(api, "comfyui", 1)
+            backup.restore()
+            self.assertTrue((backup.root / "workflows/demo.json").exists())
+            self.assertFalse((backup.root.parent / "bad.json").exists())
+            (backup.root / "comfy.settings.json").write_text('{"api_key":"private","theme":"dark"}')
+            (backup.images / "_studio_queue").mkdir(parents=True)
+            for name in ("a.png", "_studio_queue/a.png"):
+                Image.new("RGB", (8, 8), "white").save(backup.images / name)
+            backup.sync(final=True)
+            backup.sync(final=True)
+            calls = [c.args[0] for c in api.post_sd.call_args_list]
+            self.assertEqual([c["operation"] for c in calls], ["load", "save", "image"])
+            self.assertEqual(calls[1]["settings"]["comfy.settings.json"], {"theme": "dark"})
+            self.assertTrue(calls[2]["name"].endswith(".png"))
+
     def test_detection_and_device_isolation(self):
         with patch.object(worker.subprocess, "check_output", return_value="0\n1\n"):
             self.assertEqual(worker.gpu_count({}), 2)
@@ -60,6 +106,7 @@ class WorkerTests(unittest.TestCase):
             patch.object(worker, "ensure_checkpoint", return_value=Path("model.safetensors")),
             patch.object(worker, "start_comfyui", return_value=proc),
             patch.object(worker, "execute_comfy_job", execute),
+            patch.object(worker, "check_image"),
             patch.object(worker.ApiClient, "post_sd", request),
             patch.object(worker.ApiClient, "upload_image", upload),
             patch.object(worker.signal, "signal"),
@@ -103,6 +150,7 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(py_path, str(tmp_path / "forge-venv" / "bin" / "python"))
                 self.assertTrue((tmp_path / "forge-venv" / ".forge_py310_ready").exists())
                 self.assertTrue(any("3.10" in c for c in calls))
+                self.assertTrue(any("joblib" in c for c in calls))
                 # Second call reuses existing venv without running commands
                 calls.clear()
                 self.assertEqual(worker.ensure_forge_python(state), py_path)
@@ -138,6 +186,20 @@ class TunnelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.post("/_studio", data=b"wrong")).status, 403)
             result = await client.post("/_studio", data=b"test")
             self.assertEqual(result.status, 204)
+            self.assertIn("SameSite=Strict", result.headers["Set-Cookie"])
+            embedded = await client.post("/_studio", data=b"test", headers={"X-Studio-Embed": "1"})
+            self.assertIn("SameSite=None; Partitioned", embedded.headers["Set-Cookie"])
+            self.assertEqual(
+                (await client.get("/_studio/check", headers={"Cookie": "studio_gate=test"})).status, 204
+            )
+            self.assertEqual(
+                (
+                    await client.get(
+                        "/ws", headers={"Cookie": "studio_gate=test", "Origin": "https://evil.invalid"}
+                    )
+                ).status,
+                403,
+            )
             async with client.ws_connect("/ws", headers={"Cookie": "studio_gate=test"}) as ws:
                 await ws.send_str("test")
                 self.assertEqual(await ws.receive_str(), "test")

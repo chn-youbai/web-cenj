@@ -175,6 +175,8 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
             engine: "forge",
             model_preset: "sdxl_lightning",
             enable_tunnel: true,
+            max_gpus: 2,
+            split_engines: true,
             idle_timeout_min: 20,
           }),
         }),
@@ -185,6 +187,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     const adminBody = (await adminResp.json()) as SdActionResponse;
     expect(adminBody.config?.engine).toBe("forge");
     expect(adminBody.config?.enable_tunnel).toBe(true);
+    expect(adminBody.config?.split_engines).toBe(true);
     expect(adminBody.config?.idle_timeout_min).toBe(20);
   });
 
@@ -226,6 +229,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     const token = JSON.parse(fetchMock.mock.calls[0]?.[1].body).text.match(
       /SESSION_TOKEN = "([^"]+)"/,
     )[1];
+    await send(env, { action: "toggle_tunnel", enable_tunnel: true }, admin);
     // 2. Worker 上报心跳（含 Tunnel URL）
     const hbResp = await postSd(
       makeCtx(
@@ -243,6 +247,8 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
             vram_used_mb: 5120,
             vram_total_mb: 15360,
             loaded_model: "sd_xl_turbo_1.0_fp16.safetensors",
+            gpu_count: 2,
+            secondary_url: `https://second-abc.trycloudflare.com/_studio#${"a".repeat(64)}`,
             tunnel_url: "https://demo-abc.trycloudflare.com",
             status_message: "待命中",
           }),
@@ -259,6 +265,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(guestGet.worker.status).toBe("ready");
     expect(guestGet.worker.tunnel_available).toBe(true);
     expect(guestGet.worker.tunnel_url).toBeUndefined();
+    expect(guestGet.worker.secondary_url).toBeUndefined();
 
     const adminGet = (await (
       await getSd(
@@ -271,6 +278,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
       )
     ).json()) as SdStatusResponse;
     expect(adminGet.is_admin).toBe(true);
+    expect(adminGet.worker.secondary_url).toContain("second-abc.trycloudflare.com");
     expect(adminGet.worker.tunnel_url).toBe("https://demo-abc.trycloudflare.com");
 
     // 4. Worker 认领任务并上传成图二进制到 /api/sd-image
@@ -319,6 +327,62 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(imgResp.headers.get("Content-Type")).toBe("image/png");
     const received = new Uint8Array(await imgResp.arrayBuffer());
     expect(Array.from(received)).toEqual(Array.from(pngHeader));
+  });
+
+  it("keeps native backups worker-only and in the dedicated Drive folder", async () => {
+    clearGDriveCaches();
+    const { env } = createMockSdEnv({
+      GDRIVE_CLIENT_ID: "mock",
+      GDRIVE_CLIENT_SECRET: "mock",
+      GDRIVE_REFRESH_TOKEN: "mock",
+    });
+    const api = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const path = decodeURIComponent(String(input));
+      if (path.includes("oauth2.googleapis.com"))
+        return Response.json({ access_token: "mock", expires_in: 3600 });
+      if (path.includes("name = 'native'"))
+        return Response.json({ files: [{ id: "native-folder" }] });
+      if (path.includes("'native-folder' in parents"))
+        return Response.json({
+          files: path.includes("forge-settings.json") ? [{ id: "prefs", size: "32" }] : [],
+        });
+      if (path.includes("/files/prefs?alt=media"))
+        return Response.json({ "config.json": { theme: "dark" } });
+      if (path.includes("/files/prefs?uploadType=media") && init?.method === "PATCH")
+        return Response.json({ id: "prefs" });
+      if (path.includes("uploadType=multipart")) return Response.json({ id: "output" });
+      throw new Error("unexpected drive request");
+    });
+    vi.stubGlobal("fetch", api);
+    const base = { action: "worker_native", operation: "load", engine: "forge" };
+    expect((await send(env, base)).status).toBe("error");
+    expect(
+      (await send(env, { ...base, operation: "image", name: "../unsafe", data: "AA==" }, worker))
+        .status,
+    ).toBe("error");
+    expect(api).not.toHaveBeenCalled();
+    expect(await send(env, base, worker)).toEqual({
+      status: "ok",
+      settings: { "config.json": { theme: "dark" } },
+    });
+    expect(
+      (
+        await send(
+          env,
+          { ...base, operation: "save", settings: { "config.json": { theme: "light" } } },
+          worker,
+        )
+      ).status,
+    ).toBe("ok");
+    expect(
+      (
+        await send(
+          env,
+          { ...base, operation: "image", name: `${"b".repeat(64)}.png`, data: "iVBORw0KGgo=" },
+          worker,
+        )
+      ).status,
+    ).toBe("ok");
   });
 
   it("stores and streams AI Studio outputs via Google Drive when GDRIVE_* secrets are configured", async () => {
