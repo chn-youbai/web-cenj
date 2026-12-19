@@ -68,7 +68,19 @@
     </section>
 
     <!-- 主工作台：左创作面板 + 右队列与作品墙 -->
-    <div class="sd-workspace">
+    <section id="nativeBar" class="sd-native-bar" aria-label="画室界面" hidden>
+      <button type="button" class="sd-btn sd-btn-ghost" id="native-simple" aria-pressed="true">简易模式</button>
+      <button type="button" class="sd-btn sd-btn-ghost" id="native-forge" disabled>SD WebUI Forge</button>
+      <button type="button" class="sd-btn sd-btn-ghost" id="native-comfyui" disabled>ComfyUI</button>
+      <button type="button" class="sd-btn sd-btn-ghost" id="nativeFull" hidden>全屏</button>
+      <a id="nativeWindow" class="sd-btn sd-btn-accent" target="_blank" rel="noopener noreferrer" hidden>独立窗口 ↗</a>
+      <span class="sd-form-note" id="nativeHint"></span>
+    </section>
+    <section id="nativePanel" aria-label="原生工作台" hidden>
+      <iframe title="SD WebUI Forge" id="frame-forge" referrerpolicy="no-referrer" allowfullscreen hidden></iframe>
+      <iframe title="ComfyUI" id="frame-comfyui" referrerpolicy="no-referrer" allowfullscreen hidden></iframe>
+    </section>
+    <div class="sd-workspace" id="simpleWorkspace">
       <!-- 左侧：全员开放创作面板 -->
       <aside class="sd-composer" aria-label="生图参数面板">
         <div class="sd-panel-head">
@@ -376,7 +388,9 @@
 
         <div class="sd-field">
           <label for="cfgGPU">并行显卡上限（重启算力生效）</label>
-          <select class="sd-select" id="cfgGPU"><option value="1" selected>单卡（排队更快）</option><option value="2">自动 · 最多 2 张</option></select>
+          <select class="sd-select" id="cfgGPU"><option value="1" selected>单卡（排队更快）</option><option value="2">双卡 · 同一引擎</option><option value="split">双引擎 · Forge + ComfyUI</option></select>
+          <p class="sd-form-note">双引擎使用 GPU 0 运行 Forge，GPU 1 运行 ComfyUI。简易任务与主引擎共享显卡。只有单卡时保留主引擎。开启混合模式后可在画室切换原生界面。</p>
+          <p class="sd-form-note">开启 Drive 后，原生输出图、设置及已保存的工作流同步至 native/，不进作品墙。请保持目录私密，避免在工作流内填写密钥。</p>
           <label for="cfgAux">启动时加载的模型，每行一个，仅支持 safetensors</label>
           <textarea id="cfgAux" class="sd-input" rows="3" placeholder="loras/style.safetensors&#10;vae/example.safetensors&#10;controlnet/canny.safetensors"></textarea>
           <label for="cfgUserLimit">每个浏览器最多排队（含运行中）</label>

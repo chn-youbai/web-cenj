@@ -166,7 +166,55 @@ function setSize(width: number, height: number): void {
   }
 }
 
+let nativeMode: SdEngine | "simple" = "simple";
+function renderNative() {
+  const bar = byId("nativeBar");
+  const workspace = byId("simpleWorkspace");
+  const panel = byId("nativePanel");
+  const link = byId<HTMLAnchorElement>("nativeWindow");
+  const hint = byId("nativeHint");
+  if (!bar || !workspace || !panel || !link || !hint) return;
+  const w = state.worker;
+  const enabled = Boolean(state.isAdmin && w?.tunnel_requested);
+  bar.hidden = !enabled;
+  if (!enabled) nativeMode = "simple";
+  const primary = w?.active_engine || state.config?.engine;
+  let url = "";
+  for (const kind of ["forge", "comfyui"] as const) {
+    const endpoint = enabled && w ? (primary === kind ? w.tunnel_url : w.secondary_url) : "";
+    const btn = byId<HTMLButtonElement>(`native-${kind}`);
+    const frame = byId<HTMLIFrameElement>(`frame-${kind}`);
+    if (!btn || !frame) continue;
+    btn.disabled = !endpoint;
+    btn.setAttribute("aria-pressed", String(nativeMode === kind));
+    frame.hidden = nativeMode !== kind || !endpoint;
+    if (!endpoint) frame.removeAttribute("src");
+    else if (nativeMode === kind) {
+      url = endpoint;
+      if (frame.getAttribute("src") !== url) frame.src = url;
+    }
+  }
+  byId("native-simple")?.setAttribute("aria-pressed", String(nativeMode === "simple"));
+  panel.hidden = nativeMode === "simple";
+  workspace.hidden = !panel.hidden;
+  if (url) link.href = url;
+  else link.removeAttribute("href");
+  link.hidden = !url || panel.hidden;
+  const full = byId("nativeFull");
+  if (full) full.hidden = link.hidden;
+  hint.textContent =
+    !w?.tunnel_available || (!panel.hidden && !url)
+      ? "等待原生界面连接，隧道就绪后自动更新。"
+      : panel.hidden
+        ? state.config?.split_engines && w.gpu_count < 2
+          ? "当前只有主引擎可用。"
+          : "切换界面会保留当前会话，请在休眠前保存工作流。"
+        : "若浏览器限制内嵌登录，请用独立窗口。临时隧道可能影响实时进度。";
+  if (!enabled && document.fullscreenElement === panel) void document.exitFullscreen();
+}
+
 function renderWorkerStatus(): void {
+  renderNative();
   const worker = state.worker;
   const cfg = state.config;
   if (!worker || !cfg) return;
@@ -241,6 +289,7 @@ function renderWorkerStatus(): void {
         tunnelBtnText.textContent = `打开原生 ${displayEngine}`;
       }
     } else {
+      tunnelBtn.removeAttribute("href");
       tunnelBtn.hidden = true;
     }
   }
@@ -422,7 +471,7 @@ function populateConfigModal(): void {
       ? "✅ 已保存 Key（留空保留不变，填新值覆盖）"
       : "粘贴 kaggle.json 中的 key";
   }
-  setVal("cfgGPU", cfg.max_gpus);
+  setVal("cfgGPU", cfg.split_engines ? "split" : cfg.max_gpus);
   setVal("cfgUserLimit", cfg.user_limit);
   setVal("cfgQueueLimit", cfg.queue_limit);
   setVal("cfgAux", cfg.aux_models);
@@ -742,7 +791,8 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
         paused: isChecked("cfgPaused"),
         user_limit: Number(getVal("cfgUserLimit")),
         queue_limit: Number(getVal("cfgQueueLimit")),
-        max_gpus: Number(getVal("cfgGPU")),
+        max_gpus: getVal("cfgGPU") === "split" ? 2 : Number(getVal("cfgGPU")),
+        split_engines: getVal("cfgGPU") === "split",
         aux_models: getVal("cfgAux"),
         engine: getVal("cfgEngineSelect"),
         model_preset: getVal("cfgPresetSelect"),
@@ -891,6 +941,25 @@ async function runAdminAction(
 }
 
 function bindEvents(): void {
+  for (const mode of ["simple", "forge", "comfyui"] as const) {
+    byId(`native-${mode}`)?.addEventListener("click", () => {
+      nativeMode = mode;
+      renderNative();
+    });
+  }
+  byId("cfgGPU")?.addEventListener("change", () => {
+    const box = byId<HTMLInputElement>("cfgEnableTunnel");
+    if (box && byId<HTMLSelectElement>("cfgGPU")?.value === "split") box.checked = true;
+  });
+  byId("nativeFull")?.addEventListener("click", async () => {
+    try {
+      const panel = byId("nativePanel");
+      if (!panel?.requestFullscreen) throw new Error();
+      await panel.requestFullscreen();
+    } catch {
+      showToast("当前浏览器不支持全屏，请使用独立窗口");
+    }
+  });
   const nickInput = byId<HTMLInputElement>("nicknameInput");
   if (nickInput) {
     nickInput.value = getStorageItem(NICKNAME_KEY) || "";

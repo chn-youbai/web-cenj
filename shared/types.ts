@@ -757,6 +757,7 @@ export interface SdConfig {
   user_limit: number;
   queue_limit: number;
   max_gpus: number;
+  split_engines: boolean;
   aux_models: string;
   engine: SdEngine;
   model_preset: SdModelPresetId;
@@ -788,6 +789,7 @@ export interface SdWorkerState {
   loaded_model: string;
   tunnel_available: boolean;
   tunnel_url?: string;
+  secondary_url?: string;
   status_message: string;
   current_job_id: string;
   kaggle_status: string;

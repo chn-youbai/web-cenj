@@ -20,6 +20,7 @@ import {
   getGDriveAccessToken,
   getGDriveCredentials,
   listGDriveFolderFiles,
+  nativeDriveFile,
 } from "../_lib/gdrive";
 import { getErrorMessage, noContentOptions, noStoreJsonResponse, readJsonBody } from "../_lib/http";
 import {
@@ -68,6 +69,7 @@ interface SdConfigRow {
   user_limit: number;
   queue_limit: number;
   max_gpus: number;
+  split_engines: number;
   aux_models: string;
   engine: string;
   model_preset: string;
@@ -98,6 +100,7 @@ interface SdWorkerRow {
   vram_total_mb: number;
   loaded_model: string;
   tunnel_url: string;
+  secondary_url: string;
   status_message: string;
   current_job_id: string;
   kaggle_status: string;
@@ -191,6 +194,7 @@ function mapConfigRow(row: SdConfigRow | null): SdConfig {
     user_limit: row?.user_limit || 5,
     queue_limit: row?.queue_limit || 20,
     max_gpus: row?.max_gpus || 1,
+    split_engines: row?.split_engines === 1,
     aux_models: row?.aux_models || "",
     engine: normalizeEngine(row?.engine, "comfyui"),
     model_preset: isValidPresetId(row?.model_preset) ? row.model_preset : "sdxl_turbo",
@@ -244,7 +248,10 @@ function computeEffectiveWorkerState(
     }
   }
 
-  const rawTunnelUrl = effectiveStatus === "offline" ? "" : (row?.tunnel_url || "").trim();
+  const live =
+    (effectiveStatus === "ready" || effectiveStatus === "busy") && row?.tunnel_requested === 1;
+  const rawTunnelUrl = live ? row.tunnel_url : "";
+  const secondary = live && row.gpu_count === 2 ? row.secondary_url : "";
   const tunnelAvailable = Boolean(rawTunnelUrl);
 
   return {
@@ -258,7 +265,8 @@ function computeEffectiveWorkerState(
     vram_used_mb: Number(row?.vram_used_mb) || 0,
     vram_total_mb: Number(row?.vram_total_mb) || 0,
     loaded_model: row?.loaded_model || "",
-    tunnel_available: tunnelAvailable,
+    tunnel_available: tunnelAvailable || Boolean(secondary),
+    ...(includeTunnelUrl && secondary ? { secondary_url: secondary } : {}),
     ...(includeTunnelUrl && tunnelAvailable ? { tunnel_url: rawTunnelUrl } : {}),
     status_message:
       effectiveStatus === "offline" && rawStatus !== "offline" && rawStatus !== "error"
@@ -385,7 +393,7 @@ async function triggerKaggleWake(options: {
       UPDATE sd_worker
       SET status = 'waking',
           active_engine = ?,
-          tunnel_url = '',
+          tunnel_url = '', secondary_url = '',
           status_message = ?,
           last_heartbeat_at=0,current_job_id = '',
           kaggle_status = 'queued',
@@ -953,6 +961,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       action === "worker_claim" ||
       action === "worker_progress" ||
       action === "worker_fail" ||
+      action === "worker_native" ||
       action === "worker_models"
     ) {
       const authed = await verifyWorkerToken(
@@ -975,6 +984,44 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const now = Date.now();
       const modelSpec = resolveModelSpec(config);
 
+      if (action === "worker_native") {
+        const creds =
+          config.use_gdrive && getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
+        if (!creds) return reject("请先配置 Drive");
+        if (body.engine !== "forge" && body.engine !== "comfyui") return reject("未知引擎", 400);
+        const name = `${body.engine}-settings.json`;
+        let bytes: Uint8Array | undefined;
+        let filename = name;
+        let mime = "application/json";
+        if (body.operation === "save") {
+          if (!body.settings || typeof body.settings !== "object" || Array.isArray(body.settings))
+            return reject("设置无效", 400);
+          bytes = new TextEncoder().encode(JSON.stringify(body.settings));
+          if (bytes.length > 4194304) return reject("设置过大", 413);
+        } else if (body.operation === "image") {
+          if (
+            typeof body.name !== "string" ||
+            !/^[a-f0-9]{64}\.(png|jpg|webp)$/.test(body.name) ||
+            typeof body.data !== "string" ||
+            body.data.length > 16777216
+          )
+            return reject("图片无效", 400);
+          filename = `${body.engine}-${body.name}`;
+          mime = `image/${body.name.endsWith(".jpg") ? "jpeg" : body.name.split(".").pop()}`;
+          const raw = atob(body.data);
+          bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        } else if (body.operation !== "load") return reject("未知操作", 400);
+        const { accessToken } = await getGDriveAccessToken(creds);
+        const settings = await nativeDriveFile(
+          accessToken,
+          creds.rootFolderId,
+          filename,
+          bytes,
+          mime,
+        );
+        return noStoreJsonResponse({ status: "ok", settings });
+      }
       if (action === "worker_models") {
         const creds =
           config.use_gdrive && getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
@@ -982,7 +1029,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         const { accessToken } = await getGDriveAccessToken(creds);
         const folders = await ensureGDriveStudioFolders(accessToken, creds.rootFolderId);
         if (body.operation === "cache") {
-          if (body.name !== modelSpec.filename || !modelSpec.url) return reject("模型不匹配");
+          if (
+            body.name !== modelSpec.filename ||
+            !Number.isSafeInteger(body.size) ||
+            Number(body.size) <= 0 ||
+            Number(body.size) > 32 * 1024 ** 3
+          )
+            return reject("模型不匹配");
           const init = await fetch(
             "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
             {
@@ -1029,11 +1082,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         const vramTotal = clampInt(body.vram_total_mb, 0, 131_072, 0);
         const loadedModel =
           typeof body.loaded_model === "string" ? body.loaded_model.slice(0, 160) : "";
-        const tunnelUrl =
-          typeof body.tunnel_url === "string" &&
-          /^https:\/\/[a-z0-9.-]+/i.test(body.tunnel_url.trim())
-            ? body.tunnel_url.trim().slice(0, 200)
+        const validTunnel = (value: unknown) =>
+          typeof value === "string" &&
+          /^https:\/\/[a-z0-9-]{1,63}\.trycloudflare\.com(?:\/_studio#[a-f0-9]{64})?$/.test(value)
+            ? value
             : "";
+        const tunnelUrl = validTunnel(body.tunnel_url);
         const statusMsg =
           typeof body.status_message === "string" ? body.status_message.slice(0, 240) : "";
         const currentJobId =
@@ -1051,7 +1105,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 vram_used_mb = ?,
                 vram_total_mb = ?,
                 loaded_model = ?,
-                tunnel_url = ?,
+                tunnel_url = ?, secondary_url = ?,
                 status_message = ?,
                 current_job_id = ?,
                 kaggle_status = CASE WHEN ? = 'offline' THEN 'complete' ELSE 'running' END,
@@ -1074,6 +1128,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             vramTotal,
             loadedModel,
             tunnelUrl,
+            validTunnel(body.secondary_url),
             statusMsg,
             currentJobId,
             nextStatus,
@@ -1364,13 +1419,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         .join("\n");
       await db
         .prepare(
-          "UPDATE sd_config SET paused=?,user_limit=?,queue_limit=?,max_gpus=?,aux_models=? WHERE id='main'",
+          "UPDATE sd_config SET paused=?,user_limit=?,queue_limit=?,max_gpus=?,split_engines=?,aux_models=? WHERE id='main'",
         )
         .bind(
           Number(body.paused ?? config.paused),
           clampInt(body.user_limit, 1, 20, config.user_limit),
           clampInt(body.queue_limit, 1, 80, config.queue_limit),
           clampInt(body.max_gpus, 1, 2, config.max_gpus),
+          Number(
+            typeof body.split_engines === "boolean" ? body.split_engines : config.split_engines,
+          ),
           aux,
         )
         .run();
@@ -1449,7 +1507,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             `UPDATE sd_worker
              SET status = 'offline',
                  stop_requested = 0,
-                 tunnel_url = '',
+                 tunnel_url = '', secondary_url = '',
                  current_job_id = '',
                  kaggle_status = 'complete',
                  session_token_hash = '',

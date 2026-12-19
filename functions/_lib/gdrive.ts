@@ -408,3 +408,34 @@ export async function deleteGDriveFile(accessToken: string, fileId: string): Pro
     throw new Error(`删除 Google Drive 文件失败 (HTTP ${resp.status})`);
   }
 }
+
+// Keep native state separate from public gallery files. Never accept a Drive id from the worker.
+export async function nativeDriveFile(
+  accessToken: string,
+  root: string,
+  name: string,
+  bytes?: Uint8Array,
+  mimeType = "application/json",
+) {
+  const parentId = await findOrCreateFolder(accessToken, "native", root);
+  const q = `'${parentId}' in parents and name = '${name}' and trashed = false and mimeType != '${FOLDER_MIME}'`;
+  const found = await driveJsonFetch<{ files?: Array<{ id: string; size?: string }> }>(
+    accessToken,
+    `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,size)&orderBy=modifiedTime%20desc&pageSize=1`,
+  );
+  const current = found.files?.[0];
+  if (!bytes) {
+    if (!current) return null;
+    if (Number(current.size) > 4 * 1024 * 1024) throw new Error("原生设置文件过大");
+    return (await fetchGDriveFileStream(accessToken, current.id)).json();
+  }
+  if (!current) await uploadGDriveMultipart({ accessToken, parentId, name, bytes, mimeType });
+  else if (mimeType === "application/json") {
+    await driveJsonFetch(
+      accessToken,
+      `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(current.id)}?uploadType=media`,
+      { method: "PATCH", headers: { "Content-Type": mimeType }, body: new Uint8Array(bytes) },
+    );
+  }
+  return null;
+}
