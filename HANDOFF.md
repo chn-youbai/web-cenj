@@ -1,7 +1,8 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
+> **Forge 启动修复** · `fix/forge-startup` 基于 `910de56`。移除错误的 Torch 安装命令，第二个进程复用环境。待 Kaggle 实测。
 > **画室更新** · `main` 已合并 `studio/dual-gpu-privacy`（`3b973fd`），原主线为 `f0ed703`。管理员私密作品、双 GPU 任务调度和 Drive 恢复机制已实现。部署时先更新 Apps Script，再更新站点和重启 Kaggle Worker。
-> **本地验证** · Node 24 下运行 `npm run format && npm run check`（29 个测试文件、154 个用例），另有 4 个 Python 测试。GPU 和 Drive 均需实机联调。
+> **本地验证** · Node 24 下运行 `npm run format && npm run check`（29 个测试文件、154 个用例），另有 7 个 Python 测试。GPU 和 Drive 均需实机联调。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -279,6 +280,8 @@ python scripts/verify_vocab.py
 ## 5. 核心逻辑与高风险避坑指南
 
 ### 画室上线与回归
+
+Forge 在 Python 3.12 及以上环境使用 uv 创建独立 Python 3.11 环境，首次运行会额外下载 Python 和 CUDA 依赖。管理员可在状态栏查看启动异常摘要。若仍出现代码 1，请对照 Kaggle 对应版本 Logs 中的首个错误，勿粘贴密钥。
 
 1. 暂停旧 Worker 并等待任务结束。使用 Apps Script 桥的站点需保留现有密钥，将原脚本的 `doGet(e)` 改为 `doPost(e)`，在管理部署中选择原部署并发布新版本以保留 URL。参考 [gdrive_bridge.gs](./scripts/gdrive_bridge.gs)。使用标准 OAuth 的站点跳过这一步。建议使用独立的 Drive 账号和不对外共享的目录，禁止把密钥提交到 Git。D1 网页配置仍属敏感数据，请限制数据库访问。
 2. 部署站点后，首次请求自动补齐 D1 字段。历史作品默认为公开，改私密无法收回外部已有副本。管理员密码换取 1 小时 HttpOnly 会话，EdgeOne 只对画室路由转发该 Cookie。私密作品连提交者也需管理员会话才能看。旧版画廊副本独立存在，新收录引用画室原图，改私密前先移除画廊引用。

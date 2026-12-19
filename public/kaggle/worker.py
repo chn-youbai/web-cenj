@@ -782,6 +782,85 @@ def start_comfyui(
     return proc
 
 
+def startup_detail(line: str) -> str:
+    """Return a short diagnostic, never a command line, URL or credentials."""
+    line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+    if not re.match(r"^(?:[\w.]+(?:Error|Exception)|ERROR|fatal|ImportError|OSError):", line, re.IGNORECASE):
+        return ""
+    if re.search(r"(?i)token|secret|password|authorization|api[_-]?key|sdw_|bearer|cookie", line):
+        return line.split(":", 1)[0] + ": 详细信息已隐藏"
+    return re.sub(r"https?://\S+", "[URL]", line)[:160]
+
+
+def launch_forge(python: str, env: dict[str, str], slot: int) -> subprocess.Popen:
+    from collections import deque
+
+    tail: deque[str] = deque(maxlen=8)
+    proc = subprocess.Popen(
+        [python, "-u", "launch.py"],
+        cwd=str(FORGE_DIR),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+    def drain() -> None:
+        assert proc.stdout is not None
+        with proc.stdout:
+            for line in proc.stdout:
+                print(line, end="", flush=True)
+                detail = startup_detail(line)
+                if detail:
+                    tail.append(detail)
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    try:
+        wait_engine(f"http://127.0.0.1:{FORGE_PORT + slot}/sdapi/v1/sd-models", timeout_sec=900, proc=proc)
+    except RuntimeError as exc:
+        reader.join(timeout=2)
+        errors = list(tail)
+        detail = next(
+            (e for e in reversed(errors) if not e.startswith("RuntimeError: Couldn't install")), None
+        )
+        raise RuntimeError(
+            f"Forge GPU {slot + 1} · {exc} · {detail or (errors[-1] if errors else '请查看 Kaggle Logs')}"
+        ) from exc
+    return proc
+
+
+def forge_python(env: dict[str, str], slot: int) -> str:
+    """Forge's Linux bootstrap supports Python through 3.11."""
+    if sys.version_info[:2] in ((3, 10), (3, 11)):
+        return sys.executable
+    root = WORK_DIR / ".forge-env"
+    python = root / "bin" / "python"
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env.pop("VIRTUAL_ENV", None)
+    env["PYTHONNOUSERSITE"] = "1"
+    env["PIP_NO_CACHE_DIR"] = "1"
+    if slot == 0 and not python.exists():
+        import shutil
+
+        uv = shutil.which("uv")
+        if not uv:
+            tools = WORK_DIR / ".forge-tools"
+            run_cmd([sys.executable, "-m", "pip", "install", "--target", str(tools), "uv"], env=env)
+            uv = str(tools / "bin" / "uv")
+        run_cmd([uv, "venv", "--python", "3.11", "--seed", str(root)], env=env)
+        run_cmd(
+            [str(python), "-m", "pip", "install", "pip==24.3.1", "setuptools==69.5.1", "wheel==0.45.1"],
+            env=env,
+        )
+    env["VIRTUAL_ENV"] = str(root)
+    env["PATH"] = str(root / "bin") + os.pathsep + env.get("PATH", "")
+    return str(python)
+
+
 def start_forge(
     model_path: Path,
     loras: list[Path],
@@ -808,19 +887,20 @@ def start_forge(
     for p in vaes:
         symlink_force(p, FORGE_DIR / "models" / "VAE" / p.name)
 
-    state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
+    state.set(status_message="正在启动 SD WebUI Forge（首次启动需要准备依赖）…")
     env = engine_env(slot)
-    env["TORCH_COMMAND"] = "echo skip_torch_reinstall"
+    env.pop("TORCH_COMMAND", None)
+    env["WEBUI_LAUNCH_LIVE_OUTPUT"] = "1"
+    data_dir = WORK_DIR / f"forge-{slot}"
+    data_dir.mkdir(exist_ok=True)
     env["COMMANDLINE_ARGS"] = (
-        f"--port {FORGE_PORT + slot} --api --skip-torch-cuda-test --data-dir {WORK_DIR}/forge-{slot} --models-dir {FORGE_DIR}/models "
+        f"--port {FORGE_PORT + slot} --api --data-dir {data_dir} --models-dir {FORGE_DIR}/models "
         "--skip-version-check --no-download-sd-model"
     )
-    proc = subprocess.Popen(
-        [sys.executable, "launch.py"],
-        cwd=str(FORGE_DIR),
-        env=env,
-    )
-    wait_engine(f"http://127.0.0.1:{FORGE_PORT + slot}/sdapi/v1/sd-models", timeout_sec=600, proc=proc)
+    if slot:
+        env["COMMANDLINE_ARGS"] += " --skip-prepare-environment"
+    python = forge_python(env, slot)
+    proc = launch_forge(python, env, slot)
     log(f"Forge ready on GPU {slot}, port {FORGE_PORT + slot}")
     return proc
 

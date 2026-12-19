@@ -14,6 +14,55 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_forge_reports_subprocess_error(self):
+        import sys
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "FORGE_DIR", Path(tmp)):
+            Path(tmp, "launch.py").write_text(
+                "raise ModuleNotFoundError('missing dependency')", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "GPU 1 .*ModuleNotFoundError: missing dependency"):
+                worker.launch_forge(sys.executable, worker.engine_env(0), 0)
+        self.assertNotIn("sensitive", worker.startup_detail("ERROR: token=sensitive"))
+        self.assertNotIn("sensitive", worker.startup_detail("ERROR: https://example.org/sensitive"))
+
+    def test_forge_bootstrap_once(self):
+        import sys
+        import tempfile
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(worker, "WORK_DIR", Path(tmp)),
+            patch.object(worker, "FORGE_DIR", Path(tmp)),
+            patch.object(worker, "launch_forge") as launch,
+            patch.object(worker, "forge_python", return_value=sys.executable),
+        ):
+            Path(tmp, "launch.py").touch()
+            for slot in (0, 1):
+                worker.start_forge(Path(tmp, "model.safetensors"), [], [], worker.WorkerState(), slot)
+                env = launch.call_args.args[1]
+                self.assertNotIn("TORCH_COMMAND", env)
+                self.assertEqual("--skip-prepare-environment" in env["COMMANDLINE_ARGS"], bool(slot))
+                self.assertIn(f"--port {7860 + slot}", env["COMMANDLINE_ARGS"])
+
+    def test_forge_python_isolation(self):
+        import tempfile
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(worker, "WORK_DIR", Path(tmp)),
+            patch.object(worker.sys, "version_info", (3, 12)),
+            patch.object(worker, "run_cmd") as run,
+            patch("shutil.which", return_value="/bin/uv"),
+        ):
+            env = {"PYTHONPATH": "host"}
+            python = worker.forge_python(env, 0)
+            self.assertEqual(worker.forge_python(env, 1), python)
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("3.11", run.call_args_list[0].args[0])
+            self.assertNotIn("PYTHONPATH", env)
+
     def test_detection_and_device_isolation(self):
         with patch.object(worker.subprocess, "check_output", return_value="0\n1\n"):
             self.assertEqual(worker.gpu_count({}), 2)
