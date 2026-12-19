@@ -281,10 +281,11 @@ export async function ensureGDriveStudioFolders(
     findOrCreateFolder(accessToken, "outputs", root),
     findOrCreateFolder(accessToken, "workflows", root),
   ]);
-  const [checkpoints, loras, vae] = await Promise.all([
+  const [checkpoints, loras, vae, controlnet] = await Promise.all([
     findOrCreateFolder(accessToken, "checkpoints", models),
     findOrCreateFolder(accessToken, "loras", models),
     findOrCreateFolder(accessToken, "vae", models),
+    findOrCreateFolder(accessToken, "controlnet", models),
   ]);
 
   const folders: SdGDriveFolders = {
@@ -293,6 +294,7 @@ export async function ensureGDriveStudioFolders(
     checkpoints,
     loras,
     vae,
+    controlnet,
     outputs,
     workflows,
   };

@@ -720,4 +720,71 @@ describe("Studio queue and access", () => {
     expect(res.accessToken).toBe("ya29.legacy-get-token");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("validates img2img and ControlNet jobs and strips base64 from list responses", async () => {
+    const { env } = local();
+    const tinyJpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
+
+    // Reject img2img without init image
+    const missingImg = await send(env, {
+      action: "create_job",
+      mode: "img2img",
+      prompt: "sketch to painting",
+    });
+    expect(missingImg.status).toBe("error");
+
+    // Reject unauthorized controlnet model
+    const unauthCn = await send(env, {
+      action: "create_job",
+      mode: "txt2img",
+      prompt: "house",
+      controlnet_model: "canny.safetensors",
+      control_image_data: tinyJpeg,
+    });
+    expect(unauthCn.status).toBe("error");
+
+    // Authorize controlnet model via admin config
+    const cfgRes = await send(
+      env,
+      {
+        action: "update_config",
+        aux_models: "loras/style.safetensors\ncontrolnet/canny.safetensors",
+      },
+      admin,
+    );
+    expect(cfgRes.status).toBe("ok");
+
+    // Create valid img2img + controlnet job
+    const okRes = await send(env, {
+      action: "create_job",
+      mode: "img2img",
+      prompt: "cozy cafe watercolor",
+      denoise: 0.65,
+      init_image_data: tinyJpeg,
+      controlnet_model: "canny.safetensors",
+      controlnet_weight: 0.9,
+      control_image_data: tinyJpeg,
+    });
+    expect(okRes.status).toBe("ok");
+    const created = okRes.job as unknown as Record<string, unknown>;
+    expect(created.mode).toBe("img2img");
+    expect(created.denoise).toBe(0.65);
+
+    // List API returns boolean flags without base64 payloads
+    const listJson = await status(env);
+    const listed = listJson.jobs.find((j) => j.id === created.id) as
+      | Record<string, unknown>
+      | undefined;
+    expect(listed?.has_init_image).toBe(true);
+    expect(listed?.has_control_image).toBe(true);
+    expect(listed?.controlnet_model).toBe("canny.safetensors");
+    expect(listed?.init_image_data).toBeUndefined();
+    expect(listed?.control_image_data).toBeUndefined();
+
+    // Worker claim receives full base64 payloads
+    await send(env, heartbeat, worker);
+    const claimed = (await send(env, claim, worker)).job as unknown as Record<string, unknown>;
+    expect(claimed?.init_image_data).toBe(tinyJpeg);
+    expect(claimed?.control_image_data).toBe(tinyJpeg);
+  });
 });

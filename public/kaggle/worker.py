@@ -35,6 +35,7 @@ MODELS_ROOT = WORK_DIR / "sd_models"
 MODELS_DIR = MODELS_ROOT / "checkpoints"
 LORAS_DIR = MODELS_ROOT / "loras"
 VAE_DIR = MODELS_ROOT / "vae"
+CONTROLNET_DIR = MODELS_ROOT / "controlnet"
 COMFY_DIR = WORK_DIR / "ComfyUI"
 FORGE_DIR = WORK_DIR / "sd-webui-forge"
 CLOUDFLARED_BIN = WORK_DIR / "cloudflared"
@@ -186,7 +187,7 @@ class GDriveClient:
         try:
             resp = self.api.post_sd({"action": "worker_models", "folder": "checkpoints"})
             if resp.get("enabled"):
-                self.folders = {key: key for key in ("checkpoints", "loras", "vae")}
+                self.folders = {key: key for key in ("checkpoints", "loras", "vae", "controlnet")}
                 self.files["checkpoints"] = resp.get("files", [])
                 return True
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
@@ -636,16 +637,20 @@ def ensure_checkpoint(
     return dest
 
 
-def sync_gdrive_aux_models(gdrive: GDriveClient, state: WorkerState) -> tuple[list[Path], list[Path]]:
-    """同步 Google Drive 中的 LoRA 与 VAE 文件到本地目录。"""
+def sync_gdrive_aux_models(
+    gdrive: GDriveClient, state: WorkerState
+) -> tuple[list[Path], list[Path], list[Path]]:
+    """同步 Google Drive 中的 LoRA、VAE 与 ControlNet 文件到本地目录。"""
     loras: list[Path] = []
     vaes: list[Path] = []
+    controlnets: list[Path] = []
     if not state.config.get("aux_models") or not gdrive.refresh():
-        return (loras, vaes)
+        return (loras, vaes, controlnets)
 
     for key, target_dir, out_list in (
         ("loras", LORAS_DIR, loras),
         ("vae", VAE_DIR, vaes),
+        ("controlnet", CONTROLNET_DIR, controlnets),
     ):
         folder_id = gdrive.folders.get(key, "")
         if not folder_id:
@@ -664,7 +669,7 @@ def sync_gdrive_aux_models(gdrive: GDriveClient, state: WorkerState) -> tuple[li
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             log(f"Sync {key} from Google Drive failed: {exc}")
 
-    return (loras, vaes)
+    return (loras, vaes, controlnets)
 
 
 def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -783,6 +788,7 @@ def start_comfyui(
     vaes: list[Path],
     state: WorkerState,
     slot: int = 0,
+    controlnets: list[Path] | None = None,
 ) -> subprocess.Popen[Any]:
     if not (COMFY_DIR / "main.py").exists():
         state.set(status_message="正在拉取 ComfyUI 引擎…")
@@ -824,6 +830,8 @@ def start_comfyui(
         symlink_force(p, COMFY_DIR / "models" / "loras" / p.name)
     for p in vaes:
         symlink_force(p, COMFY_DIR / "models" / "vae" / p.name)
+    for p in controlnets or []:
+        symlink_force(p, COMFY_DIR / "models" / "controlnet" / p.name)
 
     state.set(status_message="正在启动 ComfyUI 并初始化显卡…")
     proc = subprocess.Popen(
@@ -859,6 +867,7 @@ def start_forge(
     vaes: list[Path],
     state: WorkerState,
     slot: int = 0,
+    controlnets: list[Path] | None = None,
 ) -> subprocess.Popen[Any]:
     if not (FORGE_DIR / "launch.py").exists():
         state.set(status_message="正在拉取 Stable Diffusion WebUI Forge 引擎…")
@@ -879,6 +888,8 @@ def start_forge(
         symlink_force(p, FORGE_DIR / "models" / "Lora" / p.name)
     for p in vaes:
         symlink_force(p, FORGE_DIR / "models" / "VAE" / p.name)
+    for p in controlnets or []:
+        symlink_force(p, FORGE_DIR / "models" / "ControlNet" / p.name)
 
     state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
     env = engine_env(slot)
@@ -951,6 +962,41 @@ def build_comfy_txt2img_workflow(job: dict[str, Any], ckpt_name: str, actual_see
     }
 
 
+def _decode_data_url(data_url: str) -> tuple[bytes, str, str]:
+    """Decode a data:image/...;base64,... URL into (bytes, mime, ext)."""
+    m = re.match(r"^data:(image/(png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$", (data_url or "").strip())
+    if not m:
+        raise RuntimeError("输入图片格式无效")
+    mime, subtype, b64 = m.group(1), m.group(2), m.group(3)
+    ext = "jpg" if subtype == "jpeg" else subtype
+    return base64.b64decode(b64), mime, ext
+
+
+def _upload_comfy_image(base: str, img_bytes: bytes, mime: str, filename: str) -> str:
+    boundary = f"web_cenj_{random.randint(100000, 999999)}_{int(time.time())}"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+        f"Content-Type: {mime}\r\n\r\n"
+    ).encode("utf-8") + img_bytes + (
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'
+        f"--{boundary}--\r\n"
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/upload/image",
+        data=body,
+        method="POST",
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+    uploaded_name = str(res.get("name") or "").strip()
+    if not uploaded_name:
+        raise RuntimeError(f"ComfyUI 上传参考图失败: {res}")
+    return uploaded_name
+
+
 def execute_comfy_job(
     job: dict[str, Any],
     ckpt_name: str,
@@ -958,6 +1004,7 @@ def execute_comfy_job(
 ) -> tuple[bytes, str, int, int, int]:
     raw_seed = int(job.get("seed") if job.get("seed") is not None else -1)
     actual_seed = raw_seed if raw_seed >= 0 else random.randint(1, 2_147_483_647)
+    base = f"http://127.0.0.1:{COMFY_PORT + api.slot}"
 
     if job.get("mode") == "workflow" and job.get("workflow_json"):
         workflow_raw = str(job["workflow_json"]).replace("__MODEL__", ckpt_name)
@@ -965,22 +1012,66 @@ def execute_comfy_job(
     else:
         workflow = build_comfy_txt2img_workflow(job, ckpt_name, actual_seed)
 
-    if job.get("lora") and job.get("mode") != "workflow":
-        workflow["10"] = {
-            "class_type": "LoraLoader",
-            "inputs": {
-                "model": ["4", 0],
-                "clip": ["4", 1],
-                "lora_name": job["lora"],
-                "strength_model": 1.0,
-                "strength_clip": 1.0,
-            },
-        }
-        workflow["3"]["inputs"]["model"] = ["10", 0]
-        for node in ("6", "7"):
-            workflow[node]["inputs"]["clip"] = ["10", 1]
+    if job.get("mode") != "workflow":
+        if job.get("lora"):
+            workflow["10"] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": ["4", 0],
+                    "clip": ["4", 1],
+                    "lora_name": job["lora"],
+                    "strength_model": 1.0,
+                    "strength_clip": 1.0,
+                },
+            }
+            workflow["3"]["inputs"]["model"] = ["10", 0]
+            for node in ("6", "7"):
+                workflow[node]["inputs"]["clip"] = ["10", 1]
 
-    base = f"http://127.0.0.1:{COMFY_PORT + api.slot}"
+        if job.get("mode") == "img2img" and job.get("init_image_data"):
+            img_bytes, mime, ext = _decode_data_url(str(job["init_image_data"]))
+            uploaded = _upload_comfy_image(base, img_bytes, mime, f"{job['id']}_init.{ext}")
+            workflow["11"] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": uploaded},
+            }
+            workflow["12"] = {
+                "class_type": "VAEEncode",
+                "inputs": {"pixels": ["11", 0], "vae": ["4", 2]},
+            }
+            workflow["3"]["inputs"]["latent_image"] = ["12", 0]
+            denoise = float(job.get("denoise") if job.get("denoise") is not None else 0.7)
+            workflow["3"]["inputs"]["denoise"] = max(0.05, min(1.0, denoise))
+
+        if job.get("controlnet_model") and job.get("control_image_data"):
+            c_bytes, c_mime, c_ext = _decode_data_url(str(job["control_image_data"]))
+            c_uploaded = _upload_comfy_image(base, c_bytes, c_mime, f"{job['id']}_ctrl.{c_ext}")
+            weight = float(
+                job.get("controlnet_weight") if job.get("controlnet_weight") is not None else 0.8
+            )
+            workflow["13"] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": c_uploaded},
+            }
+            workflow["14"] = {
+                "class_type": "ControlNetLoader",
+                "inputs": {"control_net_name": str(job["controlnet_model"])},
+            }
+            workflow["15"] = {
+                "class_type": "ControlNetApplyAdvanced",
+                "inputs": {
+                    "positive": workflow["3"]["inputs"]["positive"],
+                    "negative": workflow["3"]["inputs"]["negative"],
+                    "control_net": ["14", 0],
+                    "image": ["13", 0],
+                    "strength": max(0.0, min(2.0, weight)),
+                    "start_percent": 0.0,
+                    "end_percent": 1.0,
+                },
+            }
+            workflow["3"]["inputs"]["positive"] = ["15", 0]
+            workflow["3"]["inputs"]["negative"] = ["15", 1]
+
     req_data = json.dumps({"prompt": workflow, "client_id": "web-cenj-worker"}).encode("utf-8")
     req = urllib.request.Request(
         f"{base}/prompt",
@@ -1107,7 +1198,8 @@ def execute_forge_job(
     poller = threading.Thread(target=poll_progress, daemon=True)
     poller.start()
     try:
-        payload = {
+        is_img2img = job.get("mode") == "img2img" and bool(job.get("init_image_data"))
+        payload: dict[str, Any] = {
             "prompt": str(job.get("prompt") or ""),
             "negative_prompt": str(job.get("negative_prompt") or ""),
             "steps": steps,
@@ -1121,8 +1213,34 @@ def execute_forge_job(
         }
         if job.get("lora"):
             payload["prompt"] += f" <lora:{Path(job['lora']).stem}:1>"
+        if is_img2img:
+            img_bytes, _mime, _ext = _decode_data_url(str(job["init_image_data"]))
+            payload["init_images"] = [base64.b64encode(img_bytes).decode("ascii")]
+            denoise = float(job.get("denoise") if job.get("denoise") is not None else 0.7)
+            payload["denoising_strength"] = max(0.05, min(1.0, denoise))
+        if job.get("controlnet_model") and job.get("control_image_data"):
+            c_bytes, _c_mime, _c_ext = _decode_data_url(str(job["control_image_data"]))
+            weight = float(
+                job.get("controlnet_weight") if job.get("controlnet_weight") is not None else 0.8
+            )
+            payload["alwayson_scripts"] = {
+                "controlnet": {
+                    "args": [
+                        {
+                            "enabled": True,
+                            "image": base64.b64encode(c_bytes).decode("ascii"),
+                            "module": "none",
+                            "model": Path(str(job["controlnet_model"])).stem,
+                            "weight": max(0.0, min(2.0, weight)),
+                            "guidance_start": 0.0,
+                            "guidance_end": 1.0,
+                        }
+                    ]
+                }
+            }
+        endpoint = "img2img" if is_img2img else "txt2img"
         req = urllib.request.Request(
-            f"{base}/sdapi/v1/txt2img",
+            f"{base}/sdapi/v1/{endpoint}",
             data=json.dumps(payload).encode("utf-8"),
             method="POST",
             headers={"Content-Type": "application/json"},
@@ -1280,7 +1398,7 @@ def main() -> None:
 
     try:
         model_path = ensure_checkpoint(model_spec, gdrive, state)
-        loras, vaes = sync_gdrive_aux_models(gdrive, state)
+        loras, vaes, controlnets = sync_gdrive_aux_models(gdrive, state)
         start = start_forge if engine == "forge" else start_comfyui
         port = FORGE_PORT if engine == "forge" else COMFY_PORT
         for slot in range(gpu_count(cfg)):
@@ -1288,7 +1406,7 @@ def main() -> None:
                 return
             try:
                 (WORK_DIR / f"user-{slot}").mkdir(exist_ok=True)
-                processes.append(start(model_path, loras, vaes, state, slot))
+                processes.append(start(model_path, loras, vaes, state, slot, controlnets))
             except Exception as exc:
                 if not processes:
                     raise

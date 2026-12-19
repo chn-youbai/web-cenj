@@ -36,6 +36,8 @@ interface StudioState {
   mode: SdJobMode;
   width: number;
   height: number;
+  initImageData: string;
+  controlImageData: string;
   selectedJobId: string | null;
   appliedDefaults: boolean;
   pollTimer: number | null;
@@ -61,6 +63,8 @@ const state: StudioState = {
   mode: "txt2img",
   width: 768,
   height: 768,
+  initImageData: "",
+  controlImageData: "",
   selectedJobId: null,
   appliedDefaults: false,
   pollTimer: null,
@@ -112,13 +116,39 @@ function formatTimeAgo(ts: number): string {
 function setMode(mode: SdJobMode): void {
   state.mode = mode;
   const txtFields = byId("txt2imgFields");
+  const img2imgFields = byId("img2imgFields");
   const wfFields = byId("workflowFields");
-  if (txtFields) txtFields.hidden = mode !== "txt2img";
+  if (txtFields) txtFields.hidden = mode === "workflow";
+  if (img2imgFields) img2imgFields.hidden = mode !== "img2img";
   if (wfFields) wfFields.hidden = mode !== "workflow";
 
   const buttons = document.querySelectorAll<HTMLButtonElement>("#modeTabs .sd-seg");
   for (const btn of buttons) {
     btn.classList.toggle("active", btn.dataset.mode === mode);
+  }
+}
+
+async function compressImageToDataUrl(file: File, maxEdge = 1024): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("无法读取该图片文件"));
+      el.src = objectUrl;
+    });
+    const ratio = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(64, Math.round((img.naturalWidth || 512) * ratio));
+    const height = Math.max(64, Math.round((img.naturalHeight || 512) * ratio));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("浏览器不支持图片压缩");
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -539,6 +569,22 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
         ...models.map((name) => new Option(name, name)),
       );
     }
+    const cnSelect = byId<HTMLSelectElement>("sdControlnet");
+    const cnField = byId("controlnetField");
+    if (cnSelect && cnField && cnSelect.dataset.models !== resp.config.aux_models) {
+      cnSelect.dataset.models = resp.config.aux_models;
+      const models = resp.config.aux_models
+        .split("\n")
+        .filter((x) => x.startsWith("controlnet/"))
+        .map((x) => x.slice(11));
+      cnField.hidden = !models.length;
+      cnSelect.replaceChildren(
+        new Option("不使用", ""),
+        ...models.map((name) => new Option(name, name)),
+      );
+      const cnOpts = byId("controlnetOptions");
+      if (cnOpts) cnOpts.hidden = !cnSelect.value;
+    }
 
     applyInitialComposerDefaults(resp.config);
     renderWorkerStatus();
@@ -561,6 +607,8 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
   const negInput = byId<HTMLInputElement>("negPromptInput");
   const stepsInput = byId<HTMLInputElement>("stepsInput");
   const cfgInput = byId<HTMLInputElement>("cfgInput");
+  const denoiseInput = byId<HTMLInputElement>("denoiseInput");
+  const cnWeightInput = byId<HTMLInputElement>("controlnetWeightInput");
   const samplerSelect = byId<HTMLSelectElement>("samplerSelect");
   const seedInput = byId<HTMLInputElement>("seedInput");
   const nickInput = byId<HTMLInputElement>("nicknameInput");
@@ -570,12 +618,16 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
   const nickname = (nickInput?.value || "").trim() || "访客";
   setStorageItem(NICKNAME_KEY, nickname);
 
+  const isImgOrTxt = state.mode === "txt2img" || state.mode === "img2img";
+  const cnModel = isImgOrTxt ? byId<HTMLSelectElement>("sdControlnet")?.value || "" : "";
+
   const payload: Record<string, unknown> = {
     action: "create_job",
     visibility:
       document.querySelector<HTMLInputElement>('input[name="visibility"]:checked')?.value ||
       "public",
-    lora: state.mode === "txt2img" ? byId<HTMLSelectElement>("sdLora")?.value : "",
+    lora: isImgOrTxt ? byId<HTMLSelectElement>("sdLora")?.value : "",
+    controlnet_model: cnModel,
     mode: state.mode,
     nickname,
   };
@@ -596,6 +648,22 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
       showToast("请输入画面描述（Prompt）");
       promptInput?.focus();
       return;
+    }
+    if (state.mode === "img2img") {
+      if (!state.initImageData) {
+        showToast("请先选择一张参考图");
+        return;
+      }
+      payload.init_image_data = state.initImageData;
+      payload.denoise = Number(denoiseInput?.value || 0.7);
+    }
+    if (cnModel) {
+      if (!state.controlImageData) {
+        showToast("启用 ControlNet 时请先选择控制图");
+        return;
+      }
+      payload.control_image_data = state.controlImageData;
+      payload.controlnet_weight = Number(cnWeightInput?.value || 0.8);
     }
     payload.prompt = prompt;
     payload.negative_prompt = (negInput?.value || "").trim();
@@ -776,17 +844,26 @@ async function handleCheckGDrive(): Promise<void> {
     showToast(resp.message || "Google Drive 连接正常", 3600);
     if (listEl && resp.gdrive_models) {
       const ckpts = resp.gdrive_models.checkpoints || [];
+      const cns = resp.gdrive_models.controlnet || [];
+      const parts: string[] = [];
       if (ckpts.length === 0) {
-        listEl.innerHTML =
-          '<span class="sd-hint">checkpoints/ 目录暂无模型（首次下载后会自动缓存至此）</span>';
+        parts.push(
+          '<span class="sd-hint">checkpoints/ 目录暂无模型（首次下载后会自动缓存至此）</span>',
+        );
       } else {
-        listEl.innerHTML = ckpts
-          .map(
+        parts.push(
+          ...ckpts.map(
             (f) =>
               `<button type="button" class="sd-chip" data-gdrive-ckpt="${escapeHtml(f.name)}">${escapeHtml(f.name)}</button>`,
-          )
-          .join("");
+          ),
+        );
       }
+      if (cns.length > 0) {
+        parts.push(
+          ...cns.map((f) => `<span class="sd-hint">controlnet/${escapeHtml(f.name)}</span>`),
+        );
+      }
+      listEl.innerHTML = parts.join("");
       listEl.hidden = false;
     }
   } catch (err) {
@@ -823,7 +900,81 @@ function bindEvents(): void {
   byId("modeTabs")?.addEventListener("click", (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-mode]");
     if (!btn) return;
-    setMode(btn.dataset.mode === "workflow" ? "workflow" : "txt2img");
+    const next = btn.dataset.mode;
+    setMode(next === "workflow" ? "workflow" : next === "img2img" ? "img2img" : "txt2img");
+  });
+
+  // 图片上传与预览绑定（参考图 / ControlNet 控制图）
+  const bindImagePicker = (opts: {
+    inputId: string;
+    pickBtnId: string;
+    clearBtnId: string;
+    previewId: string;
+    thumbId: string;
+    assign: (dataUrl: string) => void;
+  }) => {
+    const input = byId<HTMLInputElement>(opts.inputId);
+    const pickBtn = byId<HTMLButtonElement>(opts.pickBtnId);
+    const clearBtn = byId<HTMLButtonElement>(opts.clearBtnId);
+    const preview = byId(opts.previewId);
+    const thumb = byId<HTMLImageElement>(opts.thumbId);
+    const reset = () => {
+      opts.assign("");
+      if (input) input.value = "";
+      if (thumb) thumb.src = "";
+      if (preview) preview.hidden = true;
+      if (clearBtn) clearBtn.hidden = true;
+    };
+    pickBtn?.addEventListener("click", () => input?.click());
+    clearBtn?.addEventListener("click", reset);
+    input?.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const dataUrl = await compressImageToDataUrl(file);
+        opts.assign(dataUrl);
+        if (thumb) thumb.src = dataUrl;
+        if (preview) preview.hidden = false;
+        if (clearBtn) clearBtn.hidden = false;
+      } catch (err) {
+        reset();
+        showToast(err instanceof Error ? err.message : "图片读取失败");
+      }
+    });
+  };
+  bindImagePicker({
+    inputId: "initImageInput",
+    pickBtnId: "btnPickInitImage",
+    clearBtnId: "btnClearInitImage",
+    previewId: "initImagePreview",
+    thumbId: "initImageThumb",
+    assign: (v) => {
+      state.initImageData = v;
+    },
+  });
+  bindImagePicker({
+    inputId: "controlImageInput",
+    pickBtnId: "btnPickControlImage",
+    clearBtnId: "btnClearControlImage",
+    previewId: "controlImagePreview",
+    thumbId: "controlImageThumb",
+    assign: (v) => {
+      state.controlImageData = v;
+    },
+  });
+  byId<HTMLInputElement>("denoiseInput")?.addEventListener("input", (e) => {
+    const val = Number((e.target as HTMLInputElement).value || 0.7).toFixed(2);
+    const label = byId("denoiseVal");
+    if (label) label.textContent = val;
+  });
+  byId<HTMLInputElement>("controlnetWeightInput")?.addEventListener("input", (e) => {
+    const val = Number((e.target as HTMLInputElement).value || 0.8).toFixed(2);
+    const label = byId("controlnetWeightVal");
+    if (label) label.textContent = val;
+  });
+  byId<HTMLSelectElement>("sdControlnet")?.addEventListener("change", (e) => {
+    const cnOpts = byId("controlnetOptions");
+    if (cnOpts) cnOpts.hidden = !(e.target as HTMLSelectElement).value;
   });
 
   // 灵感提示词点击

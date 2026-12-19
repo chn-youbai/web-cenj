@@ -75,13 +75,36 @@
           <h2>创作指令</h2>
           <div class="sd-mode-tabs" id="modeTabs" role="tablist" aria-label="创作模式">
             <button type="button" class="sd-seg active" data-mode="txt2img">快捷生图</button>
+            <button type="button" class="sd-seg" data-mode="img2img">图生图</button>
             <button type="button" class="sd-seg" data-mode="workflow" hidden>ComfyUI JSON</button>
           </div>
         </div>
 
         <form id="sdForm" class="sd-form" novalidate>
-          <!-- 快捷文生图字段 -->
+          <!-- 快捷文生图 / 图生图字段 -->
           <div id="txt2imgFields">
+            <div id="img2imgFields" class="sd-field" hidden>
+              <div class="sd-label-row">
+                <label for="initImageInput">参考图（图生图）</label>
+                <span class="sd-hint">自动压缩至 1024px 内，手机相册直传</span>
+              </div>
+              <div class="sd-upload-row">
+                <input id="initImageInput" type="file" accept="image/png,image/jpeg,image/webp" class="sd-file-input">
+                <button type="button" class="sd-chip" id="btnPickInitImage">选择参考图</button>
+                <button type="button" class="sd-text-btn" id="btnClearInitImage" hidden>清除</button>
+              </div>
+              <div class="sd-upload-preview" id="initImagePreview" hidden>
+                <img id="initImageThumb" alt="参考图预览">
+              </div>
+              <div class="sd-field">
+                <div class="sd-label-row">
+                  <label for="denoiseInput">重绘幅度 (Denoise)</label>
+                  <span class="sd-mono" id="denoiseVal">0.70</span>
+                </div>
+                <input id="denoiseInput" type="range" min="0.05" max="1" step="0.05" value="0.7" class="sd-range">
+              </div>
+            </div>
+
             <div class="sd-field">
               <div class="sd-label-row">
                 <label for="promptInput">画面描述（Prompt）</label>
@@ -201,6 +224,30 @@
             <label for="sdLora">LoRA 风格</label>
             <select id="sdLora" class="sd-select"><option value="">不使用</option></select>
           </div>
+          <div class="sd-field" id="controlnetField" hidden>
+            <div class="sd-label-row">
+              <label for="sdControlnet">ControlNet 控制</label>
+              <span class="sd-hint">直接上传线稿/深度/姿态等控制图</span>
+            </div>
+            <select id="sdControlnet" class="sd-select"><option value="">不使用</option></select>
+            <div id="controlnetOptions" hidden>
+              <div class="sd-upload-row">
+                <input id="controlImageInput" type="file" accept="image/png,image/jpeg,image/webp" class="sd-file-input">
+                <button type="button" class="sd-chip" id="btnPickControlImage">选择控制图</button>
+                <button type="button" class="sd-text-btn" id="btnClearControlImage" hidden>清除</button>
+              </div>
+              <div class="sd-upload-preview" id="controlImagePreview" hidden>
+                <img id="controlImageThumb" alt="ControlNet 控制图预览">
+              </div>
+              <div class="sd-field">
+                <div class="sd-label-row">
+                  <label for="controlnetWeightInput">控制权重</label>
+                  <span class="sd-mono" id="controlnetWeightVal">0.80</span>
+                </div>
+                <input id="controlnetWeightInput" type="range" min="0" max="2" step="0.05" value="0.8" class="sd-range">
+              </div>
+            </div>
+          </div>
           <fieldset class="sd-visibility">
             <legend>作品可见性</legend>
             <label><input type="radio" name="visibility" value="public" checked> 公开</label>
@@ -213,7 +260,7 @@
             </svg>
             <span id="btnSubmitJobText">立即生成图像</span>
           </button>
-          <p class="sd-form-note">文生图免密开放。首次启动需要等待 GPU 分配和模型加载。</p>
+          <p class="sd-form-note">文生图 / 图生图免密开放。首次启动需要等待 GPU 分配和模型加载。</p>
         </form>
       </aside>
 
@@ -331,7 +378,7 @@
           <label for="cfgGPU">并行显卡上限（重启算力生效）</label>
           <select class="sd-select" id="cfgGPU"><option value="2">自动 · 最多 2 张</option><option value="1">单卡</option></select>
           <label for="cfgAux">启动时加载的模型，每行一个，仅支持 safetensors</label>
-          <textarea id="cfgAux" class="sd-input" rows="3" placeholder="loras/style.safetensors&#10;vae/example.safetensors"></textarea>
+          <textarea id="cfgAux" class="sd-input" rows="3" placeholder="loras/style.safetensors&#10;vae/example.safetensors&#10;controlnet/canny.safetensors"></textarea>
           <label for="cfgUserLimit">每个浏览器最多排队（含运行中）</label>
           <input class="sd-input" id="cfgUserLimit" type="number" min="1" max="20" value="5">
           <label for="cfgQueueLimit">全站队列上限</label>

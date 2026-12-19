@@ -108,6 +108,14 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(worker.ensure_forge_python(state), py_path)
                 self.assertEqual(calls, [])
 
+    def test_decode_data_url(self):
+        raw, mime, ext = worker._decode_data_url("data:image/jpeg;base64,aGVsbG8=")
+        self.assertEqual(raw, b"hello")
+        self.assertEqual(mime, "image/jpeg")
+        self.assertEqual(ext, "jpg")
+        with self.assertRaises(RuntimeError):
+            worker._decode_data_url("data:text/html;base64,aGVsbG8=")
+
 
 class TunnelTests(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_requires_auth_and_forwards_websocket(self):

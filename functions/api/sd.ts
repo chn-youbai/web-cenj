@@ -47,6 +47,11 @@ const WAKING_TTL_MS = 12 * 60_000;
 const MAX_PROMPT_LEN = 2000;
 const MAX_NEG_PROMPT_LEN = 1200;
 const MAX_WORKFLOW_BYTES = 64 * 1024;
+const MAX_INPUT_IMAGE_LEN = 2 * 1024 * 1024;
+
+function isValidImageDataUrl(value: string): boolean {
+  return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
+}
 
 const ALLOWED_SAMPLERS = new Set([
   "euler",
@@ -109,6 +114,11 @@ interface SdJobRow {
   owner_hash: string;
   slot: number | null;
   lora: string;
+  init_image_data?: string;
+  denoise?: number;
+  controlnet_model?: string;
+  controlnet_weight?: number;
+  control_image_data?: string;
   lease: string;
   id: string;
   prompt: string;
@@ -282,10 +292,17 @@ function mapJobRow(row: SdJobRow): SdJobItem {
     slot: row.slot,
     mine: false,
     lora: row.lora || "",
+    ...(row.denoise !== undefined ? { denoise: Number(row.denoise) || 0.7 } : {}),
+    ...(row.init_image_data ? { has_init_image: true } : {}),
+    ...(row.controlnet_model ? { controlnet_model: row.controlnet_model } : {}),
+    ...(row.controlnet_weight !== undefined
+      ? { controlnet_weight: Number(row.controlnet_weight) }
+      : {}),
+    ...(row.control_image_data ? { has_control_image: true } : {}),
     prompt: row.prompt,
     negative_prompt: row.negative_prompt || "",
     engine: normalizeEngine(row.engine, "comfyui"),
-    mode: row.mode === "workflow" ? "workflow" : "txt2img",
+    mode: row.mode === "workflow" ? "workflow" : row.mode === "img2img" ? "img2img" : "txt2img",
     width: Number(row.width) || 768,
     height: Number(row.height) || 768,
     steps: Number(row.steps) || 4,
@@ -498,7 +515,15 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     }
     const jobsResult = await db
       .prepare(
-        "SELECT * FROM sd_jobs WHERE archived=0 AND (visibility='public' OR ?=1) ORDER BY status IN ('queued','running') DESC,created_at DESC LIMIT ?",
+        `SELECT id, prompt, negative_prompt, engine, mode, width, height, steps, cfg, seed, sampler,
+          nickname, status, progress, progress_text, error_message, image_mime, image_size,
+          gdrive_file_id, gdrive_meta_id, actual_seed, model_used, duration_ms, created_at,
+          started_at, finished_at, visibility, owner_hash, slot, lora,
+          denoise, controlnet_model, controlnet_weight,
+          CASE WHEN init_image_data != '' THEN '1' ELSE '' END AS init_image_data,
+          CASE WHEN control_image_data != '' THEN '1' ELSE '' END AS control_image_data
+         FROM sd_jobs WHERE archived=0 AND (visibility='public' OR ?=1)
+         ORDER BY status IN ('queued','running') DESC,created_at DESC LIMIT ?`,
       )
       .bind(Number(isAdmin), limit)
       .all<SdJobRow>();
@@ -651,13 +676,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     // 1. 公开生图动作
     // =========================================================================
     if (action === "create_job") {
-      const mode: SdJobMode = body.mode === "workflow" ? "workflow" : "txt2img";
+      const mode: SdJobMode =
+        body.mode === "workflow" ? "workflow" : body.mode === "img2img" ? "img2img" : "txt2img";
       if (config.paused && !admin) return reject("管理员已暂停接单");
       if (mode === "workflow" && !admin) return reject("自定义工作流需要管理员权限", 401);
       const visibility = body.visibility === "private" ? "private" : "public";
+      const auxList = config.aux_models
+        .split("\n")
+        .map((v) => v.trim())
+        .filter(Boolean);
       const lora = String(body.lora || "");
-      if (lora && !config.aux_models.split("\n").includes(`loras/${lora}`))
-        return reject("LoRA 未开放");
+      if (lora && !auxList.includes(`loras/${lora}`)) return reject("LoRA 未开放");
+      const controlnetModel = String(body.controlnet_model || "").trim();
+      if (controlnetModel && !auxList.includes(`controlnet/${controlnetModel}`)) {
+        return reject("ControlNet 模型未开放");
+      }
       const prompt =
         typeof body.prompt === "string" ? body.prompt.trim().slice(0, MAX_PROMPT_LEN) : "";
       const negativePrompt =
@@ -666,7 +699,49 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           : "";
       const rawWorkflow = typeof body.workflow_json === "string" ? body.workflow_json.trim() : "";
 
-      if (mode === "txt2img" && !prompt) {
+      const initImageData =
+        mode === "img2img" && typeof body.init_image_data === "string"
+          ? body.init_image_data.trim()
+          : "";
+      if (mode === "img2img") {
+        if (!initImageData) {
+          return noStoreJsonResponse({ status: "error", message: "请先上传参考图" }, 400);
+        }
+        if (initImageData.length > MAX_INPUT_IMAGE_LEN || !isValidImageDataUrl(initImageData)) {
+          return noStoreJsonResponse(
+            { status: "error", message: "参考图格式不支持或体积过大（请控制在 1.5MB 以内）" },
+            400,
+          );
+        }
+      }
+      const denoise = mode === "img2img" ? clampFloat(body.denoise, 0.05, 1.0, 0.7) : 1.0;
+
+      const controlImageData =
+        controlnetModel && typeof body.control_image_data === "string"
+          ? body.control_image_data.trim()
+          : "";
+      if (controlnetModel) {
+        if (!controlImageData) {
+          return noStoreJsonResponse(
+            { status: "error", message: "启用 ControlNet 时请上传控制图" },
+            400,
+          );
+        }
+        if (
+          controlImageData.length > MAX_INPUT_IMAGE_LEN ||
+          !isValidImageDataUrl(controlImageData)
+        ) {
+          return noStoreJsonResponse(
+            { status: "error", message: "控制图格式不支持或体积过大（请控制在 1.5MB 以内）" },
+            400,
+          );
+        }
+      }
+      const controlnetWeight = controlnetModel
+        ? clampFloat(body.controlnet_weight, 0.0, 2.0, 0.8)
+        : 0.8;
+
+      if ((mode === "txt2img" || mode === "img2img") && !prompt) {
         return noStoreJsonResponse({ status: "error", message: "请输入提示词（Prompt）" }, 400);
       }
 
@@ -729,8 +804,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           INSERT INTO sd_jobs (
             id, prompt, negative_prompt, engine, mode, workflow_json,
             width, height, steps, cfg, seed, sampler, nickname,
-            status, progress, progress_text, created_at,visibility,owner_hash,lora
-          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, '排队等待 GPU 算力…', ?,?,?,?
+            status, progress, progress_text, created_at, visibility, owner_hash, lora,
+            init_image_data, denoise, controlnet_model, controlnet_weight, control_image_data
+          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, '排队等待 GPU 算力…', ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE (SELECT COUNT(*) FROM sd_jobs WHERE status IN ('queued','running'))<?
           AND (?=1 OR (SELECT COUNT(*) FROM sd_jobs WHERE status IN ('queued','running') AND owner_hash=?)<?)
         `)
@@ -752,6 +828,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           visibility,
           owner,
           lora,
+          initImageData,
+          denoise,
+          controlnetModel,
+          controlnetWeight,
+          controlImageData,
           config.queue_limit,
           Number(admin),
           owner,
@@ -919,7 +1000,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           return noStoreJsonResponse({ status: "ok", url: init.headers.get("Location") });
         }
         const folder =
-          body.folder === "loras" || body.folder === "vae" ? body.folder : "checkpoints";
+          body.folder === "loras" || body.folder === "vae" || body.folder === "controlnet"
+            ? body.folder
+            : "checkpoints";
         const files = (await listGDriveFolderFiles(accessToken, folders[folder])).filter(
           (f) =>
             /^[^/\\]+\.safetensors$/i.test(f.name) &&
@@ -1051,7 +1134,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           .first<SdJobRow>();
         return noStoreJsonResponse({
           status: "ok",
-          job: job ? { ...mapJobRow(job), lease, workflow_json: job.workflow_json } : null,
+          job: job
+            ? {
+                ...mapJobRow(job),
+                lease,
+                workflow_json: job.workflow_json,
+                init_image_data: job.init_image_data || "",
+                control_image_data: job.control_image_data || "",
+              }
+            : null,
           stop_requested: false,
           tunnel_requested: tunnelRequested,
         });
@@ -1147,17 +1238,18 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
       const { accessToken } = await getGDriveAccessToken(gdCreds);
       const folders = await ensureGDriveStudioFolders(accessToken, gdCreds.rootFolderId);
-      const [checkpoints, loras, vae] = await Promise.all([
+      const [checkpoints, loras, vae, controlnet] = await Promise.all([
         listGDriveFolderFiles(accessToken, folders.checkpoints),
         listGDriveFolderFiles(accessToken, folders.loras),
         listGDriveFolderFiles(accessToken, folders.vae),
+        listGDriveFolderFiles(accessToken, folders.controlnet),
       ]);
 
       return noStoreJsonResponse({
         status: "ok",
-        message: `Google Drive (${gdCreds.mode === "bridge" ? "Apps Script 桥" : "OAuth"}) 连接正常：${checkpoints.length} 个主模型、${loras.length} 个 LoRA、${vae.length} 个 VAE`,
+        message: `Google Drive (${gdCreds.mode === "bridge" ? "Apps Script 桥" : "OAuth"}) 连接正常：${checkpoints.length} 个主模型、${loras.length} 个 LoRA、${vae.length} 个 VAE、${controlnet.length} 个 ControlNet`,
         gdrive_folders: folders,
-        gdrive_models: { checkpoints, loras, vae },
+        gdrive_models: { checkpoints, loras, vae, controlnet },
       });
     }
 
@@ -1267,7 +1359,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const aux = String(body.aux_models ?? config.aux_models)
         .split(/[\n,]+/)
         .map((v) => v.trim())
-        .filter((v) => /^(loras|vae)\/[^/\\<>:]+\.safetensors$/i.test(v))
+        .filter((v) => /^(loras|vae|controlnet)\/[^/\\<>:]+\.safetensors$/i.test(v))
         .slice(0, 32)
         .join("\n");
       await db

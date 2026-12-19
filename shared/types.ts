@@ -710,7 +710,7 @@ export interface HorizonSubmitResponse {
 /* ---------- Kaggle GPU AI 画室 (/api/sd, /api/sd-image) ---------- */
 export type SdEngine = "comfyui" | "forge";
 export type SdModelPresetId = "sdxl_turbo" | "sdxl_lightning" | "realvis_lightning" | "custom";
-export type SdJobMode = "txt2img" | "workflow";
+export type SdJobMode = "txt2img" | "img2img" | "workflow";
 export type SdJobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export type SdWorkerStatus =
   | "offline"
@@ -747,6 +747,7 @@ export interface SdGDriveFolders {
   checkpoints: string;
   loras: string;
   vae: string;
+  controlnet: string;
   outputs: string;
   workflows: string;
 }
@@ -803,6 +804,11 @@ export interface SdJobItem {
   mine: boolean;
   slot: number | null;
   lora: string;
+  denoise?: number;
+  has_init_image?: boolean;
+  controlnet_model?: string;
+  controlnet_weight?: number;
+  has_control_image?: boolean;
   id: string;
   prompt: string;
   negative_prompt: string;
@@ -866,5 +872,6 @@ export interface SdActionResponse {
     checkpoints: SdGDriveFileItem[];
     loras: SdGDriveFileItem[];
     vae: SdGDriveFileItem[];
+    controlnet: SdGDriveFileItem[];
   };
 }

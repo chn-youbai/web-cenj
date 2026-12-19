@@ -871,6 +871,11 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
     "ALTER TABLE sd_config ADD COLUMN gdrive_root_folder_id TEXT NOT NULL DEFAULT '18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk'",
     "ALTER TABLE sd_jobs ADD COLUMN gdrive_file_id TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE sd_jobs ADD COLUMN gdrive_meta_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN init_image_data TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN denoise REAL NOT NULL DEFAULT 0.7",
+    "ALTER TABLE sd_jobs ADD COLUMN controlnet_model TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN controlnet_weight REAL NOT NULL DEFAULT 0.8",
+    "ALTER TABLE sd_jobs ADD COLUMN control_image_data TEXT NOT NULL DEFAULT ''",
   ];
   const known = new Set<string>();
   for (const table of ["sd_config", "sd_worker", "sd_jobs"]) {

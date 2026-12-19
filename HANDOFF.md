@@ -1,8 +1,9 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **画室修复** · 2026-12-19，修复 Kaggle Python 3.13 镜像下 SD WebUI Forge 安装 `openai/CLIP` 崩退（`public/kaggle/worker.py` 在 Python ≥3.12 时自动通过 `uv` 创建 Python 3.10 独立虚拟环境，并自动确保 Tunnel 网关依赖 `aiohttp`）；修复 Apps Script 令牌桥因改为 `POST` 导致旧版 `doGet` 部署返回 500 的兼容问题（`functions/_lib/gdrive.ts` 支持 `POST` 失败自动回退 `GET`，模板同时提供 `doPost`/`doGet`）。
+> **最新更新** · 2026-12-19，AI 画室新增 Google Drive `models/controlnet/` 自动建目录与双向同步（ComfyUI `models/controlnet` / Forge `models/ControlNet`），并在 `studio.html` 工作台新增手机友好的 **图生图（img2img，参考图自动压缩 + 重绘幅度）** 与 **ControlNet（控制图 + 权重 + 授权模型选择）** 全链路支持（`shared/types.ts`、`functions/_lib/db.ts`、`functions/_lib/gdrive.ts`、`functions/api/sd.ts`、`public/kaggle/worker.py`、`src/pages/studio/main.ts`、`src/styles/studio.css`）。
+> **上次修复** · 修复 Kaggle Python 3.13 镜像下 SD WebUI Forge 安装 `openai/CLIP` 崩退（`uv` Python 3.10 隔离环境 + Tunnel `aiohttp` 自动安装）及 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
 > **上次更新** · `main` 已合并 `studio/dual-gpu-privacy`（`3b973fd`），管理员私密作品、双 GPU 任务调度和 Drive 恢复机制已实现。
-> **本地验证** · `npm run format && npm run check`（29 个测试文件、155 个用例）+ `tests/studio_worker_test.py`（5 个 Python 用例）。
+> **本地验证** · `npm run format && npm run check`（29 个测试文件、156 个用例）+ `tests/studio_worker_test.py`（6 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
