@@ -1,8 +1,8 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-19，新增 Kaggle GPU「AI 画室」（[`studio.html`](./studio.html)、`/api/sd`、`/api/sd-image`、[`public/kaggle/worker.py`](./public/kaggle/worker.py)），支持 ComfyUI / SD WebUI Forge 双引擎混合模式、全员免密生图与管理员锁配。
-> **上次核对**：2026-12-16，地平线新增可驾驶车型 Car Concept 与 Toy Car，沿用 3D 展厅内的 Khronos GLB。
-> **本地验证**：`npm run format && npm run check` 通过（29 个测试文件、144 个用例）。
+> **最近核对**：2026-12-19，AI 画室全面接入 Google Drive API v3 存储（[`functions/_lib/gdrive.ts`](./functions/_lib/gdrive.ts)、`web-cenj-studio/` 目录树：模型/LoRA/VAE 由 Kaggle 短期令牌直连拉取并自动回传缓存，成品图与元数据 JSON 直存网盘并边缘流式读取，不占 D1 空间）。
+> **上次核对**：2026-12-19，新增 Kaggle GPU「AI 画室」（[`studio.html`](./studio.html)、`/api/sd`、`/api/sd-image`、[`public/kaggle/worker.py`](./public/kaggle/worker.py)），提交 `9c7a3ec`。
+> **本地验证**：`npm run format && npm run check` 通过（29 个测试文件、145 个用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -103,7 +103,7 @@ web-cenj/
 ├── edge-functions/api/[[path]].ts # EdgeOne 同源 API 转发入口
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
-│   ├── _lib/                     # auth.ts, db.ts, env.ts, http.ts, kaggle.ts, pan-auth.ts, pan-storage.ts
+│   ├── _lib/                     # auth.ts, db.ts, env.ts, gdrive.ts, http.ts, kaggle.ts, pan-auth.ts, pan-storage.ts
 │   ├── dav/                      # [[path]].ts（标准 WebDAV 服务端 /dav/public/ & /dav/private/）
 │   └── api/                      # auth, board, clash, click, derivatives, download, game-records, horizon, media, media-file,
 │                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sd, sd-image,
@@ -118,7 +118,7 @@ web-cenj/
 │   ├── root_families.json        # 同根词族映射
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
-├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；kaggle_push.py（可选本地推送 Kaggle Worker）；build_horizon_cars.py（Blender 生成地平线新车模）
+├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；kaggle_push.py / gdrive_oauth_helper.py；build_horizon_cars.py（Blender 生成地平线新车模）
 ├── tests/                        # Vitest 单元测试（含 functions-sd.test.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
 ├── vite.config.ts                # 17 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
@@ -174,6 +174,8 @@ npm run format && npm run check
 | `GITHUB_MEDIA_TOKEN` | Secret（可选） | 网盘与画廊等服务端访问 GitHub Releases 使用 |
 | `KAGGLE_USERNAME` / `KAGGLE_KEY` | Secret（可选） | Kaggle REST API 凭据（来自 `kaggle.json`），用于 AI 画室一键拉起/查询 Kaggle GPU Worker |
 | `SD_WORKER_SECRET` | Secret（可选） | 手动在 Kaggle 运行 `worker.py` 时的固定通信密钥（一键唤醒默认自动签发一次性会话令牌） |
+| `GDRIVE_CLIENT_ID` / `GDRIVE_CLIENT_SECRET` / `GDRIVE_REFRESH_TOKEN` | Secret（可选） | Google Drive API v3 OAuth 凭据，启用后 AI 画室成品图/元数据直存网盘，Kaggle 通过短期令牌同步模型/LoRA/VAE |
+| `GDRIVE_ROOT_FOLDER_ID` | 变量（可选） | Google Drive 根目录 ID（默认 `18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk`，对应 `web-cenj-studio`） |
 
 ### Cloudflare Pages Functions 接口清单（`functions/api/`）
 | 端点 | 方法 | 鉴权要求 | 说明 |

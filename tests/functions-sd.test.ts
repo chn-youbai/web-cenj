@@ -1,6 +1,7 @@
 import type { SdActionResponse, SdStatusResponse } from "@shared/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../functions/_lib/env";
+import { clearGDriveCaches } from "../functions/_lib/gdrive";
 import {
   buildKaggleBootstrapScript,
   normalizeKaggleSlug,
@@ -20,6 +21,8 @@ interface MockConfigRow {
   model_filename: string;
   kaggle_slug: string;
   kaggle_datasets: string;
+  use_gdrive: number;
+  gdrive_root_folder_id: string;
   enable_tunnel: number;
   idle_timeout_min: number;
   auto_wake: number;
@@ -70,6 +73,8 @@ interface MockJobRow {
   error_message: string;
   image_mime: string;
   image_size: number;
+  gdrive_file_id: string;
+  gdrive_meta_id: string;
   actual_seed: number | null;
   model_used: string;
   duration_ms: number;
@@ -88,6 +93,8 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
     model_filename: "",
     kaggle_slug: "web-cenj-sd-worker",
     kaggle_datasets: "",
+    use_gdrive: 1,
+    gdrive_root_folder_id: "root_folder_123",
     enable_tunnel: 0,
     idle_timeout_min: 15,
     auto_wake: 1,
@@ -183,6 +190,8 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
               error_message: "",
               image_mime: "",
               image_size: 0,
+              gdrive_file_id: "",
+              gdrive_meta_id: "",
               actual_seed: null,
               model_used: "",
               duration_ms: 0,
@@ -197,14 +206,16 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
             config.model_filename = String(args[3]);
             config.kaggle_slug = String(args[4]);
             config.kaggle_datasets = String(args[5]);
-            config.enable_tunnel = Number(args[6]);
-            config.idle_timeout_min = Number(args[7]);
-            config.auto_wake = Number(args[8]);
-            config.default_steps = Number(args[9]);
-            config.default_cfg = Number(args[10]);
-            config.default_width = Number(args[11]);
-            config.default_height = Number(args[12]);
-            config.updated_at = Number(args[13]);
+            config.use_gdrive = Number(args[6]);
+            config.gdrive_root_folder_id = String(args[7]);
+            config.enable_tunnel = Number(args[8]);
+            config.idle_timeout_min = Number(args[9]);
+            config.auto_wake = Number(args[10]);
+            config.default_steps = Number(args[11]);
+            config.default_cfg = Number(args[12]);
+            config.default_width = Number(args[13]);
+            config.default_height = Number(args[14]);
+            config.updated_at = Number(args[15]);
           } else if (s.startsWith("UPDATE sd_config SET engine = ?, enable_tunnel = ?")) {
             config.engine = String(args[0]);
             config.enable_tunnel = Number(args[1]);
@@ -265,19 +276,21 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
               changes = 0;
             }
           } else if (s.startsWith("UPDATE sd_jobs SET status = 'done'")) {
-            const job = jobs.find((j) => j.id === String(args[8]));
+            const job = jobs.find((j) => j.id === String(args[10]));
             if (job) {
               job.status = "done";
               job.progress = 100;
               job.progress_text = "生成完成";
               job.image_mime = String(args[0]);
               job.image_size = Number(args[1]);
-              job.width = Number(args[2]);
-              job.height = Number(args[3]);
-              job.actual_seed = args[4] === null ? null : Number(args[4]);
-              job.model_used = String(args[5]);
-              job.duration_ms = Number(args[6]);
-              job.finished_at = Number(args[7]);
+              job.gdrive_file_id = String(args[2]);
+              job.gdrive_meta_id = String(args[3]);
+              job.width = Number(args[4]);
+              job.height = Number(args[5]);
+              job.actual_seed = args[6] === null ? null : Number(args[6]);
+              job.model_used = String(args[7]);
+              job.duration_ms = Number(args[8]);
+              job.finished_at = Number(args[9]);
             }
           } else if (s.startsWith("UPDATE sd_jobs SET status = 'cancelled'")) {
             const job = jobs.find((j) => j.id === String(args[1]));
@@ -544,5 +557,115 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(imgResp.headers.get("Content-Type")).toBe("image/png");
     const received = new Uint8Array(await imgResp.arrayBuffer());
     expect(Array.from(received)).toEqual(Array.from(pngHeader));
+  });
+
+  it("stores and streams AI Studio outputs via Google Drive when GDRIVE_* secrets are configured", async () => {
+    clearGDriveCaches();
+    const fakePng = new Uint8Array([137, 80, 78, 71, 9, 8, 7, 6]);
+    let uploadCalls = 0;
+
+    const fetchMock = vi.fn().mockImplementation(async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return new Response(JSON.stringify({ access_token: "ya29.mock-token", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("www.googleapis.com/drive/v3/files?q=")) {
+        return new Response(JSON.stringify({ files: [{ id: "folder_mock_id", name: "mock" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("www.googleapis.com/upload/drive/v3/files?uploadType=multipart")) {
+        uploadCalls += 1;
+        return new Response(
+          JSON.stringify({
+            id: uploadCalls === 1 ? "gd_img_001" : "gd_meta_001",
+            name: uploadCalls === 1 ? "job.png" : "job.json",
+            size: String(fakePng.byteLength),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("www.googleapis.com/drive/v3/files/gd_img_001?alt=media")) {
+        return new Response(fakePng, {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { env, blobs } = createMockSdEnv({
+      KAGGLE_USERNAME: "",
+      KAGGLE_KEY: "",
+      GDRIVE_CLIENT_ID: "mock-client-id",
+      GDRIVE_CLIENT_SECRET: "mock-client-secret",
+      GDRIVE_REFRESH_TOKEN: "mock-refresh-token",
+    });
+
+    // 1. Worker 换取短期 Google Drive Access Token
+    const tokResp = await postSd(
+      makeCtx(
+        new Request("https://web-cenj.pages.dev/api/sd", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-SD-Worker-Token": "static-worker-secret",
+          },
+          body: JSON.stringify({ action: "worker_gdrive_token" }),
+        }),
+        env,
+      ),
+    );
+    expect(tokResp.status).toBe(200);
+    const tokData = (await tokResp.json()) as { enabled: boolean; access_token?: string };
+    expect(tokData.enabled).toBe(true);
+    expect(tokData.access_token).toBe("ya29.mock-token");
+
+    // 2. 创建任务并上传成图 -> 应走 Google Drive 且不占用 D1 sd_image_blobs
+    const createResp = await postSd(
+      makeCtx(
+        new Request("https://web-cenj.pages.dev/api/sd", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "create_job", prompt: "drive test" }),
+        }),
+        env,
+      ),
+    );
+    const jobId = ((await createResp.json()) as SdActionResponse).job?.id ?? "";
+    expect(jobId).toBeTruthy();
+
+    const uploadResp = await postSdImage(
+      makeCtx(
+        new Request("https://web-cenj.pages.dev/api/sd-image", {
+          method: "POST",
+          headers: {
+            "Content-Type": "image/png",
+            "X-SD-Worker-Token": "static-worker-secret",
+            "X-SD-Job-Id": jobId,
+          },
+          body: fakePng,
+        }),
+        env,
+      ),
+    );
+    expect(uploadResp.status).toBe(200);
+    const uploadJson = (await uploadResp.json()) as { storage: string; gdrive_file_id: string };
+    expect(uploadJson.storage).toBe("gdrive");
+    expect(uploadJson.gdrive_file_id).toBe("gd_img_001");
+    expect(blobs.size).toBe(0);
+
+    // 3. 浏览器读取成图 -> 从 Google Drive 零拷贝流式返回
+    const getResp = await getSdImage(
+      makeCtx(new Request(`https://web-cenj.pages.dev/api/sd-image?id=${jobId}`), env),
+    );
+    expect(getResp.status).toBe(200);
+    expect(getResp.headers.get("X-SD-Storage")).toBe("gdrive");
+    expect(Array.from(new Uint8Array(await getResp.arrayBuffer()))).toEqual(Array.from(fakePng));
   });
 });

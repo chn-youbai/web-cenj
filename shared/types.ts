@@ -734,6 +734,23 @@ export interface SdModelPreset {
   recommendedSampler: string;
 }
 
+export interface SdGDriveFileItem {
+  id: string;
+  name: string;
+  size: number;
+  modifiedTime: string;
+}
+
+export interface SdGDriveFolders {
+  root: string;
+  models: string;
+  checkpoints: string;
+  loras: string;
+  vae: string;
+  outputs: string;
+  workflows: string;
+}
+
 export interface SdConfig {
   engine: SdEngine;
   model_preset: SdModelPresetId;
@@ -741,6 +758,8 @@ export interface SdConfig {
   model_filename: string;
   kaggle_slug: string;
   kaggle_datasets: string;
+  use_gdrive: boolean;
+  gdrive_root_folder_id: string;
   enable_tunnel: boolean;
   idle_timeout_min: number;
   auto_wake: boolean;
@@ -792,6 +811,8 @@ export interface SdJobItem {
   image_url: string | null;
   image_mime: string;
   image_size: number;
+  storage_backend?: "gdrive" | "d1";
+  gdrive_file_id?: string;
   actual_seed: number | null;
   model_used: string;
   duration_ms: number;
@@ -806,6 +827,7 @@ export interface SdStatusResponse {
   is_admin: boolean;
   kaggle_configured: boolean;
   kaggle_username_hint?: string;
+  gdrive_configured: boolean;
   config: SdConfig;
   worker: SdWorkerState;
   jobs: SdJobItem[];
@@ -824,4 +846,10 @@ export interface SdActionResponse {
   kaggle_ref?: string;
   kaggle_url?: string;
   gallery_id?: string;
+  gdrive_folders?: SdGDriveFolders;
+  gdrive_models?: {
+    checkpoints: SdGDriveFileItem[];
+    loras: SdGDriveFileItem[];
+    vae: SdGDriveFileItem[];
+  };
 }

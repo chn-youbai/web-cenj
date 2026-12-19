@@ -1,10 +1,10 @@
-import { BACKEND_ORIGIN } from "../../shared/backend";
 /**
  * Kaggle GPU AI 画室控制面 API (/api/sd)
  * - 公开：查询状态与作品历史、提交生图任务（txt2img / ComfyUI workflow JSON）、取消排队任务、存入视界画廊
- * - 管理员（ADMIN_PASSWORD）：修改引擎/模型/唤醒/休眠配置、手动唤醒/休眠 Kaggle GPU、动态开关原生 UI Tunnel、删除作品
- * - Kaggle Worker（X-SD-Worker-Token）：心跳上报、任务认领、进度更新、失败回传（成图二进制走 POST /api/sd-image）
+ * - 管理员（ADMIN_PASSWORD）：修改引擎/模型/Google Drive/唤醒/休眠配置、检测网盘模型、手动唤醒/休眠 Kaggle GPU、动态开关原生 UI Tunnel、删除作品
+ * - Kaggle Worker（X-SD-Worker-Token）：心跳上报、任务认领、进度更新、失败回传、换取短期 Google Drive Access Token
  */
+import { BACKEND_ORIGIN } from "../../shared/backend";
 import type {
   SdActionResponse,
   SdConfig,
@@ -20,6 +20,15 @@ import type {
 import { verifyAdminPassword } from "../_lib/auth";
 import { ensureGalleryTables, ensureSdTables } from "../_lib/db";
 import type { Env } from "../_lib/env";
+import {
+  DEFAULT_GDRIVE_ROOT_FOLDER_ID,
+  deleteGDriveFile,
+  ensureGDriveStudioFolders,
+  fetchGDriveFileStream,
+  getGDriveAccessToken,
+  getGDriveCredentials,
+  listGDriveFolderFiles,
+} from "../_lib/gdrive";
 import { getErrorMessage, noContentOptions, noStoreJsonResponse, readJsonBody } from "../_lib/http";
 import {
   SD_MODEL_PRESETS,
@@ -38,6 +47,7 @@ const WAKING_TTL_MS = 12 * 60_000;
 const MAX_PROMPT_LEN = 2000;
 const MAX_NEG_PROMPT_LEN = 1200;
 const MAX_WORKFLOW_BYTES = 64 * 1024;
+const GALLERY_CHUNK_BYTES = 512 * 1024;
 const ALLOWED_SAMPLERS = new Set([
   "euler",
   "euler_ancestral",
@@ -55,6 +65,8 @@ interface SdConfigRow {
   model_filename: string;
   kaggle_slug: string;
   kaggle_datasets: string;
+  use_gdrive?: number;
+  gdrive_root_folder_id?: string;
   enable_tunnel: number;
   idle_timeout_min: number;
   auto_wake: number;
@@ -104,6 +116,8 @@ interface SdJobRow {
   error_message: string;
   image_mime: string;
   image_size: number;
+  gdrive_file_id?: string;
+  gdrive_meta_id?: string;
   actual_seed: number | null;
   model_used: string;
   duration_ms: number;
@@ -156,6 +170,9 @@ function mapConfigRow(row: SdConfigRow | null): SdConfig {
     model_filename: row?.model_filename || "",
     kaggle_slug: row?.kaggle_slug || "web-cenj-sd-worker",
     kaggle_datasets: row?.kaggle_datasets || "",
+    use_gdrive: row && row.use_gdrive !== undefined ? Number(row.use_gdrive) === 1 : true,
+    gdrive_root_folder_id:
+      (row?.gdrive_root_folder_id || "").trim() || DEFAULT_GDRIVE_ROOT_FOLDER_ID,
     enable_tunnel: Number(row?.enable_tunnel || 0) === 1,
     idle_timeout_min: clampInt(row?.idle_timeout_min, 5, 120, 15),
     auto_wake: row ? Number(row.auto_wake) === 1 : true,
@@ -238,6 +255,7 @@ function mapJobRow(row: SdJobRow): SdJobItem {
       ? row.status
       : "queued"
   ) as SdJobStatus;
+  const gdriveId = (row.gdrive_file_id || "").trim();
   return {
     id: row.id,
     prompt: row.prompt,
@@ -256,11 +274,13 @@ function mapJobRow(row: SdJobRow): SdJobItem {
     progress_text: row.progress_text || "",
     error_message: row.error_message || "",
     image_url:
-      status === "done" && Number(row.image_size) > 0
+      status === "done" && (Number(row.image_size) > 0 || Boolean(gdriveId))
         ? `/api/sd-image?id=${encodeURIComponent(row.id)}`
         : null,
     image_mime: row.image_mime || "",
     image_size: Number(row.image_size) || 0,
+    storage_backend: gdriveId ? "gdrive" : "d1",
+    ...(gdriveId ? { gdrive_file_id: gdriveId } : {}),
     actual_seed:
       row.actual_seed === null || row.actual_seed === undefined ? null : Number(row.actual_seed),
     model_used: row.model_used || "",
@@ -430,6 +450,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
     const jobs = (jobsResult.results || []).map(mapJobRow);
     const worker = computeEffectiveWorkerState(workerRow, isAdmin);
+    const gdriveConfigured = Boolean(getGDriveCredentials(env, config.gdrive_root_folder_id));
 
     const payload: SdStatusResponse = {
       status: "ok",
@@ -437,6 +458,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       is_admin: isAdmin,
       kaggle_configured: Boolean(creds),
       ...(isAdmin && creds ? { kaggle_username_hint: creds.username } : {}),
+      gdrive_configured: gdriveConfigured,
       config,
       worker,
       jobs,
@@ -470,6 +492,8 @@ interface SdPostBody extends Record<string, unknown> {
   model_filename?: string;
   kaggle_slug?: string;
   kaggle_datasets?: string;
+  use_gdrive?: boolean;
+  gdrive_root_folder_id?: string;
   enable_tunnel?: boolean;
   idle_timeout_min?: number;
   auto_wake?: boolean;
@@ -609,7 +633,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         .bind(jobId)
         .first<SdJobRow>();
 
-      // 若开启自动唤醒且当前算力离线，自动拉起 Kaggle GPU
       const effectiveWorker = computeEffectiveWorkerState(workerRow, false, now);
       let autoWoke = false;
       let wakeError: string | undefined;
@@ -679,17 +702,49 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         .prepare("SELECT * FROM sd_jobs WHERE id = ? AND status = 'done'")
         .bind(jobId)
         .first<SdJobRow>();
-      if (!job || Number(job.image_size) <= 0) {
+      if (!job) {
         return noStoreJsonResponse({ status: "error", message: "未找到已完成的成图" }, 404);
       }
 
-      const blobs = await db
-        .prepare(
-          "SELECT chunk_index, data FROM sd_image_blobs WHERE job_id = ? ORDER BY chunk_index ASC",
-        )
-        .bind(jobId)
-        .all<{ chunk_index: number; data: unknown }>();
-      if (!blobs.results?.length) {
+      const chunks: Array<{ index: number; data: unknown }> = [];
+      let totalBytes = Number(job.image_size) || 0;
+      const gdriveId = (job.gdrive_file_id || "").trim();
+
+      if (gdriveId) {
+        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id);
+        if (!gdCreds) {
+          return noStoreJsonResponse(
+            { status: "error", message: "Google Drive 凭据未配置，无法读取成图" },
+            503,
+          );
+        }
+        const { accessToken } = await getGDriveAccessToken(gdCreds);
+        const driveResp = await fetchGDriveFileStream(accessToken, gdriveId);
+        const bytes = new Uint8Array(await driveResp.arrayBuffer());
+        totalBytes = bytes.byteLength;
+        const count = Math.ceil(bytes.byteLength / GALLERY_CHUNK_BYTES);
+        for (let i = 0; i < count; i++) {
+          chunks.push({
+            index: i,
+            data: bytes.slice(
+              i * GALLERY_CHUNK_BYTES,
+              Math.min(bytes.byteLength, (i + 1) * GALLERY_CHUNK_BYTES),
+            ),
+          });
+        }
+      } else {
+        const blobs = await db
+          .prepare(
+            "SELECT chunk_index, data FROM sd_image_blobs WHERE job_id = ? ORDER BY chunk_index ASC",
+          )
+          .bind(jobId)
+          .all<{ chunk_index: number; data: unknown }>();
+        for (const blob of blobs.results || []) {
+          chunks.push({ index: blob.chunk_index, data: blob.data });
+        }
+      }
+
+      if (!chunks.length) {
         return noStoreJsonResponse({ status: "error", message: "图片数据不存在" }, 404);
       }
 
@@ -712,7 +767,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           title,
           desc,
           job.image_mime || "image/png",
-          Number(job.image_size),
+          totalBytes,
           Number(job.width) || 768,
           Number(job.height) || 768,
           now,
@@ -720,10 +775,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         )
         .run();
 
-      for (const blob of blobs.results) {
+      for (const chunk of chunks) {
         await db
           .prepare("INSERT INTO media_blobs (media_id, chunk_index, data) VALUES (?, ?, ?)")
-          .bind(mediaId, blob.chunk_index, blob.data)
+          .bind(mediaId, chunk.index, chunk.data)
           .run();
       }
 
@@ -741,7 +796,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       action === "worker_heartbeat" ||
       action === "worker_claim" ||
       action === "worker_progress" ||
-      action === "worker_fail"
+      action === "worker_fail" ||
+      action === "worker_gdrive_token"
     ) {
       const authed = await verifyWorkerToken(
         request,
@@ -755,6 +811,25 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
       const now = Date.now();
       const modelSpec = resolveModelSpec(config);
+
+      if (action === "worker_gdrive_token") {
+        if (!config.use_gdrive) {
+          return noStoreJsonResponse({ status: "ok", enabled: false });
+        }
+        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id);
+        if (!gdCreds) {
+          return noStoreJsonResponse({ status: "ok", enabled: false });
+        }
+        const { accessToken, expiresInSec } = await getGDriveAccessToken(gdCreds);
+        const folders = await ensureGDriveStudioFolders(accessToken, gdCreds.rootFolderId);
+        return noStoreJsonResponse({
+          status: "ok",
+          enabled: true,
+          access_token: accessToken,
+          expires_in_sec: expiresInSec,
+          folders,
+        });
+      }
 
       if (action === "worker_heartbeat") {
         const nextStatus = normalizeWorkerStatus(body.status);
@@ -819,7 +894,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }
 
       if (action === "worker_claim") {
-        // 先检查是否被管理员要求停机
         const stopRequested = Number(workerRow?.stop_requested || 0) === 1;
         const tunnelRequested =
           Number(workerRow?.tunnel_requested || 0) === 1 || config.enable_tunnel;
@@ -946,6 +1020,39 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       );
     }
 
+    if (action === "gdrive_status") {
+      const rootOverride =
+        typeof body.gdrive_root_folder_id === "string" && body.gdrive_root_folder_id.trim()
+          ? body.gdrive_root_folder_id.trim()
+          : config.gdrive_root_folder_id;
+      const gdCreds = getGDriveCredentials(env, rootOverride);
+      if (!gdCreds) {
+        return noStoreJsonResponse(
+          {
+            status: "error",
+            message:
+              "尚未配置 GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET / GDRIVE_REFRESH_TOKEN 环境变量",
+          },
+          503,
+        );
+      }
+
+      const { accessToken } = await getGDriveAccessToken(gdCreds);
+      const folders = await ensureGDriveStudioFolders(accessToken, gdCreds.rootFolderId);
+      const [checkpoints, loras, vae] = await Promise.all([
+        listGDriveFolderFiles(accessToken, folders.checkpoints),
+        listGDriveFolderFiles(accessToken, folders.loras),
+        listGDriveFolderFiles(accessToken, folders.vae),
+      ]);
+
+      return noStoreJsonResponse({
+        status: "ok",
+        message: `Google Drive 连接正常：${checkpoints.length} 个主模型、${loras.length} 个 LoRA、${vae.length} 个 VAE`,
+        gdrive_folders: folders,
+        gdrive_models: { checkpoints, loras, vae },
+      });
+    }
+
     if (action === "update_config") {
       const now = Date.now();
       const nextEngine = normalizeEngine(body.engine, config.engine);
@@ -966,6 +1073,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         typeof body.kaggle_datasets === "string"
           ? body.kaggle_datasets.trim().slice(0, 500)
           : config.kaggle_datasets;
+      const nextUseGDrive =
+        typeof body.use_gdrive === "boolean" ? body.use_gdrive : config.use_gdrive;
+      const nextGDriveRoot =
+        typeof body.gdrive_root_folder_id === "string" && body.gdrive_root_folder_id.trim()
+          ? body.gdrive_root_folder_id.trim().slice(0, 120)
+          : config.gdrive_root_folder_id;
       const nextEnableTunnel =
         typeof body.enable_tunnel === "boolean" ? body.enable_tunnel : config.enable_tunnel;
       const nextIdleTimeout = clampInt(body.idle_timeout_min, 5, 120, config.idle_timeout_min);
@@ -984,6 +1097,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
               model_filename = ?,
               kaggle_slug = ?,
               kaggle_datasets = ?,
+              use_gdrive = ?,
+              gdrive_root_folder_id = ?,
               enable_tunnel = ?,
               idle_timeout_min = ?,
               auto_wake = ?,
@@ -1001,6 +1116,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           nextModelFilename,
           nextSlug,
           nextDatasets,
+          nextUseGDrive ? 1 : 0,
+          nextGDriveRoot,
           nextEnableTunnel ? 1 : 0,
           nextIdleTimeout,
           nextAutoWake ? 1 : 0,
@@ -1012,7 +1129,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         )
         .run();
 
-      // 同步实时 tunnel_requested 标记，方便运行中的 Worker 热开关 Tunnel
       await db
         .prepare("UPDATE sd_worker SET tunnel_requested = ?, updated_at = ? WHERE id = 'main'")
         .bind(nextEnableTunnel ? 1 : 0, now)
@@ -1021,14 +1137,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const updated = await readConfigAndWorker(db);
       return noStoreJsonResponse({
         status: "ok",
-        message: "引擎与算力配置已保存",
+        message: "引擎、存储与算力配置已保存",
         config: updated.config,
         worker: computeEffectiveWorkerState(updated.workerRow, true),
       });
     }
 
     if (action === "wake_worker") {
-      // 允许唤醒时顺便切换引擎或 Tunnel 开关
       let targetConfig = config;
       if (
         body.engine === "comfyui" ||
@@ -1115,6 +1230,28 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (!jobId) {
         return noStoreJsonResponse({ status: "error", message: "缺少 job_id" }, 400);
       }
+      const existing = await db
+        .prepare("SELECT gdrive_file_id, gdrive_meta_id FROM sd_jobs WHERE id = ?")
+        .bind(jobId)
+        .first<{ gdrive_file_id?: string; gdrive_meta_id?: string }>();
+
+      const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id);
+      if (gdCreds && (existing?.gdrive_file_id || existing?.gdrive_meta_id)) {
+        try {
+          const { accessToken } = await getGDriveAccessToken(gdCreds);
+          await Promise.all([
+            existing.gdrive_file_id
+              ? deleteGDriveFile(accessToken, existing.gdrive_file_id)
+              : Promise.resolve(),
+            existing.gdrive_meta_id
+              ? deleteGDriveFile(accessToken, existing.gdrive_meta_id)
+              : Promise.resolve(),
+          ]);
+        } catch {
+          // best-effort Drive cleanup
+        }
+      }
+
       await Promise.all([
         db.prepare("DELETE FROM sd_image_blobs WHERE job_id = ?").bind(jobId).run(),
         db.prepare("DELETE FROM sd_jobs WHERE id = ?").bind(jobId).run(),

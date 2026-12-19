@@ -61,6 +61,7 @@
         </span>
         <span class="sd-meta-chip" id="workerEngineChip">引擎：ComfyUI</span>
         <span class="sd-meta-chip" id="workerModelChip">模型：SDXL Turbo</span>
+        <span class="sd-meta-chip" id="workerStorageChip">存储：Google Drive</span>
         <span class="sd-meta-chip" id="workerGpuChip" hidden>GPU</span>
       </div>
       <div class="sd-worker-msg" id="workerStatusMsg">提交任务后可自动唤醒 Kaggle GPU，或由管理员手动启停</div>
@@ -222,7 +223,7 @@
           <div class="sd-section-head">
             <div>
               <h2>作品画廊</h2>
-              <span class="sd-section-sub" id="galleryCountSub">所有成品自动落库 Cloudflare D1，不随 Kaggle 休眠丢失</span>
+              <span class="sd-section-sub" id="galleryCountSub">所有成品图与元数据默认存放在 Google Drive（未配网盘时自动回退 Cloudflare D1）</span>
             </div>
             <button type="button" class="sd-text-btn" id="btnClearFailed" hidden>清理失败记录</button>
           </div>
@@ -321,6 +322,15 @@
           <input id="cfgKaggleDatasets" type="text" class="sd-input sd-mono" placeholder="例如：youbai443/sdxl-turbo-ckpt">
         </div>
 
+        <div class="sd-field">
+          <div class="sd-label-row">
+            <label for="cfgGDriveRootId">Google Drive 根目录 ID（web-cenj-studio）</label>
+            <button type="button" class="sd-text-btn" id="btnCheckGDrive">检测并列出网盘模型</button>
+          </div>
+          <input id="cfgGDriveRootId" type="text" class="sd-input sd-mono" placeholder="18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk">
+          <div class="sd-presets-row" id="gdriveModelsList" hidden></div>
+        </div>
+
         <div class="sd-grid-4">
           <div class="sd-field">
             <label for="cfgDefaultWidth">默认宽</label>
@@ -341,6 +351,10 @@
         </div>
 
         <div class="sd-switches">
+          <label class="sd-switch">
+            <input type="checkbox" id="cfgUseGDrive">
+            <span>使用 Google Drive 存储成品图、元数据与模型/LoRA（推荐，不占 D1 空间）</span>
+          </label>
           <label class="sd-switch">
             <input type="checkbox" id="cfgAutoWake">
             <span>访客提交任务且算力休眠时自动唤醒 Kaggle GPU</span>

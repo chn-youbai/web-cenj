@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Web-Cenj Kaggle GPU Worker (ComfyUI + Stable Diffusion WebUI Forge + Optional Quick Tunnel)
+Web-Cenj Kaggle GPU Worker (ComfyUI + Stable Diffusion WebUI Forge + Google Drive + Optional Quick Tunnel)
 
 在 Kaggle 免费 GPU（T4 / P100）环境中运行：
-1. 启动后向 Cloudflare Pages (/api/sd) 上报心跳并拉取最新配置（引擎、模型、Tunnel、空闲超时）
-2. 优先从 /kaggle/input/** 挂载的数据集零等待软链模型；否则从配置直链高速下载 SDXL 模型
-3. 根据配置启动 ComfyUI (:8188) 或 Stable Diffusion WebUI Forge (:7860)
-4. 轮询认领 D1 生图队列（支持文生图与 ComfyUI Workflow JSON），实时回报进度并回传 PNG 至 /api/sd-image
+1. 启动后向 Cloudflare Pages (/api/sd) 上报心跳、拉取配置并换取短期 Google Drive Access Token
+2. 模型加载优先级：/kaggle/input 本地挂载 → Google Drive (web-cenj-studio/models/checkpoints) → HuggingFace 直链（下载后自动回传缓存到 Google Drive）
+3. 自动同步 Google Drive 中的 LoRA (models/loras) 与 VAE (models/vae) 到 ComfyUI / SD Forge
+4. 轮询认领 D1 生图队列（支持文生图与 ComfyUI Workflow JSON），实时回报进度并回传成图至 /api/sd-image（自动存入 Google Drive outputs/）
 5. 混合模式：按管理员实时开关动态启停 cloudflared 临时隧道，直连原生 ComfyUI / Forge UI
 6. 空闲超时或收到管理员休眠指令后自动安全退出，最大化节省 Kaggle 每周 30h GPU 额度
 """
@@ -18,7 +18,6 @@ import json
 import os
 import random
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -31,13 +30,19 @@ from pathlib import Path
 from typing import Any, Optional
 
 WORK_DIR = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path.cwd() / ".sd_work"
-MODELS_DIR = WORK_DIR / "sd_models" / "checkpoints"
+MODELS_ROOT = WORK_DIR / "sd_models"
+MODELS_DIR = MODELS_ROOT / "checkpoints"
+LORAS_DIR = MODELS_ROOT / "loras"
+VAE_DIR = MODELS_ROOT / "vae"
 COMFY_DIR = WORK_DIR / "ComfyUI"
 FORGE_DIR = WORK_DIR / "sd-webui-forge"
 CLOUDFLARED_BIN = WORK_DIR / "cloudflared"
 
 COMFY_PORT = 8188
 FORGE_PORT = 7860
+
+DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
+DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
 
 FORGE_SAMPLER_MAP = {
     "euler": "Euler",
@@ -115,7 +120,7 @@ class ApiClient:
             headers={
                 "Content-Type": "application/json",
                 "X-SD-Worker-Token": self.token,
-                "User-Agent": "web-cenj-kaggle-worker/1.0",
+                "User-Agent": "web-cenj-kaggle-worker/1.1",
             },
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -148,12 +153,144 @@ class ApiClient:
                 "X-SD-Seed": str(seed),
                 "X-SD-Model": urllib.parse.quote(model_name, safe=""),
                 "X-SD-Duration-Ms": str(duration_ms),
-                "User-Agent": "web-cenj-kaggle-worker/1.0",
+                "User-Agent": "web-cenj-kaggle-worker/1.1",
             },
         )
         with urllib.request.urlopen(req, timeout=90) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw else {}
+
+
+class GDriveClient:
+    """使用从 Cloudflare /api/sd 换取的短期 Access Token 直接访问 Google Drive（绝不持有 Refresh Token）。"""
+
+    def __init__(self, api: ApiClient) -> None:
+        self.api = api
+        self.enabled = False
+        self.access_token = ""
+        self.expires_at = 0.0
+        self.folders: dict[str, str] = {}
+
+    def refresh(self) -> bool:
+        if self.enabled and self.access_token and time.time() < self.expires_at - 180:
+            return True
+        try:
+            resp = self.api.post_sd({"action": "worker_gdrive_token"}, timeout=20)
+            if resp.get("status") == "ok" and resp.get("enabled") and resp.get("access_token"):
+                self.enabled = True
+                self.access_token = str(resp["access_token"])
+                ttl = int(resp.get("expires_in_sec") or 3000)
+                self.expires_at = time.time() + ttl
+                self.folders = dict(resp.get("folders") or {})
+                log("Google Drive short-lived access token acquired.")
+                return True
+        except Exception as exc:
+            log(f"Google Drive token unavailable (fallback to direct URL): {exc}")
+        self.enabled = False
+        return False
+
+    def list_files(self, folder_id: str) -> list[dict[str, Any]]:
+        if not folder_id or not self.refresh():
+            return []
+        q = f"'{folder_id}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'"
+        url = (
+            f"{DRIVE_API_BASE}/files?q={urllib.parse.quote(q)}"
+            "&fields=files(id,name,size,modifiedTime)&pageSize=100"
+        )
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {self.access_token}", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return list(data.get("files") or [])
+
+    def download_file(self, file_id: str, dest: Path, state: "WorkerState", label: str) -> None:
+        if not self.refresh():
+            raise RuntimeError("Google Drive token expired")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(file_id)}?alt=media"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.access_token}"})
+        log(f"Downloading {label} from Google Drive ({file_id}) ...")
+        with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            downloaded = 0
+            last_report = 0.0
+            while True:
+                buf = resp.read(8 * 1024 * 1024)
+                if not buf:
+                    break
+                out.write(buf)
+                downloaded += len(buf)
+                now = time.time()
+                if now - last_report >= 2.5:
+                    last_report = now
+                    mb_done = downloaded / (1024 * 1024)
+                    if total > 0:
+                        pct = int(downloaded * 100 / total)
+                        mb_total = total / (1024 * 1024)
+                        state.set(
+                            status_message=f"正在从 Google Drive 拉取 {label} ({pct}% · {mb_done:.0f}/{mb_total:.0f} MB)"
+                        )
+                    else:
+                        state.set(status_message=f"正在从 Google Drive 拉取 {label} ({mb_done:.0f} MB)")
+        tmp.replace(dest)
+        log(f"Downloaded from Google Drive: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} MB)")
+
+    def upload_resumable(self, src: Path, parent_id: str, state: "WorkerState") -> None:
+        """大文件（如 6GB SDXL 模型）断点续传回存到 Google Drive，供后续冷启动高速拉取。"""
+        if not parent_id or not self.refresh() or not src.exists():
+            return
+        total_size = src.stat().st_size
+        if total_size <= 0:
+            return
+        log(f"Caching {src.name} ({total_size / (1024 * 1024):.1f} MB) to Google Drive ...")
+        state.set(status_message=f"正在将模型 {src.name} 缓存至 Google Drive…")
+        init_req = urllib.request.Request(
+            f"{DRIVE_UPLOAD_BASE}/files?uploadType=resumable",
+            data=json.dumps({"name": src.name, "parents": [parent_id]}).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.access_token}",
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Type": "application/octet-stream",
+                "X-Upload-Content-Length": str(total_size),
+            },
+        )
+        with urllib.request.urlopen(init_req, timeout=30) as resp:
+            upload_url = resp.headers.get("Location")
+        if not upload_url:
+            return
+
+        chunk_size = 32 * 1024 * 1024  # 32 MB (multiple of 256 KB)
+        offset = 0
+        with open(src, "rb") as f:
+            while offset < total_size:
+                chunk = f.read(chunk_size)
+                if not chunk:
+                    break
+                end = offset + len(chunk) - 1
+                put_req = urllib.request.Request(
+                    upload_url,
+                    data=chunk,
+                    method="PUT",
+                    headers={
+                        "Content-Type": "application/octet-stream",
+                        "Content-Length": str(len(chunk)),
+                        "Content-Range": f"bytes {offset}-{end}/{total_size}",
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(put_req, timeout=180) as r:
+                        _ = r.read()
+                except urllib.error.HTTPError as err:
+                    if err.code != 308:
+                        raise
+                offset = end + 1
+                pct = int(offset * 100 / total_size)
+                state.set(status_message=f"正在缓存模型至 Google Drive ({pct}%)…")
+        log(f"Cached {src.name} to Google Drive successfully.")
 
 
 class WorkerState:
@@ -273,7 +410,6 @@ class TunnelManager:
 
 
 def find_local_kaggle_model(preferred_filename: str) -> Optional[Path]:
-    """优先从 /kaggle/input 挂载的 Kaggle Dataset 查找同名或首个 .safetensors 模型（0 秒加载）。"""
     input_root = Path("/kaggle/input")
     if not input_root.exists():
         return None
@@ -291,7 +427,7 @@ def find_local_kaggle_model(preferred_filename: str) -> Optional[Path]:
 def download_with_progress(url: str, dest: Path, state: WorkerState, label: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "web-cenj-kaggle-worker/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "web-cenj-kaggle-worker/1.1"})
     log(f"Downloading model {label} from {url}")
     with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
         total = int(resp.headers.get("Content-Length") or 0)
@@ -321,11 +457,16 @@ def download_with_progress(url: str, dest: Path, state: WorkerState, label: str)
     log(f"Model ready: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} MB)")
 
 
-def ensure_checkpoint(model_spec: dict[str, str], state: WorkerState) -> Path:
+def ensure_checkpoint(
+    model_spec: dict[str, str],
+    gdrive: GDriveClient,
+    state: WorkerState,
+) -> Path:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     filename = (model_spec.get("filename") or "sd_xl_turbo_1.0_fp16.safetensors").strip()
     url = (model_spec.get("url") or "").strip()
 
+    # 1. 本地挂载 Kaggle Dataset（0 秒软链）
     local_hit = find_local_kaggle_model(filename)
     if local_hit is not None:
         target = MODELS_DIR / local_hit.name
@@ -335,19 +476,87 @@ def ensure_checkpoint(model_spec: dict[str, str], state: WorkerState) -> Path:
         state.set(loaded_model=local_hit.name, status_message=f"已挂载本地模型 {local_hit.name}")
         return target
 
+    # 2. 本地工作目录缓存
     dest = MODELS_DIR / filename
     if dest.exists() and dest.stat().st_size > 100 * 1024 * 1024:
         log(f"Reusing cached model: {dest}")
         state.set(loaded_model=dest.name)
         return dest
 
+    # 3. Google Drive (web-cenj-studio/models/checkpoints) 高速拉取
+    ckpt_folder = gdrive.folders.get("checkpoints", "") if gdrive.refresh() else ""
+    if ckpt_folder:
+        try:
+            drive_files = gdrive.list_files(ckpt_folder)
+            matched = next(
+                (f for f in drive_files if str(f.get("name", "")).lower() == filename.lower()),
+                None,
+            )
+            if not matched and not url:
+                matched = next(
+                    (f for f in drive_files if str(f.get("name", "")).lower().endswith(".safetensors")),
+                    None,
+                )
+            if matched and matched.get("id"):
+                target_name = str(matched["name"])
+                target_path = MODELS_DIR / target_name
+                gdrive.download_file(str(matched["id"]), target_path, state, target_name)
+                state.set(loaded_model=target_name)
+                return target_path
+        except Exception as exc:
+            log(f"Google Drive checkpoint lookup/download failed, falling back to URL: {exc}")
+
+    # 4. 直链下载（HuggingFace 等），并在 Google Drive 已启用时自动异步回传缓存
     if not url:
-        raise RuntimeError("未配置模型下载直链，且在 /kaggle/input 中未找到 .safetensors 模型文件")
+        raise RuntimeError(
+            f"未在 Google Drive checkpoints/ 找到 {filename}，且未配置模型下载直链"
+        )
 
     state.set(status_message=f"正在下载模型 {filename}…")
     download_with_progress(url, dest, state, filename)
     state.set(loaded_model=dest.name)
+
+    if ckpt_folder:
+        def cache_bg() -> None:
+            try:
+                gdrive.upload_resumable(dest, ckpt_folder, state)
+            except Exception as exc:
+                log(f"Background model cache to Google Drive skipped: {exc}")
+
+        threading.Thread(target=cache_bg, daemon=True).start()
+
     return dest
+
+
+def sync_gdrive_aux_models(gdrive: GDriveClient, state: WorkerState) -> tuple[list[Path], list[Path]]:
+    """同步 Google Drive 中的 LoRA 与 VAE 文件到本地目录。"""
+    loras: list[Path] = []
+    vaes: list[Path] = []
+    if not gdrive.refresh():
+        return (loras, vaes)
+
+    for key, target_dir, out_list in (
+        ("loras", LORAS_DIR, loras),
+        ("vae", VAE_DIR, vaes),
+    ):
+        folder_id = gdrive.folders.get(key, "")
+        if not folder_id:
+            continue
+        target_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            for item in gdrive.list_files(folder_id):
+                name = str(item.get("name") or "")
+                fid = str(item.get("id") or "")
+                if not fid or not name.lower().endswith((".safetensors", ".pt", ".ckpt")):
+                    continue
+                dest = target_dir / name
+                if not dest.exists():
+                    gdrive.download_file(fid, dest, state, f"{key}/{name}")
+                out_list.append(dest)
+        except Exception as exc:
+            log(f"Sync {key} from Google Drive failed: {exc}")
+
+    return (loras, vaes)
 
 
 def run_cmd(cmd: list[str], cwd: Optional[Path] = None, env: Optional[dict[str, str]] = None) -> None:
@@ -377,7 +586,12 @@ def wait_http_ready(url: str, timeout_sec: int, proc: subprocess.Popen[Any]) -> 
     raise RuntimeError(f"等待渲染引擎就绪超时（{timeout_sec}s）")
 
 
-def start_comfyui(model_path: Path, state: WorkerState) -> subprocess.Popen[Any]:
+def start_comfyui(
+    model_path: Path,
+    loras: list[Path],
+    vaes: list[Path],
+    state: WorkerState,
+) -> subprocess.Popen[Any]:
     if not (COMFY_DIR / "main.py").exists():
         state.set(status_message="正在拉取 ComfyUI 引擎…")
         run_cmd(
@@ -409,6 +623,10 @@ def start_comfyui(model_path: Path, state: WorkerState) -> subprocess.Popen[Any]
         run_cmd([sys.executable, "-m", "pip", "install", "-q", "-r", str(filtered_req)])
 
     symlink_force(model_path, COMFY_DIR / "models" / "checkpoints" / model_path.name)
+    for p in loras:
+        symlink_force(p, COMFY_DIR / "models" / "loras" / p.name)
+    for p in vaes:
+        symlink_force(p, COMFY_DIR / "models" / "vae" / p.name)
 
     state.set(status_message="正在启动 ComfyUI 并初始化显卡…")
     proc = subprocess.Popen(
@@ -429,7 +647,12 @@ def start_comfyui(model_path: Path, state: WorkerState) -> subprocess.Popen[Any]
     return proc
 
 
-def start_forge(model_path: Path, state: WorkerState) -> subprocess.Popen[Any]:
+def start_forge(
+    model_path: Path,
+    loras: list[Path],
+    vaes: list[Path],
+    state: WorkerState,
+) -> subprocess.Popen[Any]:
     if not (FORGE_DIR / "launch.py").exists():
         state.set(status_message="正在拉取 Stable Diffusion WebUI Forge 引擎…")
         run_cmd(
@@ -444,6 +667,10 @@ def start_forge(model_path: Path, state: WorkerState) -> subprocess.Popen[Any]:
         )
 
     symlink_force(model_path, FORGE_DIR / "models" / "Stable-diffusion" / model_path.name)
+    for p in loras:
+        symlink_force(p, FORGE_DIR / "models" / "Lora" / p.name)
+    for p in vaes:
+        symlink_force(p, FORGE_DIR / "models" / "VAE" / p.name)
 
     state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
     env = os.environ.copy()
@@ -624,7 +851,9 @@ def execute_forge_job(
     def poll_progress() -> None:
         while not stop_poll.is_set():
             try:
-                with urllib.request.urlopen(f"{base}/sdapi/v1/progress?skip_current_image=true", timeout=5) as r:
+                with urllib.request.urlopen(
+                    f"{base}/sdapi/v1/progress?skip_current_image=true", timeout=5
+                ) as r:
                     p = json.loads(r.read().decode("utf-8"))
                 pct = int(float(p.get("progress") or 0) * 95)
                 st = p.get("state") or {}
@@ -728,6 +957,7 @@ def main() -> None:
         )
 
     api = ApiClient(site_url, token)
+    gdrive = GDriveClient(api)
     state = WorkerState()
     tunnel = TunnelManager(state)
     engine_proc: Optional[subprocess.Popen[Any]] = None
@@ -748,9 +978,9 @@ def main() -> None:
     cfg = init_resp.get("config") or {}
     engine = "forge" if cfg.get("engine") == "forge" else "comfyui"
     model_spec = init_resp.get("model") or {}
-    state.set(active_engine=engine, status_message=f"正在准备 {engine.upper()} 引擎与模型…")
+    state.set(active_engine=engine, status_message=f"正在准备 {engine.upper()} 引擎与 Google Drive 模型…")
 
-    # 2. 后台持续心跳线程（每 12 秒同步状态、显存与远程控制标记）
+    # 2. 后台持续心跳线程
     def heartbeat_loop() -> None:
         while not shutdown_event.is_set():
             send_heartbeat(api, state)
@@ -760,19 +990,20 @@ def main() -> None:
     hb_thread.start()
 
     try:
-        model_path = ensure_checkpoint(model_spec, state)
+        model_path = ensure_checkpoint(model_spec, gdrive, state)
+        loras, vaes = sync_gdrive_aux_models(gdrive, state)
         if engine == "forge":
-            engine_proc = start_forge(model_path, state)
+            engine_proc = start_forge(model_path, loras, vaes, state)
             engine_port = FORGE_PORT
         else:
-            engine_proc = start_comfyui(model_path, state)
+            engine_proc = start_comfyui(model_path, loras, vaes, state)
             engine_port = COMFY_PORT
 
         last_activity = time.time()
         state.set(
             status="ready",
             loaded_model=model_path.name,
-            status_message=f"{'SD WebUI Forge' if engine == 'forge' else 'ComfyUI'} 已就绪，等待生图任务",
+            status_message=f"{'SD WebUI Forge' if engine == 'forge' else 'ComfyUI'} 已就绪（LoRA {len(loras)} / VAE {len(vaes)}），等待任务",
         )
         send_heartbeat(api, state)
 
@@ -791,7 +1022,6 @@ def main() -> None:
 
             idle_sec = time.time() - last_activity
             timeout_sec = max(5, int(snap["idle_timeout_min"])) * 60
-            # 若开启了 Tunnel，最低保留 30 分钟交互窗口后仍按超时休眠，防止意外耗尽 30h 额度
             effective_timeout = max(timeout_sec, 1800) if snap["tunnel_requested"] else timeout_sec
             remain_min = max(0, int((effective_timeout - idle_sec + 59) // 60))
 
@@ -830,7 +1060,9 @@ def main() -> None:
                 current_job_id=job_id,
                 status_message=f"正在渲染任务 {job_id}…",
             )
-            log(f"Claimed job {job_id} ({job.get('mode')}, {job.get('width')}x{job.get('height')}, {job.get('steps')} steps)")
+            log(
+                f"Claimed job {job_id} ({job.get('mode')}, {job.get('width')}x{job.get('height')}, {job.get('steps')} steps)"
+            )
 
             started = time.time()
             try:
@@ -840,7 +1072,7 @@ def main() -> None:
                     img_bytes, mime, w, h, seed = execute_comfy_job(job, model_path.name, api)
 
                 duration_ms = int((time.time() - started) * 1000)
-                api.upload_image(
+                upload_res = api.upload_image(
                     job_id=job_id,
                     image_bytes=img_bytes,
                     mime=mime,
@@ -850,7 +1082,10 @@ def main() -> None:
                     model_name=model_path.name,
                     duration_ms=duration_ms,
                 )
-                log(f"Completed job {job_id} in {duration_ms}ms ({len(img_bytes)} bytes)")
+                storage = upload_res.get("storage", "d1")
+                log(
+                    f"Completed job {job_id} in {duration_ms}ms ({len(img_bytes)} bytes, storage={storage})"
+                )
                 last_activity = time.time()
                 state.set(status="ready", current_job_id="", status_message="渲染完成，继续待命")
             except Exception as job_err:

@@ -21,6 +21,10 @@ export interface Env {
   KAGGLE_USERNAME?: string;
   KAGGLE_KEY?: string;
   SD_WORKER_SECRET?: string;
+  GDRIVE_CLIENT_ID?: string;
+  GDRIVE_CLIENT_SECRET?: string;
+  GDRIVE_REFRESH_TOKEN?: string;
+  GDRIVE_ROOT_FOLDER_ID?: string;
 }
 
 export type AppContext<Params extends Record<string, string> = Record<string, string>> =

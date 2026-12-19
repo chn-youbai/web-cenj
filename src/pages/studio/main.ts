@@ -25,6 +25,7 @@ interface StudioState {
   isAdmin: boolean;
   kaggleConfigured: boolean;
   kaggleUsernameHint: string;
+  gdriveConfigured: boolean;
   config: SdConfig | null;
   worker: SdWorkerState | null;
   jobs: SdJobItem[];
@@ -42,6 +43,7 @@ const state: StudioState = {
   isAdmin: false,
   kaggleConfigured: false,
   kaggleUsernameHint: "",
+  gdriveConfigured: false,
   config: null,
   worker: null,
   jobs: [],
@@ -133,6 +135,7 @@ function renderWorkerStatus(): void {
   const label = byId("workerStatusLabel");
   const engineChip = byId("workerEngineChip");
   const modelChip = byId("workerModelChip");
+  const storageChip = byId("workerStorageChip");
   const gpuChip = byId("workerGpuChip");
   const msgEl = byId("workerStatusMsg");
   const summaryEl = byId("sdStatusSummary");
@@ -149,6 +152,16 @@ function renderWorkerStatus(): void {
   const preset = state.presets.find((p) => p.id === cfg.model_preset);
   const displayModel = worker.loaded_model || cfg.model_filename || preset?.name || "SDXL Turbo";
   if (modelChip) modelChip.textContent = `模型：${displayModel}`;
+
+  if (storageChip) {
+    if (cfg.use_gdrive && state.gdriveConfigured) {
+      storageChip.textContent = "存储：Google Drive";
+    } else if (cfg.use_gdrive && !state.gdriveConfigured) {
+      storageChip.textContent = "存储：待配置 GDrive（暂存 D1）";
+    } else {
+      storageChip.textContent = "存储：Cloudflare D1";
+    }
+  }
 
   if (gpuChip) {
     if (worker.gpu_name && worker.status !== "offline") {
@@ -311,9 +324,13 @@ function populateConfigModal(): void {
 
   const statusEl = byId("kaggleConfigStatus");
   if (statusEl) {
-    statusEl.textContent = state.kaggleConfigured
-      ? `Kaggle API 已就绪（账号：${state.kaggleUsernameHint || "已配置"}）· 支持一键唤醒 GPU`
-      : "提示：尚未在 Cloudflare Pages Secrets 配置 KAGGLE_USERNAME / KAGGLE_KEY，当前仅支持手动运行 worker.py";
+    const kagglePart = state.kaggleConfigured
+      ? `Kaggle 已就绪（${state.kaggleUsernameHint || "已配置"}）`
+      : "Kaggle Secrets 未配置";
+    const gdrivePart = state.gdriveConfigured
+      ? "Google Drive 已连接"
+      : "Google Drive Secrets 未配置（暂回退 D1）";
+    statusEl.textContent = `${kagglePart} · ${gdrivePart}`;
   }
 
   const presetSelect = byId<HTMLSelectElement>("cfgPresetSelect");
@@ -337,12 +354,15 @@ function populateConfigModal(): void {
   setVal("cfgModelFilename", cfg.model_filename);
   setVal("cfgKaggleSlug", cfg.kaggle_slug);
   setVal("cfgKaggleDatasets", cfg.kaggle_datasets);
+  setVal("cfgGDriveRootId", cfg.gdrive_root_folder_id);
   setVal("cfgIdleTimeout", cfg.idle_timeout_min);
   setVal("cfgDefaultWidth", cfg.default_width);
   setVal("cfgDefaultHeight", cfg.default_height);
   setVal("cfgDefaultSteps", cfg.default_steps);
   setVal("cfgDefaultCfg", cfg.default_cfg);
 
+  const useGDriveEl = byId<HTMLInputElement>("cfgUseGDrive");
+  if (useGDriveEl) useGDriveEl.checked = cfg.use_gdrive;
   const autoWakeEl = byId<HTMLInputElement>("cfgAutoWake");
   if (autoWakeEl) autoWakeEl.checked = cfg.auto_wake;
   const tunnelEl = byId<HTMLInputElement>("cfgEnableTunnel");
@@ -380,7 +400,7 @@ function openLightbox(jobId: string): void {
       ["步数 / CFG", `${job.steps} 步 / ${job.cfg}`],
       ["Seed", String(job.actual_seed ?? job.seed)],
       ["耗时", formatDuration(job.duration_ms) || "-"],
-      ["采样器", job.sampler],
+      ["存储位置", job.storage_backend === "gdrive" ? "Google Drive" : "Cloudflare D1"],
       ["创作者", job.nickname],
     ];
     metaEl.innerHTML = items
@@ -428,6 +448,7 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     state.isAdmin = resp.is_admin;
     state.kaggleConfigured = resp.kaggle_configured;
     state.kaggleUsernameHint = resp.kaggle_username_hint || "";
+    state.gdriveConfigured = Boolean(resp.gdrive_configured);
     state.config = resp.config;
     state.worker = resp.worker;
     state.jobs = resp.jobs || [];
@@ -567,6 +588,8 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
         model_filename: getVal("cfgModelFilename"),
         kaggle_slug: getVal("cfgKaggleSlug"),
         kaggle_datasets: getVal("cfgKaggleDatasets"),
+        use_gdrive: isChecked("cfgUseGDrive"),
+        gdrive_root_folder_id: getVal("cfgGDriveRootId"),
         idle_timeout_min: Number(getVal("cfgIdleTimeout") || 15),
         default_width: Number(getVal("cfgDefaultWidth") || 768),
         default_height: Number(getVal("cfgDefaultHeight") || 768),
@@ -584,6 +607,38 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
   } catch (err) {
     const msg = err instanceof ApiRequestError ? err.message : "保存配置失败";
     showToast(msg, 3400);
+  }
+}
+
+async function handleCheckGDrive(): Promise<void> {
+  const listEl = byId("gdriveModelsList");
+  const rootId = byId<HTMLInputElement>("cfgGDriveRootId")?.value.trim() || "";
+  showToast("正在连接 Google Drive 检查模型目录…", 2000);
+  try {
+    const resp = await postJson<SdActionResponse>(
+      "/api/sd",
+      { action: "gdrive_status", gdrive_root_folder_id: rootId },
+      { headers: authHeaders(), timeoutMs: 25000 },
+    );
+    showToast(resp.message || "Google Drive 连接正常", 3600);
+    if (listEl && resp.gdrive_models) {
+      const ckpts = resp.gdrive_models.checkpoints || [];
+      if (ckpts.length === 0) {
+        listEl.innerHTML =
+          '<span class="sd-hint">checkpoints/ 目录暂无模型（首次下载后会自动缓存至此）</span>';
+      } else {
+        listEl.innerHTML = ckpts
+          .map(
+            (f) =>
+              `<button type="button" class="sd-chip" data-gdrive-ckpt="${escapeHtml(f.name)}">${escapeHtml(f.name)}</button>`,
+          )
+          .join("");
+      }
+      listEl.hidden = false;
+    }
+  } catch (err) {
+    const msg = err instanceof ApiRequestError ? err.message : "检测 Google Drive 失败";
+    showToast(msg, 4000);
   }
 }
 
@@ -672,6 +727,20 @@ function bindEvents(): void {
   });
   byId<HTMLFormElement>("configForm")?.addEventListener("submit", (e) => {
     void handleSaveConfig(e);
+  });
+
+  // Google Drive 检测与一键选模型
+  byId("btnCheckGDrive")?.addEventListener("click", () => {
+    void handleCheckGDrive();
+  });
+  byId("gdriveModelsList")?.addEventListener("click", (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-gdrive-ckpt]");
+    if (!chip?.dataset.gdriveCkpt) return;
+    const presetSel = byId<HTMLSelectElement>("cfgPresetSelect");
+    const fileInput = byId<HTMLInputElement>("cfgModelFilename");
+    if (presetSel) presetSel.value = "custom";
+    if (fileInput) fileInput.value = chip.dataset.gdriveCkpt;
+    showToast(`已选择网盘模型：${chip.dataset.gdriveCkpt}`);
   });
 
   // 刷新状态

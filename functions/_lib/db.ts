@@ -754,6 +754,8 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
         model_filename TEXT NOT NULL DEFAULT '',
         kaggle_slug TEXT NOT NULL DEFAULT 'web-cenj-sd-worker',
         kaggle_datasets TEXT NOT NULL DEFAULT '',
+        use_gdrive INTEGER NOT NULL DEFAULT 1,
+        gdrive_root_folder_id TEXT NOT NULL DEFAULT '18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk',
         enable_tunnel INTEGER NOT NULL DEFAULT 0,
         idle_timeout_min INTEGER NOT NULL DEFAULT 15,
         auto_wake INTEGER NOT NULL DEFAULT 1,
@@ -810,6 +812,8 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
         error_message TEXT NOT NULL DEFAULT '',
         image_mime TEXT NOT NULL DEFAULT '',
         image_size INTEGER NOT NULL DEFAULT 0,
+        gdrive_file_id TEXT NOT NULL DEFAULT '',
+        gdrive_meta_id TEXT NOT NULL DEFAULT '',
         actual_seed INTEGER,
         model_used TEXT NOT NULL DEFAULT '',
         duration_ms INTEGER NOT NULL DEFAULT 0,
@@ -830,6 +834,20 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
     `)
       .run(),
   ]);
+
+  const migrations = [
+    "ALTER TABLE sd_config ADD COLUMN use_gdrive INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE sd_config ADD COLUMN gdrive_root_folder_id TEXT NOT NULL DEFAULT '18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk'",
+    "ALTER TABLE sd_jobs ADD COLUMN gdrive_file_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN gdrive_meta_id TEXT NOT NULL DEFAULT ''",
+  ];
+  for (const sql of migrations) {
+    try {
+      await db.prepare(sql).run();
+    } catch {
+      // column already exists
+    }
+  }
 
   await Promise.all([
     db

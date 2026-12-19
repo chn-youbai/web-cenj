@@ -1,10 +1,18 @@
 /**
  * Kaggle GPU AI 画室成品图二进制上传与流式读取 (/api/sd-image)
- * - GET / HEAD ?id=<job_id>[&download=1]：公开流式读取 D1 分块成图
- * - POST：Kaggle Worker 携带 X-SD-Worker-Token 上传成图二进制，自动按 512KB 分块入库并标记任务完成
+ * - 优先存储到 Google Drive（web-cenj-studio/outputs/<id>.png + <id>.json 元数据），不占用 Cloudflare D1 空间
+ * - 若未配置 Google Drive Secrets 或关闭了开关，自动降级存储至 Cloudflare D1 分块（sd_image_blobs）
+ * - GET / HEAD ?id=<job_id>[&download=1]：自动按存储后端零拷贝流式输出成图
  */
 import { ensureSdTables } from "../_lib/db";
 import type { Env } from "../_lib/env";
+import {
+  ensureGDriveStudioFolders,
+  fetchGDriveFileStream,
+  getGDriveAccessToken,
+  getGDriveCredentials,
+  uploadGDriveMultipart,
+} from "../_lib/gdrive";
 import {
   DEFAULT_CORS_HEADERS,
   getErrorMessage,
@@ -32,6 +40,14 @@ function mimeToExt(mime: string): string {
   if (m.includes("webp")) return ".webp";
   if (m.includes("jpeg") || m.includes("jpg")) return ".jpg";
   return ".png";
+}
+
+function decodeHeaderSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 export const onRequestOptions: PagesFunction<Env> = async () => {
@@ -65,27 +81,64 @@ async function handleGetImage(
   }
 
   const job = await db
-    .prepare("SELECT id, image_mime, image_size, status FROM sd_jobs WHERE id = ?")
+    .prepare("SELECT id, image_mime, image_size, gdrive_file_id, status FROM sd_jobs WHERE id = ?")
     .bind(jobId)
-    .first<{ id: string; image_mime: string; image_size: number; status: string }>();
+    .first<{
+      id: string;
+      image_mime: string;
+      image_size: number;
+      gdrive_file_id?: string;
+      status: string;
+    }>();
 
-  if (!job || job.status !== "done" || Number(job.image_size) <= 0) {
+  if (!job || job.status !== "done") {
     return jsonResponse({ status: "error", message: "作品图片不存在" }, 404);
   }
 
   const mime = job.image_mime || "image/png";
-  const totalSize = Number(job.image_size);
+  const totalSize = Number(job.image_size) || 0;
+  const gdriveFileId = (job.gdrive_file_id || "").trim();
   const fileName = `${job.id}${mimeToExt(mime)}`;
-  const headers: Record<string, string> = {
+
+  const baseHeaders: Record<string, string> = {
     ...DEFAULT_CORS_HEADERS,
     "Content-Type": mime,
-    "Content-Length": String(totalSize),
     "Cache-Control": "public, max-age=31536000, immutable",
     "Content-Disposition": `${isDownload ? "attachment" : "inline"}; filename="${fileName}"`,
+    "X-SD-Storage": gdriveFileId ? "gdrive" : "d1",
   };
+  if (totalSize > 0) {
+    baseHeaders["Content-Length"] = String(totalSize);
+  }
 
   if (isHead) {
-    return new Response(null, { status: 200, headers });
+    return new Response(null, { status: 200, headers: baseHeaders });
+  }
+
+  // 1. Google Drive 零拷贝流式读取
+  if (gdriveFileId) {
+    const cfgRow = await db
+      .prepare("SELECT gdrive_root_folder_id FROM sd_config WHERE id = 'main'")
+      .first<{ gdrive_root_folder_id?: string }>();
+    const gdCreds = getGDriveCredentials(context.env, cfgRow?.gdrive_root_folder_id || "");
+    if (!gdCreds) {
+      return jsonResponse(
+        { status: "error", message: "服务端未配置 Google Drive 凭据，无法读取网盘图片" },
+        503,
+      );
+    }
+    try {
+      const { accessToken } = await getGDriveAccessToken(gdCreds);
+      const upstream = await fetchGDriveFileStream(accessToken, gdriveFileId);
+      return new Response(upstream.body, { status: 200, headers: baseHeaders });
+    } catch (err) {
+      return jsonResponse({ status: "error", message: getErrorMessage(err) }, 502);
+    }
+  }
+
+  // 2. 兼容历史 D1 分块回退读取
+  if (totalSize <= 0) {
+    return jsonResponse({ status: "error", message: "作品图片不存在" }, 404);
   }
 
   const chunkCount = Math.max(1, Math.ceil(totalSize / SD_CHUNK_BYTES));
@@ -109,7 +162,7 @@ async function handleGetImage(
     },
   });
 
-  return new Response(stream, { status: 200, headers });
+  return new Response(stream, { status: 200, headers: baseHeaders });
 }
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -122,9 +175,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   try {
     await ensureSdTables(db);
-    const workerRow = await db
-      .prepare("SELECT session_token_hash FROM sd_worker WHERE id = 'main'")
-      .first<{ session_token_hash?: string }>();
+    const [workerRow, cfgRow] = await Promise.all([
+      db
+        .prepare("SELECT session_token_hash FROM sd_worker WHERE id = 'main'")
+        .first<{ session_token_hash?: string }>(),
+      db
+        .prepare("SELECT use_gdrive, gdrive_root_folder_id FROM sd_config WHERE id = 'main'")
+        .first<{ use_gdrive?: number; gdrive_root_folder_id?: string }>(),
+    ]);
 
     const authed = await verifyWorkerToken(request, env, workerRow?.session_token_hash || "");
     if (!authed) {
@@ -138,9 +196,24 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
 
     const existing = await db
-      .prepare("SELECT id, width, height FROM sd_jobs WHERE id = ?")
+      .prepare(
+        "SELECT id, prompt, negative_prompt, engine, mode, width, height, steps, cfg, seed, sampler, nickname FROM sd_jobs WHERE id = ?",
+      )
       .bind(jobId)
-      .first<{ id: string; width: number; height: number }>();
+      .first<{
+        id: string;
+        prompt: string;
+        negative_prompt: string;
+        engine: string;
+        mode: string;
+        width: number;
+        height: number;
+        steps: number;
+        cfg: number;
+        seed: number;
+        sampler: string;
+        nickname: string;
+      }>();
     if (!existing) {
       return noStoreJsonResponse({ status: "error", message: "对应任务不存在" }, 404);
     }
@@ -177,22 +250,82 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       0,
       Math.round(Number(request.headers.get("X-SD-Duration-Ms")) || 0),
     );
+    const now = Date.now();
 
-    // 先清理可能存在的旧分块再写入
-    await db.prepare("DELETE FROM sd_image_blobs WHERE job_id = ?").bind(jobId).run();
+    const useGDrive = cfgRow ? Number(cfgRow.use_gdrive ?? 1) === 1 : true;
+    const gdCreds = useGDrive
+      ? getGDriveCredentials(env, cfgRow?.gdrive_root_folder_id || "")
+      : null;
 
-    const totalChunks = Math.ceil(bytes.byteLength / SD_CHUNK_BYTES);
-    for (let idx = 0; idx < totalChunks; idx++) {
-      const start = idx * SD_CHUNK_BYTES;
-      const end = Math.min(bytes.byteLength, start + SD_CHUNK_BYTES);
-      const slice = bytes.slice(start, end);
-      await db
-        .prepare("INSERT INTO sd_image_blobs (job_id, chunk_index, data) VALUES (?, ?, ?)")
-        .bind(jobId, idx, slice)
-        .run();
+    let gdriveFileId = "";
+    let gdriveMetaId = "";
+    let storageBackend: "gdrive" | "d1" = "d1";
+
+    if (gdCreds) {
+      const { accessToken } = await getGDriveAccessToken(gdCreds);
+      const folders = await ensureGDriveStudioFolders(accessToken, gdCreds.rootFolderId);
+      const ext = mimeToExt(mime);
+      const imgFile = await uploadGDriveMultipart({
+        accessToken,
+        parentId: folders.outputs,
+        name: `${jobId}${ext}`,
+        mimeType: mime,
+        bytes,
+      });
+      gdriveFileId = imgFile.id;
+      storageBackend = "gdrive";
+
+      // 同步写入作品元数据 JSON 至 Google Drive outputs/，方便离线归档与迁移
+      const metaPayload = JSON.stringify(
+        {
+          id: jobId,
+          prompt: existing.prompt,
+          negative_prompt: existing.negative_prompt,
+          engine: existing.engine,
+          mode: existing.mode,
+          width,
+          height,
+          steps: existing.steps,
+          cfg: existing.cfg,
+          seed: actualSeed ?? existing.seed,
+          sampler: existing.sampler,
+          nickname: existing.nickname,
+          model_used: modelUsed,
+          duration_ms: durationMs,
+          image_file_id: gdriveFileId,
+          image_mime: mime,
+          image_size: bytes.byteLength,
+          created_at: new Date(now).toISOString(),
+        },
+        null,
+        2,
+      );
+      try {
+        const metaFile = await uploadGDriveMultipart({
+          accessToken,
+          parentId: folders.outputs,
+          name: `${jobId}.json`,
+          mimeType: "application/json",
+          bytes: new TextEncoder().encode(metaPayload),
+        });
+        gdriveMetaId = metaFile.id;
+      } catch {
+        // metadata JSON upload failure should not fail the image job
+      }
+    } else {
+      await db.prepare("DELETE FROM sd_image_blobs WHERE job_id = ?").bind(jobId).run();
+      const totalChunks = Math.ceil(bytes.byteLength / SD_CHUNK_BYTES);
+      for (let idx = 0; idx < totalChunks; idx++) {
+        const start = idx * SD_CHUNK_BYTES;
+        const end = Math.min(bytes.byteLength, start + SD_CHUNK_BYTES);
+        const slice = bytes.slice(start, end);
+        await db
+          .prepare("INSERT INTO sd_image_blobs (job_id, chunk_index, data) VALUES (?, ?, ?)")
+          .bind(jobId, idx, slice)
+          .run();
+      }
     }
 
-    const now = Date.now();
     await db
       .prepare(`
         UPDATE sd_jobs
@@ -202,6 +335,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             error_message = '',
             image_mime = ?,
             image_size = ?,
+            gdrive_file_id = ?,
+            gdrive_meta_id = ?,
             width = ?,
             height = ?,
             actual_seed = ?,
@@ -210,7 +345,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             finished_at = ?
         WHERE id = ?
       `)
-      .bind(mime, bytes.byteLength, width, height, actualSeed, modelUsed, durationMs, now, jobId)
+      .bind(
+        mime,
+        bytes.byteLength,
+        gdriveFileId,
+        gdriveMetaId,
+        width,
+        height,
+        actualSeed,
+        modelUsed,
+        durationMs,
+        now,
+        jobId,
+      )
       .run();
 
     await db
@@ -223,6 +370,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return noStoreJsonResponse({
       status: "ok",
       job_id: jobId,
+      storage: storageBackend,
+      gdrive_file_id: gdriveFileId || undefined,
       image_url: `/api/sd-image?id=${encodeURIComponent(jobId)}`,
       size: bytes.byteLength,
     });
@@ -230,11 +379,3 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return noStoreJsonResponse({ status: "error", message: getErrorMessage(err) }, 500);
   }
 };
-
-function decodeHeaderSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
