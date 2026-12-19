@@ -456,17 +456,24 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const worker = computeEffectiveWorkerState(workerRow, isAdmin);
     const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
 
+    const kaggleUserHint = (d1Secrets.kaggle_username || env.KAGGLE_USERNAME || "").trim();
+    const hasKaggleKey = Boolean((d1Secrets.kaggle_key || env.KAGGLE_KEY || "").trim());
+    const bridgeUrlHint = (d1Secrets.gdrive_bridge_url || env.GDRIVE_BRIDGE_URL || "").trim();
+    const hasBridgeSecret = Boolean(
+      (d1Secrets.gdrive_bridge_secret || env.GDRIVE_BRIDGE_SECRET || "").trim(),
+    );
+
     const payload: SdStatusResponse = {
       status: "ok",
       server_time: Date.now(),
       is_admin: isAdmin,
       kaggle_configured: Boolean(creds),
-      ...(isAdmin && creds ? { kaggle_username_hint: creds.username } : {}),
+      ...(isAdmin && kaggleUserHint ? { kaggle_username_hint: kaggleUserHint } : {}),
+      ...(isAdmin ? { has_kaggle_key: hasKaggleKey } : {}),
       gdrive_configured: Boolean(gdCreds),
       gdrive_mode: gdCreds ? gdCreds.mode : "none",
-      ...(isAdmin && gdCreds?.mode === "bridge"
-        ? { gdrive_bridge_url_hint: gdCreds.bridgeUrl }
-        : {}),
+      ...(isAdmin && bridgeUrlHint ? { gdrive_bridge_url_hint: bridgeUrlHint } : {}),
+      ...(isAdmin ? { has_gdrive_bridge_secret: hasBridgeSecret } : {}),
       config,
       worker,
       jobs,

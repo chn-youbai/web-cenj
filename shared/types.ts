@@ -827,9 +827,11 @@ export interface SdStatusResponse {
   is_admin: boolean;
   kaggle_configured: boolean;
   kaggle_username_hint?: string;
+  has_kaggle_key?: boolean;
   gdrive_configured: boolean;
   gdrive_mode?: "bridge" | "oauth" | "none";
   gdrive_bridge_url_hint?: string;
+  has_gdrive_bridge_secret?: boolean;
   config: SdConfig;
   worker: SdWorkerState;
   jobs: SdJobItem[];

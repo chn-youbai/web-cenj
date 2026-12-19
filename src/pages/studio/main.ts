@@ -19,14 +19,17 @@ import type {
 
 const ADMIN_PWD_KEY = "cenj_studio_admin_pwd";
 const NICKNAME_KEY = "cenj_studio_nickname";
+const DRAFT_BRIDGE_SECRET_KEY = "cenj_studio_draft_bridge_secret";
 
 interface StudioState {
   adminPwd: string;
   isAdmin: boolean;
   kaggleConfigured: boolean;
   kaggleUsernameHint: string;
+  hasKaggleKey: boolean;
   gdriveConfigured: boolean;
   gdriveBridgeUrlHint: string;
+  hasBridgeSecret: boolean;
   config: SdConfig | null;
   worker: SdWorkerState | null;
   jobs: SdJobItem[];
@@ -44,8 +47,10 @@ const state: StudioState = {
   isAdmin: false,
   kaggleConfigured: false,
   kaggleUsernameHint: "",
+  hasKaggleKey: false,
   gdriveConfigured: false,
   gdriveBridgeUrlHint: "",
+  hasBridgeSecret: false,
   config: null,
   worker: null,
   jobs: [],
@@ -358,9 +363,25 @@ function populateConfigModal(): void {
   setVal("cfgKaggleDatasets", cfg.kaggle_datasets);
   setVal("cfgGDriveRootId", cfg.gdrive_root_folder_id);
   setVal("cfgGDriveBridgeUrl", state.gdriveBridgeUrlHint);
-  setVal("cfgGDriveBridgeSecret", "");
   setVal("cfgKaggleUser", state.kaggleUsernameHint);
-  setVal("cfgKaggleKey", "");
+
+  const bridgeSecretEl = byId<HTMLInputElement>("cfgGDriveBridgeSecret");
+  if (bridgeSecretEl) {
+    const draftSecret = !state.hasBridgeSecret ? getStorageItem(DRAFT_BRIDGE_SECRET_KEY) || "" : "";
+    bridgeSecretEl.value = draftSecret;
+    bridgeSecretEl.type = draftSecret ? "text" : "password";
+    bridgeSecretEl.placeholder = state.hasBridgeSecret
+      ? "✅ 已保存密钥（留空保留不变，填新值覆盖）"
+      : "粘贴脚本中的 BRIDGE_SECRET";
+  }
+
+  const kaggleKeyEl = byId<HTMLInputElement>("cfgKaggleKey");
+  if (kaggleKeyEl) {
+    kaggleKeyEl.value = "";
+    kaggleKeyEl.placeholder = state.hasKaggleKey
+      ? "✅ 已保存 Key（留空保留不变，填新值覆盖）"
+      : "粘贴 kaggle.json 中的 key";
+  }
   setVal("cfgIdleTimeout", cfg.idle_timeout_min);
   setVal("cfgDefaultWidth", cfg.default_width);
   setVal("cfgDefaultHeight", cfg.default_height);
@@ -454,8 +475,10 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     state.isAdmin = resp.is_admin;
     state.kaggleConfigured = resp.kaggle_configured;
     state.kaggleUsernameHint = resp.kaggle_username_hint || "";
+    state.hasKaggleKey = Boolean(resp.has_kaggle_key);
     state.gdriveConfigured = Boolean(resp.gdrive_configured);
     state.gdriveBridgeUrlHint = resp.gdrive_bridge_url_hint || "";
+    state.hasBridgeSecret = Boolean(resp.has_gdrive_bridge_secret);
     state.config = resp.config;
     state.worker = resp.worker;
     state.jobs = resp.jobs || [];
@@ -611,6 +634,9 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
       },
       { headers: authHeaders() },
     );
+    if (getVal("cfgGDriveBridgeSecret").trim()) {
+      removeStorageItem(DRAFT_BRIDGE_SECRET_KEY);
+    }
     showToast(resp.message || "配置已保存");
     const cfgModal = byId("configModal");
     if (cfgModal) cfgModal.hidden = true;
@@ -655,6 +681,7 @@ async function handleCopyBridgeScript(): Promise<void> {
       secretInput.type = "text";
     }
   }
+  setStorageItem(DRAFT_BRIDGE_SECRET_KEY, secret);
   const snippet = buildAppsScriptSnippet(secret);
   try {
     await navigator.clipboard.writeText(snippet);
