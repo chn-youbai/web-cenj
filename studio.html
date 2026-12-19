@@ -370,13 +370,13 @@
           </div>
           <div class="sd-field">
             <label for="cfgIdleTimeout">空闲自动休眠（分钟）</label>
-            <input id="cfgIdleTimeout" type="number" class="sd-input sd-mono" min="5" max="120" value="10">
+            <input id="cfgIdleTimeout" type="number" class="sd-input sd-mono" min="5" max="120" value="30">
           </div>
         </div>
 
         <div class="sd-field">
           <label for="cfgGPU">并行显卡上限（重启算力生效）</label>
-          <select class="sd-select" id="cfgGPU"><option value="2">自动 · 最多 2 张</option><option value="1">单卡</option></select>
+          <select class="sd-select" id="cfgGPU"><option value="1" selected>单卡（排队更快）</option><option value="2">自动 · 最多 2 张</option></select>
           <label for="cfgAux">启动时加载的模型，每行一个，仅支持 safetensors</label>
           <textarea id="cfgAux" class="sd-input" rows="3" placeholder="loras/style.safetensors&#10;vae/example.safetensors&#10;controlnet/canny.safetensors"></textarea>
           <label for="cfgUserLimit">每个浏览器最多排队（含运行中）</label>

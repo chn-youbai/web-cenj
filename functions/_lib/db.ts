@@ -757,7 +757,7 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
         use_gdrive INTEGER NOT NULL DEFAULT 1,
         gdrive_root_folder_id TEXT NOT NULL DEFAULT '18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk',
         enable_tunnel INTEGER NOT NULL DEFAULT 0,
-        idle_timeout_min INTEGER NOT NULL DEFAULT 10,
+        idle_timeout_min INTEGER NOT NULL DEFAULT 30,
         auto_wake INTEGER NOT NULL DEFAULT 1,
         default_steps INTEGER NOT NULL DEFAULT 4,
         default_cfg REAL NOT NULL DEFAULT 1.5,

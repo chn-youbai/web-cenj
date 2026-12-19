@@ -1,7 +1,7 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最新更新** · 2026-12-19，修复 `stop_worker` 在 Kaggle 仍处于 `waking/queued`（未发首条心跳）时永久卡在「等待安全退出」且阻塞重新唤醒的死锁（`waking`/异常/二次点击立即重置为 `offline` 并作废旧会话，Worker 在 401 或启动前收到 `stop_requested` 时直接安全退出）；AI 画室支持 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路。
-> **上次修复** · 修复 Kaggle Python 3.13 镜像下 SD WebUI Forge 安装 `openai/CLIP` 崩退（`uv` Python 3.10 隔离环境 + Tunnel `aiohttp` 自动安装）及 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
+> **最新更新** · 2026-12-19，将 AI 画室默认 `max_gpus` 调整为 `1`（单卡更快启动）、默认 `idle_timeout_min` 调整为 `30` 分钟（减少频繁重新排队）；并已修复 `stop_worker` 在 `waking/queued` 时的死锁。
+> **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；修复 Kaggle Python 3.13 镜像下 SD WebUI Forge 安装 `openai/CLIP` 崩退（`uv` Python 3.10 隔离环境 + Tunnel `aiohttp` 自动安装）及 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
 > **上次更新** · `main` 已合并 `studio/dual-gpu-privacy`（`3b973fd`），管理员私密作品、双 GPU 任务调度和 Drive 恢复机制已实现。
 > **本地验证** · `npm run format && npm run check`（29 个测试文件、157 个用例）+ `tests/studio_worker_test.py`（6 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。

@@ -190,7 +190,7 @@ function mapConfigRow(row: SdConfigRow | null): SdConfig {
     paused: Boolean(row?.paused),
     user_limit: row?.user_limit || 5,
     queue_limit: row?.queue_limit || 20,
-    max_gpus: row?.max_gpus || 2,
+    max_gpus: row?.max_gpus || 1,
     aux_models: row?.aux_models || "",
     engine: normalizeEngine(row?.engine, "comfyui"),
     model_preset: isValidPresetId(row?.model_preset) ? row.model_preset : "sdxl_turbo",
@@ -202,7 +202,7 @@ function mapConfigRow(row: SdConfigRow | null): SdConfig {
     gdrive_root_folder_id:
       (row?.gdrive_root_folder_id || "").trim() || DEFAULT_GDRIVE_ROOT_FOLDER_ID,
     enable_tunnel: Number(row?.enable_tunnel || 0) === 1,
-    idle_timeout_min: clampInt(row?.idle_timeout_min, 5, 120, 10),
+    idle_timeout_min: clampInt(row?.idle_timeout_min, 5, 120, 30),
     auto_wake: row ? Number(row.auto_wake) === 1 : true,
     default_steps: clampInt(row?.default_steps, 1, 50, 4),
     default_cfg: clampFloat(row?.default_cfg, 0, 20, 1.0),
