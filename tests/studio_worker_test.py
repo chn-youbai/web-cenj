@@ -14,6 +14,39 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_forge_canvas_load_order(self):
+        path = b"file=/kaggle/working/forge/modules_forge/forge_canvas/canvas.min.js?123.45"
+        page = b"<head></head>" + rb"\u003cscript src=\"" + path + rb"\"\u003e\u003c/script\u003e"
+        fixed = worker.prepare_forge_html(page)
+        self.assertEqual(fixed.count(path), 1)
+        self.assertIn(path, fixed.split(b"</head>")[0])
+        self.assertEqual(worker.prepare_forge_html(fixed), fixed)
+        self.assertEqual(worker.prepare_forge_html(b"<head></head>"), b"<head></head>")
+
+    def test_relay_fallback_and_recovery(self):
+        state = worker.WorkerState()
+        conn = worker.NativeConnection(None, state, "tunnel_url")
+        with (
+            patch.object(worker, "EngineRelay") as factory,
+            patch.object(worker, "ensure_aiohttp"),
+            patch.object(conn.quick, "sync") as quick,
+        ):
+            link = factory.return_value
+            link.online = False
+            link.started = worker.time.monotonic() - 20
+            conn.sync(True, "forge", 7860, "auto")
+            quick.assert_called_with(True, 7860)
+            conn.sync(True, "forge", 7860, "relay")
+            quick.assert_called_with(False, 7860)
+            link.online = True
+            link.key = "a" * 64
+            link.host = "cenj-forge.cenjing.workers.dev"
+            conn.sync(True, "forge", 7860, "auto")
+            self.assertEqual(state.tunnel_url, "https://" + link.host + "/_studio#" + link.key)
+            conn.sync(False, "forge", 7860, "auto")
+            link.stop.assert_called_once()
+            self.assertFalse(state.tunnel_url)
+
     def test_engine_plan(self):
         cfg = {"split_engines": True}
         self.assertEqual(worker.engine_plan(cfg, 2), [("comfyui", 1), ("forge", 0)])

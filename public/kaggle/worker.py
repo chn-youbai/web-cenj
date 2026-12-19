@@ -446,6 +446,251 @@ def start_gateway(port: int, key: str, activity) -> int:
     return asyncio.run_coroutine_threadsafe(start(), loop).result(timeout=10)
 
 
+def prepare_forge_html(html: bytes) -> bytes:
+    """Load the trusted canvas dependency before Gradio dispatches its load callbacks."""
+    if b"</head>" not in html:
+        return html
+    script = re.search(
+        rb'\\u003cscript src=\\"(file=/[a-zA-Z0-9_./-]+/modules_forge/forge_canvas/canvas\.min\.js\?[0-9.]+)\\"\\u003e\\u003c/script\\u003e',
+        html,
+    )
+    if not script:
+        return html
+    tag = b'<script src="' + script.group(1) + b'"></script>'
+    return html.replace(script.group(), b"", 1).replace(b"</head>", tag + b"</head>", 1)
+
+
+async def relay_session(relay, link, client):
+    import asyncio
+    import struct
+
+    from aiohttp import WSMsgType
+
+    pending = {}
+
+    async def forward(item, queue):
+        idx = item["id"]
+
+        async def send(**kw):
+            await link.send_json(dict(id=idx, **kw))
+
+        async def binary(data):
+            await link.send_bytes(struct.pack(">I", idx) + data)
+
+        try:
+            path = item["path"]
+            if not path.startswith("/") or path.startswith("//") or "\\" in path:
+                raise ValueError("path")
+            target = f"http://127.0.0.1:{relay.port}" + path
+            if item.get("ws"):
+                async with client.ws_connect(target, max_msg_size=16 * 1024**2, autoping=True) as remote:
+
+                    async def upstream():
+                        while True:
+                            msg = await queue.get()
+                            if "text" in msg:
+                                await remote.send_str(msg["text"])
+                            else:
+                                await remote.send_bytes(msg["data"])
+
+                    async def downstream():
+                        async for msg in remote:
+                            if msg.type == WSMsgType.TEXT:
+                                await send(text=msg.data)
+                            elif msg.type == WSMsgType.BINARY:
+                                await binary(msg.data)
+
+                    tasks = [asyncio.create_task(c()) for c in (upstream, downstream)]
+                    try:
+                        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+            else:
+                body = bytearray()
+                while True:
+                    frame = await queue.get()
+                    if frame.get("end"):
+                        break
+                    body.extend(frame["data"])
+                    if len(body) > 32 * 1024**2:
+                        raise ValueError("body")
+                headers = item["headers"]
+                headers.update(
+                    {"Host": relay.host, "X-Forwarded-Proto": "https", "Accept-Encoding": "identity"}
+                )
+                if item["method"] in ("POST", "PUT", "PATCH", "DELETE"):
+                    relay.last_activity[0] = time.monotonic()
+                async with client.request(
+                    item["method"], target, headers=headers, data=body or None, allow_redirects=False
+                ) as response:
+                    allowed = (
+                        "content-type",
+                        "content-disposition",
+                        "content-range",
+                        "accept-ranges",
+                        "etag",
+                        "last-modified",
+                    )
+                    result = {k.lower(): v for k, v in response.headers.items() if k.lower() in allowed}
+                    if 300 <= response.status < 400 and response.headers.get("Location"):
+                        location = urllib.parse.urlsplit(response.headers["Location"])
+                        if location.netloc in ("", relay.host, f"127.0.0.1:{relay.port}"):
+                            result["location"] = urllib.parse.urlunsplit(
+                                ("https", relay.host, location.path, location.query, location.fragment)
+                            )
+                    await send(status=response.status, headers=result)
+                    if path.split("?", 1)[0] == "/" and response.content_type == "text/html":
+                        html = prepare_forge_html(await response.read())
+                        for offset in range(0, len(html), 65536):
+                            await binary(html[offset : offset + 65536])
+                            await asyncio.sleep(0.004)
+                    else:
+                        async for chunk in response.content.iter_chunked(65536):
+                            await binary(chunk)
+                            if len(chunk) >= 32768:
+                                await asyncio.sleep(0.004)
+            await send(end=True)
+        except Exception as exc:  # noqa: BLE001 - isolate per-request failures
+            log(f"Relay request failed: {type(exc).__name__}")
+            if not link.closed:
+                await send(failed=True, end=True)
+        finally:
+            pending.pop(idx, None)
+
+    async def keepalive():
+        while True:
+            await asyncio.sleep(12)
+            await link.send_str("ping")
+
+    ping = asyncio.create_task(keepalive())
+    try:
+        while not relay.stop_event.is_set():
+            msg = await link.receive(timeout=35)
+            if msg.type == WSMsgType.BINARY:
+                frame = {"id": struct.unpack(">I", msg.data[:4])[0], "data": msg.data[4:]}
+            elif msg.type == WSMsgType.TEXT:
+                if msg.data == "pong":
+                    continue
+                frame = json.loads(msg.data)
+            else:
+                break
+            idx = frame["id"]
+            if "path" in frame:
+                queue = asyncio.Queue(maxsize=256)
+                pending[idx] = (asyncio.create_task(forward(frame, queue)), queue)
+            elif idx in pending:
+                task, queue = pending[idx]
+                if frame.get("cancel"):
+                    task.cancel()
+                else:
+                    await queue.put(frame)
+    finally:
+        tasks = [ping] + [task for task, _ in pending.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class EngineRelay:
+    def __init__(self, api, kind, port, last_activity):
+        self.api, self.port, self.last_activity = api, port, last_activity
+        self.host = f"cenj-{kind}.cenjing.workers.dev"
+        self.key = os.urandom(32).hex()
+        self.stop_event = threading.Event()
+        self.online = False
+        self.started = time.monotonic()
+        self.loop = self.task = None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        import asyncio
+
+        try:
+            asyncio.run(self.connect())
+        except asyncio.CancelledError:
+            pass
+
+    async def connect(self):
+        import asyncio
+
+        import aiohttp
+
+        self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
+        delay = 2
+        while not self.stop_event.is_set():
+            try:
+                async with (
+                    aiohttp.ClientSession(
+                        timeout=aiohttp.ClientTimeout(total=None, sock_connect=12),
+                        cookie_jar=aiohttp.DummyCookieJar(),
+                        trust_env=True,
+                    ) as client,
+                    client.ws_connect(
+                        "wss://" + self.host + "/_studio/agent",
+                        headers={"X-SD-Worker-Token": self.api.token, "X-Gate": self.key},
+                        max_msg_size=16 * 1024**2,
+                    ) as link,
+                ):
+                    if await link.receive_str(timeout=12) != "ready":
+                        raise ConnectionError("Relay handshake failed")
+                    self.online = True
+                    delay = 2
+                    await relay_session(self, link, client)
+            except Exception as exc:  # noqa: BLE001 - reconnect on transport errors
+                log(f"Relay disconnected: {type(exc).__name__}")
+            finally:
+                self.online = False
+            await asyncio.sleep(delay)
+            delay = min(60, delay * 2)
+
+    def stop(self):
+        self.stop_event.set()
+        if self.loop and not self.loop.is_closed():
+            try:
+                self.loop.call_soon_threadsafe(self.task.cancel)
+            except RuntimeError:
+                pass
+
+
+class NativeConnection:
+    def __init__(self, api, state, field):
+        self.api, self.state, self.field = api, state, field
+        self.quick = TunnelManager(state, field)
+        self.last_activity = self.quick.last_activity
+        self.relay = None
+
+    def sync(self, enabled, kind, port, mode):
+        if not enabled or mode == "quick":
+            if self.relay:
+                self.stop()
+            self.quick.sync(enabled, port)
+            return
+        if not self.relay:
+            try:
+                ensure_aiohttp()
+                self.relay = EngineRelay(self.api, kind, port, self.last_activity)
+            except (OSError, ImportError, subprocess.SubprocessError) as exc:
+                log(f"Relay unavailable: {type(exc).__name__}")
+                self.quick.sync(mode == "auto", port)
+                return
+        if self.relay.online:
+            self.quick.sync(False, port)
+            self.state.set(**{self.field: f"https://{self.relay.host}/_studio#{self.relay.key}"})
+        else:
+            fallback = mode == "auto" and time.monotonic() - self.relay.started > 15
+            self.quick.sync(fallback, port)
+            if not fallback:
+                self.state.set(**{self.field: ""})
+
+    def stop(self):
+        if self.relay:
+            self.relay.stop()
+        self.relay = None
+        self.quick.stop()
+
+
 class TunnelManager:
     """按需下载并动态启停 Cloudflare Quick Tunnel（trycloudflare.com）。"""
 
@@ -1535,7 +1780,7 @@ def main() -> None:
     api = ApiClient(site_url, token)
     gdrive = GDriveClient(api)
     state = WorkerState()
-    tunnels = [TunnelManager(state), TunnelManager(state, "secondary_url")]
+    tunnels = [NativeConnection(api, state, "tunnel_url"), NativeConnection(api, state, "secondary_url")]
     backups = []
     backup_thread = None
     processes: list[subprocess.Popen[Any]] = []
@@ -1643,7 +1888,12 @@ def main() -> None:
                 for index in range(2 if split else 1):
                     port = (FORGE_PORT if plan[index][0] == "forge" else COMFY_PORT) + index
                     tunnels[index].sync(
-                        bool(snap["tunnel_requested"]) and (not reserved or 0 not in tasks), port
+                        bool(snap["tunnel_requested"])
+                        and not snap["stop_requested"]
+                        and (not reserved or 0 not in tasks),
+                        plan[index][0],
+                        port,
+                        state.config.get("relay_mode", "auto"),
                     )
                 for slot in range(len(processes)):
                     if (
@@ -1675,7 +1925,7 @@ def main() -> None:
                         tasks[slot] = (future, job["id"])
                 timeout = max(30 if snap["tunnel_requested"] else 5, int(snap["idle_timeout_min"])) * 60
                 for tunnel in tunnels:
-                    if tunnel.proc and tunnel.proc.poll() is None:
+                    if snap["tunnel_requested"]:
                         last_activity = max(last_activity, tunnel.last_activity[0])
                 if not tasks and time.monotonic() - last_activity >= timeout:
                     break

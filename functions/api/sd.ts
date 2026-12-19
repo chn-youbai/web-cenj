@@ -70,6 +70,7 @@ interface SdConfigRow {
   queue_limit: number;
   max_gpus: number;
   split_engines: number;
+  relay_mode: string;
   aux_models: string;
   engine: string;
   model_preset: string;
@@ -195,6 +196,8 @@ function mapConfigRow(row: SdConfigRow | null): SdConfig {
     queue_limit: row?.queue_limit || 20,
     max_gpus: row?.max_gpus || 1,
     split_engines: row?.split_engines === 1,
+    relay_mode:
+      row?.relay_mode === "relay" || row?.relay_mode === "quick" ? row.relay_mode : "auto",
     aux_models: row?.aux_models || "",
     engine: normalizeEngine(row?.engine, "comfyui"),
     model_preset: isValidPresetId(row?.model_preset) ? row.model_preset : "sdxl_turbo",
@@ -961,6 +964,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       action === "worker_claim" ||
       action === "worker_progress" ||
       action === "worker_fail" ||
+      action === "worker_relay" ||
       action === "worker_native" ||
       action === "worker_models"
     ) {
@@ -984,6 +988,20 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const now = Date.now();
       const modelSpec = resolveModelSpec(config);
 
+      if (action === "worker_relay") {
+        const active = computeEffectiveWorkerState(workerRow, false);
+        if (
+          !config.enable_tunnel ||
+          config.relay_mode === "quick" ||
+          workerRow?.stop_requested ||
+          !["ready", "busy"].includes(active.status) ||
+          !["comfyui", "forge"].includes(String(body.engine)) ||
+          (body.engine !== active.active_engine &&
+            !(config.split_engines && active.gpu_count === 2))
+        )
+          return reject("未启用此原生中转", 403);
+        return noStoreJsonResponse({ status: "ok", relay: true });
+      }
       if (action === "worker_native") {
         const creds =
           config.use_gdrive && getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
@@ -1084,7 +1102,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           typeof body.loaded_model === "string" ? body.loaded_model.slice(0, 160) : "";
         const validTunnel = (value: unknown) =>
           typeof value === "string" &&
-          /^https:\/\/[a-z0-9-]{1,63}\.trycloudflare\.com(?:\/_studio#[a-f0-9]{64})?$/.test(value)
+          /^https:\/\/(?:[a-z0-9-]{1,63}\.trycloudflare\.com|cenj-(?:forge|comfyui)\.cenjing\.workers\.dev)(?:\/_studio#[a-f0-9]{64})?$/.test(
+            value,
+          )
             ? value
             : "";
         const tunnelUrl = validTunnel(body.tunnel_url);
@@ -1419,7 +1439,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         .join("\n");
       await db
         .prepare(
-          "UPDATE sd_config SET paused=?,user_limit=?,queue_limit=?,max_gpus=?,split_engines=?,aux_models=? WHERE id='main'",
+          "UPDATE sd_config SET paused=?,user_limit=?,queue_limit=?,max_gpus=?,split_engines=?,relay_mode=?,aux_models=? WHERE id='main'",
         )
         .bind(
           Number(body.paused ?? config.paused),
@@ -1429,6 +1449,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           Number(
             typeof body.split_engines === "boolean" ? body.split_engines : config.split_engines,
           ),
+          body.relay_mode === "auto" || body.relay_mode === "relay" || body.relay_mode === "quick"
+            ? body.relay_mode
+            : config.relay_mode,
           aux,
         )
         .run();

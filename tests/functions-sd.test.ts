@@ -248,7 +248,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
             vram_total_mb: 15360,
             loaded_model: "sd_xl_turbo_1.0_fp16.safetensors",
             gpu_count: 2,
-            secondary_url: `https://second-abc.trycloudflare.com/_studio#${"a".repeat(64)}`,
+            secondary_url: `https://cenj-forge.cenjing.workers.dev/_studio#${"a".repeat(64)}`,
             tunnel_url: "https://demo-abc.trycloudflare.com",
             status_message: "待命中",
           }),
@@ -257,6 +257,12 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
       ),
     );
     expect(hbResp.status).toBe(200);
+    const relay = { action: "worker_relay", engine: "comfyui" };
+    expect((await send(env, relay)).status).toBe("error");
+    expect((await send(env, relay, { "X-SD-Worker-Token": token })).status).toBe("ok");
+    expect(
+      (await send(env, { ...relay, engine: "forge" }, { "X-SD-Worker-Token": token })).status,
+    ).toBe("error");
 
     // 3. 访客 GET /api/sd 不应看到 tunnel_url，管理员应看到 tunnel_url
     const guestGet = (await (
@@ -278,7 +284,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
       )
     ).json()) as SdStatusResponse;
     expect(adminGet.is_admin).toBe(true);
-    expect(adminGet.worker.secondary_url).toContain("second-abc.trycloudflare.com");
+    expect(adminGet.worker.secondary_url).toContain("cenj-forge.cenjing.workers.dev");
     expect(adminGet.worker.tunnel_url).toBe("https://demo-abc.trycloudflare.com");
 
     // 4. Worker 认领任务并上传成图二进制到 /api/sd-image

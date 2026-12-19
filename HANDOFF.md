@@ -1,10 +1,11 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **当前状态** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。需在 Kaggle 实测。
+> **当前状态** · main 接入两套独立 Cloudflare Workers 与 SQLite Durable Objects，默认自动切换，旧 Kaggle 进程须重新启动。实际 T4 生成待验证。
+> **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。需在 Kaggle 实测。
 > **上次更新** · 2026-12-19，将 AI 画室默认 `max_gpus` 调整为 `1`（单卡更快启动）、默认 `idle_timeout_min` 调整为 `30` 分钟（减少频繁重新排队）；并已修复 `stop_worker` 在 `waking/queued` 时的死锁。
 > **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；修复 Kaggle Python 3.13 镜像下 SD WebUI Forge 安装 `openai/CLIP` 崩退（`uv` Python 3.10 隔离环境 + Tunnel `aiohttp` 自动安装）及 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
 > **上次更新** · `main` 已合并 `studio/dual-gpu-privacy`（`3b973fd`），管理员私密作品、双 GPU 任务调度和 Drive 恢复机制已实现。
-> **本地验证** · `npm run format && npm run check`（29 个测试文件、158 个用例）+ `tests/studio_worker_test.py`（9 个 Python 用例）。
+> **本地验证** · `npm run format && npm run check`（29 个测试文件、158 个用例）+ `tests/studio_worker_test.py`（11 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -120,6 +121,7 @@ web-cenj/
 │   ├── root_families.json        # 同根词族映射
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
+├── workers/studio/               # index.js 中转实现，forge.jsonc 和 comfyui.jsonc 分别部署
 ├── scripts/relay-lab/            # 通信实验与测试脚本，未接入生产
 ├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；gdrive_bridge.gs / kaggle_push.py / gdrive_oauth_helper.py；build_horizon_cars.py（Blender 生成地平线新车模）
 ├── tests/                        # studio_worker_test.py 和 Vitest 单元测试（含 functions-sd.test.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
@@ -284,6 +286,10 @@ python scripts/verify_vocab.py
 
 ### 画室上线与回归
 
+- 正式 Worker 与 Pages 分开部署。仓库根目录分别执行 `npx wrangler deploy -c workers/studio/forge.jsonc` 和 `npx wrangler deploy -c workers/studio/comfyui.jsonc`。绑定名 HUB，分别使用 cenj-forge 和 cenj-comfyui，域名后缀 cenjing.workers.dev。变更域名时同步更新 worker.py 和 sd.ts 白名单。部署前检查账户与脚本名称。
+- D1 自动补齐 sd_config.relay_mode。原生开关开启时，auto 优先中转，首次等待 15 秒后可回退 Quick Tunnel。relay、quick 强制指定线路。原生 UI 与 D1 简易任务独立，切换不会重放请求。Worker 通过 Pages 的 worker_relay 验证当前算力凭据，浏览器用管理员获取的片段密钥换取 1 小时 Cookie。上传上限 32 MiB，普通请求超时 10 分钟。停止或重启算力后需重新进入。禁止公开分享原生链接。Kaggle 服务条款限制第三方用途。
+
+
 1. 暂停旧 Worker 并等待任务结束。使用 Apps Script 桥的站点需保留现有密钥，将原脚本的 `doGet(e)` 改为 `doPost(e)`，在管理部署中选择原部署并发布新版本以保留 URL。参考 [gdrive_bridge.gs](./scripts/gdrive_bridge.gs)。使用标准 OAuth 的站点跳过这一步。建议使用独立的 Drive 账号和不对外共享的目录，禁止把密钥提交到 Git。D1 网页配置仍属敏感数据，请限制数据库访问。
 2. 部署站点后，首次请求自动补齐 D1 字段。历史作品默认为公开，改私密无法收回外部已有副本。管理员密码换取 1 小时 HttpOnly 会话，EdgeOne 只对画室路由转发该 Cookie。私密作品连提交者也需管理员会话才能看。旧版画廊副本独立存在，新收录引用画室原图，改私密前先移除画廊引用。
 3. 配置算力中检测 Drive，选择模型，按行填写允许加载的 `loras/文件名.safetensors` 或 `vae/文件名.safetensors`。重启后生效。Worker 通过后端读取这些模型，不接收 Google 令牌。隧道需 aiohttp，管理面板返回的临时入口含登录授权，勿分享。
@@ -348,7 +354,7 @@ python scripts/verify_vocab.py
 
 ## 6. 给下一个 Agent 的首步行动指令
 
-原生工作台已合并 main。按第 5 节「画室上线与回归」核对部署版本、POST 令牌桥和 Kaggle Worker，再验证真实双卡并行出图。
+原生工作台与正式中转已合并 main。按第 5 节「画室上线与回归」核对部署版本、POST 令牌桥和 Kaggle Worker，再验证真实双卡并行出图。
 
 更换展厅源 GLB 时，先确认概念车的轮组节点和玩具车的网格划分仍匹配，再检查朝向、四轮着地与车库、赛道显示。
 

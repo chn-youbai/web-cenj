@@ -210,6 +210,10 @@ function renderNative() {
           ? "当前只有主引擎可用。"
           : "切换界面会保留当前会话，请在休眠前保存工作流。"
         : "若浏览器限制内嵌登录，请用独立窗口。临时隧道可能影响实时进度。";
+  if (url)
+    hint.textContent = new URL(url).hostname.endsWith(".workers.dev")
+      ? "专用中转已连接 · 登录受限时请用独立窗口。"
+      : "Quick Tunnel 已连接 · 实时进度可能受限。";
   if (!enabled && document.fullscreenElement === panel) void document.exitFullscreen();
 }
 
@@ -471,6 +475,7 @@ function populateConfigModal(): void {
       ? "✅ 已保存 Key（留空保留不变，填新值覆盖）"
       : "粘贴 kaggle.json 中的 key";
   }
+  setVal("cfgRelay", cfg.relay_mode || "auto");
   setVal("cfgGPU", cfg.split_engines ? "split" : cfg.max_gpus);
   setVal("cfgUserLimit", cfg.user_limit);
   setVal("cfgQueueLimit", cfg.queue_limit);
@@ -792,6 +797,7 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
         user_limit: Number(getVal("cfgUserLimit")),
         queue_limit: Number(getVal("cfgQueueLimit")),
         max_gpus: getVal("cfgGPU") === "split" ? 2 : Number(getVal("cfgGPU")),
+        relay_mode: getVal("cfgRelay"),
         split_engines: getVal("cfgGPU") === "split",
         aux_models: getVal("cfgAux"),
         engine: getVal("cfgEngineSelect"),

@@ -758,6 +758,7 @@ export interface SdConfig {
   queue_limit: number;
   max_gpus: number;
   split_engines: boolean;
+  relay_mode: "auto" | "relay" | "quick";
   aux_models: string;
   engine: SdEngine;
   model_preset: SdModelPresetId;

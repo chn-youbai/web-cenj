@@ -864,6 +864,7 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
     "ALTER TABLE sd_config ADD COLUMN queue_limit INTEGER DEFAULT 20",
     "ALTER TABLE sd_config ADD COLUMN max_gpus INTEGER DEFAULT 1",
     "ALTER TABLE sd_config ADD COLUMN aux_models TEXT DEFAULT ''",
+    "ALTER TABLE sd_config ADD COLUMN relay_mode TEXT DEFAULT 'auto'",
     "ALTER TABLE sd_config ADD COLUMN split_engines INTEGER DEFAULT 0",
     "ALTER TABLE sd_worker ADD COLUMN secondary_url TEXT DEFAULT ''",
     "ALTER TABLE sd_worker ADD COLUMN gpu_count INTEGER DEFAULT 1",

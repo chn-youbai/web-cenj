@@ -468,8 +468,15 @@
           </label>
           <label class="sd-switch">
             <input type="checkbox" id="cfgEnableTunnel">
-            <span>混合模式：同时启用 Cloudflare Quick Tunnel（仅管理员可见原生 UI 入口）</span>
+            <span>启用原生界面（仅管理员）</span>
           </label>
+          <label for="cfgRelay">原生界面通信线路</label>
+          <select class="sd-select" id="cfgRelay">
+            <option value="auto">自动 · 优先专用中转，失败后尝试临时隧道</option>
+            <option value="relay">仅专用中转</option>
+            <option value="quick">仅 Quick Tunnel</option>
+          </select>
+          <p class="sd-form-note">切换线路会刷新原生界面，请先保存工作流。简易模式始终使用独立队列。</p>
         </div>
 
         <div class="sd-modal-foot">
