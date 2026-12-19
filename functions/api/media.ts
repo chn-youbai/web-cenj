@@ -19,6 +19,7 @@ import {
   readJsonBody,
 } from "../_lib/http";
 import { CF_D1_CHUNK_BYTES, CF_D1_MAX_BYTES } from "./pan";
+import { removeStudioAsset } from "./sd-image";
 
 const GH_REPO = "chn-youbai/web-cenj";
 const GH_MEDIA_TAG = "v_media";
@@ -786,6 +787,17 @@ export const onRequestDelete: PagesFunction<Env> = async (context) => {
     return jsonResponse({ status: "error", error: "媒体不存在或已删除" }, 404);
   }
 
+  if (existing.storage_tier === "studio") {
+    // A live studio entry keeps the image. Only the final archived reference releases it.
+    try {
+      await removeStudioAsset(db, context.env, existing.asset_url);
+    } catch {
+      return jsonResponse(
+        { status: "error", error: "画室原图清理失败，请检查存储连接后重试" },
+        502,
+      );
+    }
+  }
   await db.prepare("DELETE FROM media_blobs WHERE media_id = ?").bind(id).run();
   await db.prepare("DELETE FROM media_thumbs WHERE media_id = ?").bind(id).run();
   await db.prepare("DELETE FROM media_items WHERE id = ?").bind(id).run();

@@ -93,11 +93,12 @@ export async function getGDriveAccessToken(
 
   if (creds.mode === "bridge") {
     const u = new URL(creds.bridgeUrl);
-    u.searchParams.set("secret", creds.bridgeSecret);
+
     const resp = await fetch(u.toString(), {
-      method: "GET",
+      method: "POST",
+      body: new URLSearchParams({ secret: creds.bridgeSecret }).toString(),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
       redirect: "follow",
-      headers: { Accept: "application/json" },
     });
     const text = await resp.text();
     let data: Record<string, unknown> = {};

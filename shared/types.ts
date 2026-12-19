@@ -399,7 +399,7 @@ export interface PanApiKeyCreateResponse {
 /* ---------- 视界画廊统一媒体库 (/api/media, /api/media-file) ---------- */
 export type MediaKind = "photo" | "video";
 export type MediaVisibility = "public" | "private";
-export type MediaStorageTier = "cf_d1" | "gh_single" | "gh_chunked";
+export type MediaStorageTier = "studio" | "cf_d1" | "gh_single" | "gh_chunked";
 
 export interface MediaItem {
   id: string;
@@ -752,6 +752,11 @@ export interface SdGDriveFolders {
 }
 
 export interface SdConfig {
+  paused: boolean;
+  user_limit: number;
+  queue_limit: number;
+  max_gpus: number;
+  aux_models: string;
   engine: SdEngine;
   model_preset: SdModelPresetId;
   model_url: string;
@@ -771,6 +776,8 @@ export interface SdConfig {
 }
 
 export interface SdWorkerState {
+  gpu_count: number;
+  online_ms: number;
   status: SdWorkerStatus;
   raw_status: SdWorkerStatus;
   active_engine: SdEngine | "";
@@ -792,6 +799,10 @@ export interface SdWorkerState {
 }
 
 export interface SdJobItem {
+  visibility: "public" | "private";
+  mine: boolean;
+  slot: number | null;
+  lora: string;
   id: string;
   prompt: string;
   negative_prompt: string;

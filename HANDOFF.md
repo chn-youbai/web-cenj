@@ -1,8 +1,7 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **最近核对**：2026-12-19，AI 画室新增手机友好的「15 行 Apps Script 令牌桥 + D1 `sd_secrets` 网页端凭据保存」（[`scripts/gdrive_bridge.gs`](./scripts/gdrive_bridge.gs)、[`functions/_lib/gdrive.ts`](./functions/_lib/gdrive.ts)），免 GCP OAuth、免跑 Python、免进 Cloudflare 后台即可接通 5 TB Google Drive 与 Kaggle GPU。
-> **上次核对**：2026-12-19，AI 画室接入 Google Drive API v3 存储，提交 `22d0791`。
-> **本地验证**：`npm run format && npm run check` 通过（29 个测试文件、146 个用例）。
+> **画室更新** · `main` 已合并 `studio/dual-gpu-privacy`（`3b973fd`），原主线为 `f0ed703`。管理员私密作品、双 GPU 任务调度和 Drive 恢复机制已实现。部署时先更新 Apps Script，再更新站点和重启 Kaggle Worker。
+> **本地验证** · Node 24 下运行 `npm run format && npm run check`（29 个测试文件、154 个用例），另有 4 个 Python 测试。GPU 和 Drive 均需实机联调。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
@@ -103,7 +102,7 @@ web-cenj/
 ├── edge-functions/api/[[path]].ts # EdgeOne 同源 API 转发入口
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
-│   ├── _lib/                     # auth.ts, db.ts, env.ts, gdrive.ts, http.ts, kaggle.ts, pan-auth.ts, pan-storage.ts
+│   ├── _lib/                     # auth.ts, db.ts, env.ts, gdrive.ts, http.ts, kaggle.ts, sd-session.ts, pan-auth.ts, pan-storage.ts
 │   ├── dav/                      # [[path]].ts（标准 WebDAV 服务端 /dav/public/ & /dav/private/）
 │   └── api/                      # auth, board, clash, click, derivatives, download, game-records, horizon, media, media-file,
 │                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sd, sd-image,
@@ -118,8 +117,8 @@ web-cenj/
 │   ├── root_families.json        # 同根词族映射
 │   └── csv/                      # 原始课本 CSV 与说明（data/csv/README.md）
 │
-├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；kaggle_push.py / gdrive_oauth_helper.py；build_horizon_cars.py（Blender 生成地平线新车模）
-├── tests/                        # Vitest 单元测试（含 functions-sd.test.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
+├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；gdrive_bridge.gs / kaggle_push.py / gdrive_oauth_helper.py；build_horizon_cars.py（Blender 生成地平线新车模）
+├── tests/                        # studio_worker_test.py 和 Vitest 单元测试（含 functions-sd.test.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
 ├── vite.config.ts                # 17 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
 ├── wrangler.jsonc                # Pages 构建目录 dist + D1 (web-vocab-db) + KV (CLICKS_KV) 绑定配置
@@ -132,8 +131,8 @@ web-cenj/
 ## 3. 环境依赖与本地启动/验证命令
 
 ### 运行环境要求
-- **Node.js**：`20+` 或 `24 LTS`（生产构建由 Cloudflare Pages 执行 `npm run build`）
-- **Python 3**（可选）：仅运行 `scripts/*.py` 处理词库或部署脚本时需要
+- **Node.js** 推荐 `24 LTS`，画室测试依赖内置 `node:sqlite`（生产构建由 Cloudflare Pages 执行 `npm run build`）
+- **Python 3.11+** 用于画室 Worker 测试，需安装 aiohttp 并运行 `python -B tests/studio_worker_test.py`
 - **Wrangler CLI**（可选）：本地模拟 Cloudflare Pages Functions + D1/KV 联调时需要
 
 ### 常用命令
@@ -174,7 +173,7 @@ npm run format && npm run check
 | `GITHUB_MEDIA_TOKEN` | Secret（可选） | 网盘与画廊等服务端访问 GitHub Releases 使用 |
 | `KAGGLE_USERNAME` / `KAGGLE_KEY` | Secret（可选） | Kaggle REST API 凭据（来自 `kaggle.json`），用于 AI 画室一键拉起/查询 Kaggle GPU Worker |
 | `SD_WORKER_SECRET` | Secret（可选） | 手动在 Kaggle 运行 `worker.py` 时的固定通信密钥（一键唤醒默认自动签发一次性会话令牌） |
-| `GDRIVE_BRIDGE_URL` / `GDRIVE_BRIDGE_SECRET` | Secret（可选，支持网页 D1 保存） | Google Apps Script 15 行令牌桥 URL 与密钥（免 GCP OAuth、永不过期、手机友好，可在 `studio.html` 管理员后台直接填入 `sd_secrets`） |
+| `GDRIVE_BRIDGE_URL` / `GDRIVE_BRIDGE_SECRET` | Secret（可选，支持网页 D1 保存） | Google Apps Script 15 行令牌桥 URL 与密钥（通过 POST 请求换取短期令牌，可在 `studio.html` 管理员后台直接填入 `sd_secrets`） |
 | `GDRIVE_CLIENT_ID` / `GDRIVE_CLIENT_SECRET` / `GDRIVE_REFRESH_TOKEN` | Secret（可选） | Google Drive API v3 标准 OAuth 凭据（未配置令牌桥时作为备用） |
 | `GDRIVE_ROOT_FOLDER_ID` | 变量（可选） | Google Drive 根目录 ID（默认 `18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk`，对应 `web-cenj-studio`） |
 
@@ -208,8 +207,8 @@ npm run format && npm run check
 | `/api/game-records` | `GET`, `POST` | 公开（匿名静默刷新） | 游乐场小游戏（`2048` 最高分、`puzzle` / `memory` 最少步数）全站共享 D1 云端纪录读写 |
 | `/api/sign` | `GET`, `POST`, `PATCH` | 全站浏览/书写/擦除公开；锁定/清空需 `ADMIN_PASSWORD` | 签名展板共享无限矢量画布 D1 增量同步（单次 ≤ 50 笔 `put/delete`、墓碑 `deletedIds` 同步、只读锁定与 `epoch` 清空重置） |
 | `/api/horizon` | `GET`, `POST` | 公开（匿名提交与查询） | 地平线全站 D1 竞速排行榜（`?track=twilight_lake|tidal_coast` 分赛道；`speed_trap` 测速、`drift_score` 漂移连击、`lap_time` 环道单圈前 10 榜，每（赛道，类别）自动前 50 裁剪；提交可带 `trackId`/`modelId`，无效赛道返回 400） |
-| `/api/sd` | `GET`, `POST` | 生图/查询/存画廊公开；改配置/启停/开关 Tunnel/删作品需 `ADMIN_PASSWORD`；Worker 协议需 `X-SD-Worker-Token` | Kaggle GPU AI 画室控制面：一键推送/查询 Kaggle Private GPU Script、ComfyUI / SD WebUI Forge 双引擎配置、SDXL Turbo/Lightning 预设、D1 生图队列与动态 `cloudflared` 隧道（`tunnel_url` 仅对管理员可见） |
-| `/api/sd-image` | `GET`, `HEAD`, `POST` | `GET/HEAD` 公开；`POST` 需 `X-SD-Worker-Token` | AI 画室成品图 `512 KB` D1 分块上传与不可变缓存流式输出 |
+| `/api/sd` | `GET`, `POST` | 访客可文生图、查看公开作品，按浏览器标识取消和删除自己的公开作品。私密查看、工作流、画廊收录、配置与算力管控需管理员验证 | 双卡独立领取任务、会话心跳、按许可读取模型、控制原生界面 |
+| `/api/sd-image` | `GET`, `HEAD`, `POST` | 私密图片只允许管理员访问，上传需 Worker 身份和有效的 `X-SD-Lease` | Drive 优先，D1 分块回退，读取禁止缓存 |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
 八戒永久中继使用 `/api/sub?type=bajie&key=<独立中继密钥>`。D1 的 `private_sub_sources` 保存上游 URL 和中继密钥，`id` 为 `bajie`。表尚未配置或密钥错误时拒绝访问。上游使用八戒官方面板域名的 HTTPS 接口。Cloudflare Fetch 使用 `redirect: "manual"`，将重定向视为失败，并设置 10 秒超时。八戒会把有效订阅标为 `text/html`，中继按正文识别 Clash YAML 或 v2ray 节点列表，再使用正确的 MIME 返回。鉴权通过后，失败响应只通过 `X-Sub-Upstream-Status`、`X-Sub-Upstream-Type` 和 `X-Sub-Upstream-Redirect` 暴露上游状态、MIME 类型及跳转类别。EdgeOne 上使用 `format=v2ray` 显式选择 v2ray 格式。
@@ -227,7 +226,7 @@ python scripts/verify_vocab.py
 
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
-- **Kaggle GPU AI 画室（[`studio.html`](./studio.html) / [`src/pages/studio/main.ts`](./src/pages/studio/main.ts) / [`functions/api/sd.ts`](./functions/api/sd.ts) / [`functions/api/sd-image.ts`](./functions/api/sd-image.ts) / [`public/kaggle/worker.py`](./public/kaggle/worker.py)）**：已完成全栈实现并通过单测与 MPA 构建；采用混合模式（站内暖纸风文生图/ComfyUI API Workflow JSON 队列 + 可选管理员专属 `cloudflared` 临时隧道直连原生 ComfyUI / SD WebUI Forge UI），全员免密生图并支持自动唤醒、成品 D1 永久存储与一键转存「视界画廊」，引擎/模型/休眠超时/隧道管控由 `ADMIN_PASSWORD` 锁定。**上线前待办**：在 Cloudflare Pages Dashboard 注入 `KAGGLE_USERNAME`、`KAGGLE_KEY`（来自 `kaggle.json`，切勿入库）并重新部署，随后在「AI 画室 → 配置算力」实测首次 Kaggle GPU 唤醒与 SDXL Turbo 出图。
+- **AI 画室** · [前端](./src/pages/studio/main.ts)、[任务接口](./functions/api/sd.ts)、[存储接口](./functions/api/sd-image.ts)、[会话](./functions/_lib/sd-session.ts)、[Worker](./public/kaggle/worker.py)。保留 ComfyUI / Forge 二选一，按实测 GPU 数运行 1–2 个进程。每卡处理一个任务，双卡打开原生 UI 后，第一张卡完成当前任务后留给管理员，第二张卡继续消费队列。按 UTC 周一累计心跳在线时间，不能当作 Kaggle 官方配额。
 - **地平线已修复**：最后一次选车生效，首次下载失败可重试，按每条赛道的最佳圈车型加载幽灵。Chromium 模拟了 458 首次请求失败、GT 请求延迟、458 玩家与 RS 幽灵、暂停切车及回到默认车型后的 URL 更新。
 - **车模返工（第 1 阶段，已完成未经浏览器验证）**：`scripts/build_horizon_cars.py` v3 重建两车——真镂空车窗（`window_trim`/`glass`）、独立轮拱衬筒 `wheel_liners`、三件式后视镜 `mirror_caps/stalks/glass`、四层灯具（`lights_red` 位置灯 / `lights_brake` 刹车灯 / `lamp_lenses` 烟熏灯罩 / 前灯）、分叉锻造与拉力 12 辐轮毂；`scene.ts` 新增 `brakeLightMaterial`、感知抽屉的车库镜头（`garageStageTime`）；`tests/horizon-models.test.ts` 增加 GLB 体积（350KB–1.8MB）、节点与材质校验。**未验证**：游戏内车库/港口截图、手机 390×844 视觉、真实 FPS、连续切车内存、跨车型幽灵/重试回归（沙箱浏览器对 glb 返回 403、软件 WebGL 超时，仅 DOM 测量与单测）。第 2 阶段（潮汐海岸地图返工）未开始，下一步需在真实 GPU 浏览器验证。
 - **待 Carbon 返工（地图部分仍待办）**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，以暮光湖环线为参照验收整圈路线节奏、场景衔接、地标与光照，并检查车模的座舱、车身和尾部。
@@ -278,6 +277,14 @@ python scripts/verify_vocab.py
 ---
 
 ## 5. 核心逻辑与高风险避坑指南
+
+### 画室上线与回归
+
+1. 暂停旧 Worker 并等待任务结束。使用 Apps Script 桥的站点需保留现有密钥，将原脚本的 `doGet(e)` 改为 `doPost(e)`，在管理部署中选择原部署并发布新版本以保留 URL。参考 [gdrive_bridge.gs](./scripts/gdrive_bridge.gs)。使用标准 OAuth 的站点跳过这一步。建议使用独立的 Drive 账号和不对外共享的目录，禁止把密钥提交到 Git。D1 网页配置仍属敏感数据，请限制数据库访问。
+2. 部署站点后，首次请求自动补齐 D1 字段。历史作品默认为公开，改私密无法收回外部已有副本。管理员密码换取 1 小时 HttpOnly 会话，EdgeOne 只对画室路由转发该 Cookie。私密作品连提交者也需管理员会话才能看。旧版画廊副本独立存在，新收录引用画室原图，改私密前先移除画廊引用。
+3. 配置算力中检测 Drive，选择模型，按行填写允许加载的 `loras/文件名.safetensors` 或 `vae/文件名.safetensors`。重启后生效。Worker 通过后端读取这些模型，不接收 Google 令牌。隧道需 aiohttp，管理面板返回的临时入口含登录授权，勿分享。
+4. 初始上限为每浏览器 5 个、全站 20 个任务，均含运行中。新站默认 10 分钟空闲休眠，旧配置保留。Worker 心跳过期 95 秒或任务进度超时 150 秒后在后续轮询中恢复，失败最多重试 1 次。Drive 写入失败先重试并暂存 D1，后续状态查询触发补传。没有访问时不会定时补传。
+5. 在 Kaggle 实机核对两张 T4 的分配、同时提交两项任务、取消一项、重启恢复、私密图片隔离及画廊读取。发生兼容性问题时，先把显卡上限调至 1，再重启算力。旧版 Worker 与新任务凭据协议不兼容。
 
 **双站部署**：保持 EdgeOne 上游固定为 Cloudflare 源站，避免转回自身。变更请求头时同步检查 CORS 白名单与代理。不要自动重试写操作。
 
@@ -335,6 +342,8 @@ python scripts/verify_vocab.py
 
 ## 6. 给下一个 Agent 的首步行动指令
 
+画室代码已合并到 `main`。按第 5 节「画室上线与回归」核对部署版本、POST 令牌桥和 Kaggle Worker，再验证真实双卡并行出图。
+
 更换展厅源 GLB 时，先确认概念车的轮组节点和玩具车的网格划分仍匹配，再检查朝向、四轮着地与车库、赛道显示。
 
 接手赛车美术返工时，先读 [Gemini Carbon 任务书](./docs/Gemini-Carbon-Horizon.md)，对照车库和港口截图分段验收，用同车、同机位比较暮光湖环线和潮汐海岸的完整圈。改动 GLB 后运行 `tests/horizon-models.test.ts`，并在浏览器复核慢加载切车、断网重试、跨车型幽灵回放。
@@ -352,5 +361,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 28 文件 141 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 29 文件 154 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

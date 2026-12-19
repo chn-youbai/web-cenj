@@ -1,9 +1,9 @@
 /**
  * Web-Cenj AI 画室 · Google Drive 极简令牌桥（Google Apps Script）
  *
- * 使用步骤（手机或电脑浏览器均可，仅需配置一次，永久不过期）：
+ * 使用步骤（手机或电脑浏览器均可，更新旧部署时保留原密钥并发布新版本）：
  * 1. 打开 https://script.google.com → 新建项目
- * 2. 删除默认代码，粘贴本文件全部内容，把下方 BRIDGE_SECRET 改成你自定义的任意随机字符串
+ * 2. 删除默认代码，粘贴本文件全部内容，把下方 BRIDGE_SECRET 改成你自定义的至少 20 位随机字符串
  * 3. 点击右上角「部署 → 新建部署」→ 类型选「Web 应用」：
  *    - 执行身份：我（你的 Google 账号）
  *    - 谁可以访问：任何人（Anyone）
@@ -13,9 +13,9 @@
 
 const BRIDGE_SECRET = "在这里替换成你自定义的密钥";
 
-function doGet(e) {
+function doPost(e) {
   const secret = (e && e.parameter && e.parameter.secret) || "";
-  if (!secret || secret !== BRIDGE_SECRET) {
+  if (BRIDGE_SECRET === "在这里替换成你自定义的密钥" || !secret || secret !== BRIDGE_SECRET) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "unauthorized" }))
       .setMimeType(ContentService.MimeType.JSON);
   }

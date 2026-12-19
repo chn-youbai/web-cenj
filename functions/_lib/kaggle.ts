@@ -132,7 +132,7 @@ export async function verifyWorkerToken(
   if (!provided) return false;
 
   const staticSecret = getEnvString(env, "SD_WORKER_SECRET");
-  if (staticSecret && safeEqual(provided, staticSecret)) {
+  if (!sessionTokenHash && staticSecret && safeEqual(provided, staticSecret)) {
     return true;
   }
 

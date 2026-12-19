@@ -1,9 +1,3 @@
-/**
- * Kaggle GPU AI 画室控制面 API (/api/sd)
- * - 公开：查询状态与作品历史、提交生图任务（txt2img / ComfyUI workflow JSON）、取消排队任务、存入视界画廊
- * - 管理员（ADMIN_PASSWORD）：修改引擎/模型/Google Drive/唤醒/休眠配置、检测网盘模型、手动唤醒/休眠 Kaggle GPU、动态开关原生 UI Tunnel、删除作品
- * - Kaggle Worker（X-SD-Worker-Token）：心跳上报、任务认领、进度更新、失败回传、换取短期 Google Drive Access Token
- */
 import { BACKEND_ORIGIN } from "../../shared/backend";
 import type {
   SdActionResponse,
@@ -17,12 +11,10 @@ import type {
   SdWorkerState,
   SdWorkerStatus,
 } from "../../shared/types";
-import { verifyAdminPassword } from "../_lib/auth";
 import { ensureGalleryTables, ensureSdTables, readSdSecrets, writeSdSecret } from "../_lib/db";
 import type { Env } from "../_lib/env";
 import {
   DEFAULT_GDRIVE_ROOT_FOLDER_ID,
-  deleteGDriveFile,
   ensureGDriveStudioFolders,
   fetchGDriveFileStream,
   getGDriveAccessToken,
@@ -41,13 +33,21 @@ import {
   sha256Hex,
   verifyWorkerToken,
 } from "../_lib/kaggle";
+import { recoverJobs, studioAdmin, studioLogin, studioOwner, weekStart } from "../_lib/sd-session";
+/**
+ * Kaggle GPU AI 画室控制面 API (/api/sd)
+ * - 公开查询公开作品和提交文生图，按浏览器身份取消和删除自己的公开任务
+ * - 管理员（ADMIN_PASSWORD）：私密作品、工作流、收录画廊、修改引擎/模型/Google Drive/唤醒/休眠配置、检测网盘模型、手动唤醒/休眠 Kaggle GPU、动态开关原生 UI Tunnel、删除作品
+ * - Kaggle Worker（X-SD-Worker-Token）：心跳上报、任务认领、进度更新、失败回传、按授权模型读取文件
+ */
+import { removeStudioAsset, retryDrive } from "./sd-image";
 
 const HEARTBEAT_TTL_MS = 95_000;
 const WAKING_TTL_MS = 12 * 60_000;
 const MAX_PROMPT_LEN = 2000;
 const MAX_NEG_PROMPT_LEN = 1200;
 const MAX_WORKFLOW_BYTES = 64 * 1024;
-const GALLERY_CHUNK_BYTES = 512 * 1024;
+
 const ALLOWED_SAMPLERS = new Set([
   "euler",
   "euler_ancestral",
@@ -59,6 +59,11 @@ const ALLOWED_SAMPLERS = new Set([
 ]);
 
 interface SdConfigRow {
+  paused: number;
+  user_limit: number;
+  queue_limit: number;
+  max_gpus: number;
+  aux_models: string;
   engine: string;
   model_preset: string;
   model_url: string;
@@ -78,6 +83,9 @@ interface SdConfigRow {
 }
 
 interface SdWorkerRow {
+  gpu_count: number;
+  week: number;
+  online_ms: number;
   status: string;
   active_engine: string;
   gpu_name: string;
@@ -97,6 +105,11 @@ interface SdWorkerRow {
 }
 
 interface SdJobRow {
+  visibility: string;
+  owner_hash: string;
+  slot: number | null;
+  lora: string;
+  lease: string;
   id: string;
   prompt: string;
   negative_prompt: string;
@@ -164,6 +177,11 @@ function normalizeWorkerStatus(value: unknown): SdWorkerStatus {
 function mapConfigRow(row: SdConfigRow | null): SdConfig {
   const now = Date.now();
   return {
+    paused: Boolean(row?.paused),
+    user_limit: row?.user_limit || 5,
+    queue_limit: row?.queue_limit || 20,
+    max_gpus: row?.max_gpus || 2,
+    aux_models: row?.aux_models || "",
     engine: normalizeEngine(row?.engine, "comfyui"),
     model_preset: isValidPresetId(row?.model_preset) ? row.model_preset : "sdxl_turbo",
     model_url: row?.model_url || "",
@@ -174,7 +192,7 @@ function mapConfigRow(row: SdConfigRow | null): SdConfig {
     gdrive_root_folder_id:
       (row?.gdrive_root_folder_id || "").trim() || DEFAULT_GDRIVE_ROOT_FOLDER_ID,
     enable_tunnel: Number(row?.enable_tunnel || 0) === 1,
-    idle_timeout_min: clampInt(row?.idle_timeout_min, 5, 120, 15),
+    idle_timeout_min: clampInt(row?.idle_timeout_min, 5, 120, 10),
     auto_wake: row ? Number(row.auto_wake) === 1 : true,
     default_steps: clampInt(row?.default_steps, 1, 50, 4),
     default_cfg: clampFloat(row?.default_cfg, 0, 20, 1.0),
@@ -222,6 +240,8 @@ function computeEffectiveWorkerState(
   return {
     status: effectiveStatus,
     raw_status: rawStatus,
+    gpu_count: row?.gpu_count || 1,
+    online_ms: row?.week === weekStart() ? row.online_ms : 0,
     active_engine:
       row?.active_engine === "comfyui" || row?.active_engine === "forge" ? row.active_engine : "",
     gpu_name: row?.gpu_name || "",
@@ -234,7 +254,7 @@ function computeEffectiveWorkerState(
       effectiveStatus === "offline" && rawStatus !== "offline" && rawStatus !== "error"
         ? "算力会话已休眠或超时离线"
         : row?.status_message || "",
-    current_job_id: effectiveStatus === "busy" ? row?.current_job_id || "" : "",
+    current_job_id: includeTunnelUrl && effectiveStatus === "busy" ? row?.current_job_id || "" : "",
     kaggle_status: row?.kaggle_status || "",
     stop_requested: Number(row?.stop_requested || 0) === 1,
     tunnel_requested: Number(row?.tunnel_requested || 0) === 1,
@@ -258,6 +278,10 @@ function mapJobRow(row: SdJobRow): SdJobItem {
   const gdriveId = (row.gdrive_file_id || "").trim();
   return {
     id: row.id,
+    visibility: row.visibility === "private" ? "private" : "public",
+    slot: row.slot,
+    mine: false,
+    lora: row.lora || "",
     prompt: row.prompt,
     negative_prompt: row.negative_prompt || "",
     engine: normalizeEngine(row.engine, "comfyui"),
@@ -265,7 +289,7 @@ function mapJobRow(row: SdJobRow): SdJobItem {
     width: Number(row.width) || 768,
     height: Number(row.height) || 768,
     steps: Number(row.steps) || 4,
-    cfg: Number(row.cfg) || 1,
+    cfg: Number(row.cfg ?? 1),
     seed: Number(row.seed ?? -1),
     sampler: row.sampler || "euler_ancestral",
     nickname: row.nickname || "访客",
@@ -280,7 +304,7 @@ function mapJobRow(row: SdJobRow): SdJobItem {
     image_mime: row.image_mime || "",
     image_size: Number(row.image_size) || 0,
     storage_backend: gdriveId ? "gdrive" : "d1",
-    ...(gdriveId ? { gdrive_file_id: gdriveId } : {}),
+
     actual_seed:
       row.actual_seed === null || row.actual_seed === undefined ? null : Number(row.actual_seed),
     model_used: row.model_used || "",
@@ -338,6 +362,40 @@ async function triggerKaggleWake(options: {
   const sessionTokenHash = await sha256Hex(sessionToken);
   const siteOrigin = resolveSiteOrigin(options.request);
 
+  await recoverJobs(options.db);
+  const lock = await options.db
+    .prepare(`
+      UPDATE sd_worker
+      SET status = 'waking',
+          active_engine = ?,
+          tunnel_url = '',
+          status_message = ?,
+          last_heartbeat_at=0,current_job_id = '',
+          kaggle_status = 'queued',
+          stop_requested = 0,
+          tunnel_requested = ?,
+          session_token_hash = ?,
+          session_started_at = ?,
+          updated_at = ?
+      WHERE id = 'main' AND (status IN ('offline','error')
+       OR (status='waking' AND session_started_at<?)
+       OR (status='starting' AND last_heartbeat_at<?)
+       OR (status IN ('ready','busy','stopping') AND last_heartbeat_at<?))
+    `)
+    .bind(
+      options.config.engine,
+      `已向 Kaggle 推送 ${options.config.engine === "forge" ? "SD WebUI Forge" : "ComfyUI"} GPU 算力任务，正在排队分配显卡…`,
+      options.config.enable_tunnel ? 1 : 0,
+      sessionTokenHash,
+      now,
+      now,
+      now - WAKING_TTL_MS,
+      now - WAKING_TTL_MS,
+      now - HEARTBEAT_TTL_MS,
+    )
+    .run();
+
+  if (!lock.meta.changes) return { ok: false, error: "GPU 已启动或正在唤醒" };
   const pushRes = await pushKaggleWorkerKernel({
     username: creds.username,
     key: creds.key,
@@ -350,38 +408,12 @@ async function triggerKaggleWake(options: {
   if (!pushRes.ok) {
     await options.db
       .prepare(
-        "UPDATE sd_worker SET status = 'error', status_message = ?, kaggle_status = 'error', updated_at = ? WHERE id = 'main'",
+        "UPDATE sd_worker SET status = 'error', status_message = ?, kaggle_status = 'error', session_token_hash='',updated_at = ? WHERE id = 'main' AND session_token_hash=? AND status='waking'",
       )
-      .bind(pushRes.error || "唤醒 Kaggle GPU 失败", now)
+      .bind(pushRes.error || "唤醒 Kaggle GPU 失败", now, sessionTokenHash)
       .run();
     return pushRes;
   }
-
-  await options.db
-    .prepare(`
-      UPDATE sd_worker
-      SET status = 'waking',
-          active_engine = ?,
-          tunnel_url = '',
-          status_message = ?,
-          current_job_id = '',
-          kaggle_status = 'queued',
-          stop_requested = 0,
-          tunnel_requested = ?,
-          session_token_hash = ?,
-          session_started_at = ?,
-          updated_at = ?
-      WHERE id = 'main'
-    `)
-    .bind(
-      options.config.engine,
-      `已向 Kaggle 推送 ${options.config.engine === "forge" ? "SD WebUI Forge" : "ComfyUI"} GPU 算力任务，正在排队分配显卡…`,
-      options.config.enable_tunnel ? 1 : 0,
-      sessionTokenHash,
-      now,
-      now,
-    )
-    .run();
 
   return pushRes;
 }
@@ -402,16 +434,22 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     await ensureSdTables(db);
     const url = new URL(request.url);
     const refreshKaggle = url.searchParams.get("refresh_kaggle") === "1";
-    const limit = clampInt(url.searchParams.get("limit"), 1, 100, 40);
+    const limit = clampInt(url.searchParams.get("limit") ?? 40, 1, 100, 40);
 
-    const adminAuth = verifyAdminPassword(env, request);
-    const isAdmin = adminAuth.configured && adminAuth.valid;
+    const isAdmin = await studioAdmin(db, env, request);
+    const owner = await studioOwner(request);
+    await recoverJobs(db);
 
     const { config, workerRow: initialWorkerRow, d1Secrets } = await readConfigAndWorker(db);
     const creds = getKaggleCredentials(env, d1Secrets);
     let workerRow = initialWorkerRow;
 
-    if (refreshKaggle && creds) {
+    if (
+      refreshKaggle &&
+      creds &&
+      workerRow?.status === "waking" &&
+      Date.now() - workerRow.updated_at > 15000
+    ) {
       const kStatus = await fetchKaggleKernelStatus({
         username: creds.username,
         key: creds.key,
@@ -433,9 +471,9 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
         await db
           .prepare(
-            "UPDATE sd_worker SET kaggle_status = ?, status = ?, status_message = ?, updated_at = ? WHERE id = 'main'",
+            "UPDATE sd_worker SET kaggle_status = ?, status = ?, status_message = ?, updated_at = ? WHERE id = 'main' AND status='waking' AND updated_at=?",
           )
-          .bind(kStatus.status, nextStatus, nextMsg, now)
+          .bind(kStatus.status, nextStatus, nextMsg, now, workerRow.updated_at)
           .run();
 
         const refreshed = await db
@@ -447,15 +485,52 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       }
     }
 
+    if (
+      config.auto_wake &&
+      creds &&
+      !workerRow?.stop_requested &&
+      (workerRow?.status === "ready" || workerRow?.status === "busy") &&
+      computeEffectiveWorkerState(workerRow, false).status === "offline" &&
+      (await db.prepare("SELECT 1 FROM sd_jobs WHERE status='queued' LIMIT 1").first())
+    ) {
+      await triggerKaggleWake({ db, env, request, config, d1Secrets });
+      workerRow = await db.prepare("SELECT * FROM sd_worker WHERE id='main'").first<SdWorkerRow>();
+    }
     const jobsResult = await db
-      .prepare("SELECT * FROM sd_jobs ORDER BY created_at DESC LIMIT ?")
-      .bind(limit)
+      .prepare(
+        "SELECT * FROM sd_jobs WHERE archived=0 AND (visibility='public' OR ?=1) ORDER BY status IN ('queued','running') DESC,created_at DESC LIMIT ?",
+      )
+      .bind(Number(isAdmin), limit)
       .all<SdJobRow>();
 
-    const jobs = (jobsResult.results || []).map(mapJobRow);
+    const jobs = jobsResult.results.map((row) => ({
+      ...mapJobRow(row),
+      mine: !!owner && owner === row.owner_hash,
+      error_message: isAdmin
+        ? row.error_message || ""
+        : row.status === "failed"
+          ? "渲染失败，请联系管理员"
+          : "",
+    }));
     const worker = computeEffectiveWorkerState(workerRow, isAdmin);
+    if (!isAdmin) {
+      worker.status_message = worker.status === "error" ? "算力暂时不可用" : "";
+      worker.loaded_model = "";
+    }
     const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
 
+    if (
+      config.use_gdrive &&
+      gdCreds &&
+      (await db
+        .prepare("SELECT 1 FROM sd_jobs WHERE retry_drive>0 AND retry_drive<=? LIMIT 1")
+        .bind(Date.now())
+        .first())
+    ) {
+      context.waitUntil(
+        retryDrive(db, env, config.gdrive_root_folder_id, d1Secrets).catch(() => undefined),
+      );
+    }
     const kaggleUserHint = (d1Secrets.kaggle_username || env.KAGGLE_USERNAME || "").trim();
     const hasKaggleKey = Boolean((d1Secrets.kaggle_key || env.KAGGLE_KEY || "").trim());
     const bridgeUrlHint = (d1Secrets.gdrive_bridge_url || env.GDRIVE_BRIDGE_URL || "").trim();
@@ -474,7 +549,16 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       gdrive_mode: gdCreds ? gdCreds.mode : "none",
       ...(isAdmin && bridgeUrlHint ? { gdrive_bridge_url_hint: bridgeUrlHint } : {}),
       ...(isAdmin ? { has_gdrive_bridge_secret: hasBridgeSecret } : {}),
-      config,
+      config: isAdmin
+        ? config
+        : {
+            ...config,
+            model_url: "",
+            model_filename: "",
+            kaggle_datasets: "",
+            kaggle_slug: "",
+            gdrive_root_folder_id: "",
+          },
       worker,
       jobs,
       presets: [...SD_MODEL_PRESETS],
@@ -559,10 +643,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const { config, workerRow, d1Secrets } = await readConfigAndWorker(db);
 
     // =========================================================================
-    // 1. 公开生图动作（全员无限制生图）
+    if (action === "login" || action === "logout") return studioLogin(db, env, request, body);
+    const admin = await studioAdmin(db, env, request, body);
+    const owner = await studioOwner(request);
+    const reject = (message: string, status = 409) =>
+      noStoreJsonResponse({ status: "error", message }, status);
+    // 1. 公开生图动作
     // =========================================================================
     if (action === "create_job") {
       const mode: SdJobMode = body.mode === "workflow" ? "workflow" : "txt2img";
+      if (config.paused && !admin) return reject("管理员已暂停接单");
+      if (mode === "workflow" && !admin) return reject("自定义工作流需要管理员权限", 401);
+      const visibility = body.visibility === "private" ? "private" : "public";
+      const lora = String(body.lora || "");
+      if (lora && !config.aux_models.split("\n").includes(`loras/${lora}`))
+        return reject("LoRA 未开放");
       const prompt =
         typeof body.prompt === "string" ? body.prompt.trim().slice(0, MAX_PROMPT_LEN) : "";
       const negativePrompt =
@@ -601,8 +696,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }
       }
 
-      const engine: SdEngine =
-        mode === "workflow" ? "comfyui" : normalizeEngine(body.engine, config.engine);
+      const engine = config.engine;
+      const current = computeEffectiveWorkerState(workerRow, false);
+      if (mode === "workflow" && engine !== "comfyui") return reject("工作流需要 ComfyUI 引擎");
+      if (
+        ["busy", "ready", "starting"].includes(current.status) &&
+        current.active_engine &&
+        current.active_engine !== engine
+      )
+        return reject("切换引擎后请先重启算力");
+      await recoverJobs(db);
       const width = clampDimension(body.width, config.default_width);
       const height = clampDimension(body.height, config.default_height);
       const steps = clampInt(body.steps, 1, 50, config.default_steps);
@@ -621,13 +724,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const now = Date.now();
       const displayPrompt = prompt || "[ComfyUI 自定义工作流]";
 
-      await db
+      const inserted = await db
         .prepare(`
           INSERT INTO sd_jobs (
             id, prompt, negative_prompt, engine, mode, workflow_json,
             width, height, steps, cfg, seed, sampler, nickname,
-            status, progress, progress_text, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, '排队等待 GPU 算力…', ?)
+            status, progress, progress_text, created_at,visibility,owner_hash,lora
+          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, '排队等待 GPU 算力…', ?,?,?,?
+          WHERE (SELECT COUNT(*) FROM sd_jobs WHERE status IN ('queued','running'))<?
+          AND (?=1 OR (SELECT COUNT(*) FROM sd_jobs WHERE status IN ('queued','running') AND owner_hash=?)<?)
         `)
         .bind(
           jobId,
@@ -644,9 +749,17 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           sampler,
           nickname,
           now,
+          visibility,
+          owner,
+          lora,
+          config.queue_limit,
+          Number(admin),
+          owner,
+          config.user_limit,
         )
         .run();
 
+      if (!inserted.meta.changes) return reject("排队数量已达上限，请稍后再试", 429);
       const createdRow = await db
         .prepare("SELECT * FROM sd_jobs WHERE id = ?")
         .bind(jobId)
@@ -657,7 +770,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       let wakeError: string | undefined;
       if (
         config.auto_wake &&
-        effectiveWorker.status === "offline" &&
+        (effectiveWorker.status === "offline" ||
+          (effectiveWorker.status === "error" && now - effectiveWorker.updated_at > 60000)) &&
         getKaggleCredentials(env, d1Secrets)
       ) {
         const wakeRes = await triggerKaggleWake({ db, env, request, config, d1Secrets });
@@ -668,17 +782,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }
       }
 
-      const freshWorker = await db
-        .prepare("SELECT * FROM sd_worker WHERE id = 'main'")
-        .first<SdWorkerRow>();
-
       const resp: SdActionResponse = {
         status: "ok",
         message: autoWoke ? "任务已入队，正在自动唤醒 Kaggle GPU…" : "任务已加入渲染队列",
-        job: createdRow ? mapJobRow(createdRow) : undefined,
-        worker: computeEffectiveWorkerState(freshWorker ?? workerRow, false),
+        job: createdRow && (visibility === "public" || admin) ? mapJobRow(createdRow) : undefined,
+
         auto_woke: autoWoke,
-        ...(wakeError ? { wake_error: wakeError } : {}),
+        ...(wakeError ? { wake_error: admin ? wakeError : "算力暂未启动，请稍后查看队列" } : {}),
       };
       return noStoreJsonResponse(resp);
     }
@@ -688,92 +798,39 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (!jobId) {
         return noStoreJsonResponse({ status: "error", message: "缺少 job_id" }, 400);
       }
-      const adminAuth = verifyAdminPassword(env, request, body);
-      const isAdmin = adminAuth.configured && adminAuth.valid;
-      const now = Date.now();
-
-      const res = isAdmin
-        ? await db
-            .prepare(
-              "UPDATE sd_jobs SET status = 'cancelled', progress_text = '已取消', finished_at = ? WHERE id = ? AND status IN ('queued', 'running')",
-            )
-            .bind(now, jobId)
-            .run()
-        : await db
-            .prepare(
-              "UPDATE sd_jobs SET status = 'cancelled', progress_text = '已取消', finished_at = ? WHERE id = ? AND status = 'queued'",
-            )
-            .bind(now, jobId)
-            .run();
+      const res = await db
+        .prepare(`UPDATE sd_jobs SET status='cancelled',lease='',progress_text='已取消',finished_at=?
+      WHERE id=? AND status IN ('queued','running') AND (?=1 OR (visibility='public' AND owner_hash=? AND owner_hash!=''))`)
+        .bind(Date.now(), jobId, Number(admin), owner)
+        .run();
 
       const changes = Number((res.meta as { changes?: number } | undefined)?.changes ?? 0);
       if (changes === 0) {
-        return noStoreJsonResponse(
-          { status: "error", message: "任务不存在或已开始渲染，无法取消" },
-          409,
-        );
+        return noStoreJsonResponse({ status: "error", message: "任务不可取消或不属于你" }, 409);
       }
-      return noStoreJsonResponse({ status: "ok", message: "已取消排队任务" });
+      return noStoreJsonResponse({ status: "ok", message: "任务已取消" });
     }
 
     if (action === "save_to_gallery") {
+      if (!admin) return reject("仅管理员可以收录作品", 401);
       const jobId = typeof body.job_id === "string" ? body.job_id.trim() : "";
       if (!jobId) {
         return noStoreJsonResponse({ status: "error", message: "缺少 job_id" }, 400);
       }
       const job = await db
-        .prepare("SELECT * FROM sd_jobs WHERE id = ? AND status = 'done'")
+        .prepare(
+          "SELECT * FROM sd_jobs WHERE id = ? AND status = 'done' AND visibility='public' AND archived=0",
+        )
         .bind(jobId)
         .first<SdJobRow>();
       if (!job) {
         return noStoreJsonResponse({ status: "error", message: "未找到已完成的成图" }, 404);
       }
 
-      const chunks: Array<{ index: number; data: unknown }> = [];
-      let totalBytes = Number(job.image_size) || 0;
-      const gdriveId = (job.gdrive_file_id || "").trim();
-
-      if (gdriveId) {
-        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
-        if (!gdCreds) {
-          return noStoreJsonResponse(
-            { status: "error", message: "Google Drive 凭据未配置，无法读取成图" },
-            503,
-          );
-        }
-        const { accessToken } = await getGDriveAccessToken(gdCreds);
-        const driveResp = await fetchGDriveFileStream(accessToken, gdriveId);
-        const bytes = new Uint8Array(await driveResp.arrayBuffer());
-        totalBytes = bytes.byteLength;
-        const count = Math.ceil(bytes.byteLength / GALLERY_CHUNK_BYTES);
-        for (let i = 0; i < count; i++) {
-          chunks.push({
-            index: i,
-            data: bytes.slice(
-              i * GALLERY_CHUNK_BYTES,
-              Math.min(bytes.byteLength, (i + 1) * GALLERY_CHUNK_BYTES),
-            ),
-          });
-        }
-      } else {
-        const blobs = await db
-          .prepare(
-            "SELECT chunk_index, data FROM sd_image_blobs WHERE job_id = ? ORDER BY chunk_index ASC",
-          )
-          .bind(jobId)
-          .all<{ chunk_index: number; data: unknown }>();
-        for (const blob of blobs.results || []) {
-          chunks.push({ index: blob.chunk_index, data: blob.data });
-        }
-      }
-
-      if (!chunks.length) {
-        return noStoreJsonResponse({ status: "error", message: "图片数据不存在" }, 404);
-      }
-
       await ensureGalleryTables(db);
-      const mediaId = `med_sd_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
+      const mediaId = `med_${job.id}`;
       const now = Date.now();
+      const totalBytes = job.image_size;
       const title = job.prompt.slice(0, 48) || "AI 画室作品";
       const desc = `AI 画室 · ${job.engine === "forge" ? "SD Forge" : "ComfyUI"} · ${job.model_used || "SDXL"} · ${job.steps} 步 · Seed ${job.actual_seed ?? job.seed}`;
 
@@ -783,7 +840,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             id, kind, title, album, description, visibility, storage_tier,
             mime_type, file_size, width, height, duration, asset_url, asset_id,
             chunks_json, has_thumb, poster_url, downloads, created_at, updated_at
-          ) VALUES (?, 'photo', ?, 'AI 画室', ?, 'public', 'cf_d1', ?, ?, ?, ?, 0, '', NULL, '[]', 0, '', 0, ?, ?)
+          ) SELECT ?, 'photo', ?, 'AI 画室', ?, 'public', 'studio', ?, ?, ?, ?, 0, id, NULL, '[]', 0, '', 0, ?, ?
+          FROM sd_jobs WHERE id=? AND visibility='public' AND archived=0 ON CONFLICT(id) DO NOTHING
         `)
         .bind(
           mediaId,
@@ -795,15 +853,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           Number(job.height) || 768,
           now,
           now,
+          jobId,
         )
         .run();
-
-      for (const chunk of chunks) {
-        await db
-          .prepare("INSERT INTO media_blobs (media_id, chunk_index, data) VALUES (?, ?, ?)")
-          .bind(mediaId, chunk.index, chunk.data)
-          .run();
-      }
 
       return noStoreJsonResponse({
         status: "ok",
@@ -820,7 +872,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       action === "worker_claim" ||
       action === "worker_progress" ||
       action === "worker_fail" ||
-      action === "worker_gdrive_token"
+      action === "worker_models"
     ) {
       const authed = await verifyWorkerToken(
         request,
@@ -828,6 +880,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         workerRow?.session_token_hash || "",
         body,
       );
+      if (
+        workerRow?.session_token_hash &&
+        (Date.now() - workerRow.session_started_at > 13 * 3600000 ||
+          computeEffectiveWorkerState(workerRow, false).status === "offline" ||
+          workerRow.status === "error")
+      )
+        return reject("算力会话已过期", 401);
       if (!authed) {
         return noStoreJsonResponse({ status: "error", message: "Worker 通信令牌无效" }, 401);
       }
@@ -835,23 +894,48 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const now = Date.now();
       const modelSpec = resolveModelSpec(config);
 
-      if (action === "worker_gdrive_token") {
-        if (!config.use_gdrive) {
-          return noStoreJsonResponse({ status: "ok", enabled: false });
+      if (action === "worker_models") {
+        const creds =
+          config.use_gdrive && getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
+        if (!creds) return noStoreJsonResponse({ status: "ok", enabled: false });
+        const { accessToken } = await getGDriveAccessToken(creds);
+        const folders = await ensureGDriveStudioFolders(accessToken, creds.rootFolderId);
+        if (body.operation === "cache") {
+          if (body.name !== modelSpec.filename || !modelSpec.url) return reject("模型不匹配");
+          const init = await fetch(
+            "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+                "X-Upload-Content-Type": "application/octet-stream",
+                "X-Upload-Content-Length": String(body.size),
+              },
+              body: JSON.stringify({ name: modelSpec.filename, parents: [folders.checkpoints] }),
+            },
+          );
+          if (!init.ok) return reject("模型缓存初始化失败", 502);
+          return noStoreJsonResponse({ status: "ok", url: init.headers.get("Location") });
         }
-        const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
-        if (!gdCreds) {
-          return noStoreJsonResponse({ status: "ok", enabled: false });
+        const folder =
+          body.folder === "loras" || body.folder === "vae" ? body.folder : "checkpoints";
+        const files = (await listGDriveFolderFiles(accessToken, folders[folder])).filter(
+          (f) =>
+            /^[^/\\]+\.safetensors$/i.test(f.name) &&
+            (folder === "checkpoints"
+              ? f.name.toLowerCase() === modelSpec.filename.toLowerCase()
+              : config.aux_models.split("\n").includes(`${folder}/${f.name}`)),
+        );
+        if (body.file_id) {
+          const file = files.find((f) => f.id === body.file_id);
+          if (!file) return reject("模型不存在", 404);
+          const upstream = await fetchGDriveFileStream(accessToken, file.id);
+          return new Response(upstream.body, {
+            headers: { "Cache-Control": "no-store", "Content-Length": String(file.size) },
+          });
         }
-        const { accessToken, expiresInSec } = await getGDriveAccessToken(gdCreds);
-        const folders = await ensureGDriveStudioFolders(accessToken, gdCreds.rootFolderId);
-        return noStoreJsonResponse({
-          status: "ok",
-          enabled: true,
-          access_token: accessToken,
-          expires_in_sec: expiresInSec,
-          folders,
-        });
+        return noStoreJsonResponse({ status: "ok", enabled: true, files });
       }
 
       if (action === "worker_heartbeat") {
@@ -875,7 +959,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         await db
           .prepare(`
             UPDATE sd_worker
-            SET status = ?,
+            SET gpu_count=?,online_ms=CASE WHEN week=? THEN online_ms ELSE 0 END+
+              CASE WHEN ?-last_heartbeat_at BETWEEN 0 AND 95000 AND status!='offline' THEN ?-last_heartbeat_at ELSE 0 END,
+                week=?, session_token_hash=CASE WHEN ? IN ('offline','error') THEN '' ELSE session_token_hash END,
+                status = ?,
                 active_engine = ?,
                 gpu_name = ?,
                 vram_used_mb = ?,
@@ -888,9 +975,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 stop_requested = CASE WHEN ? = 'offline' THEN 0 ELSE stop_requested END,
                 last_heartbeat_at = ?,
                 updated_at = ?
-            WHERE id = 'main'
+            WHERE id = 'main' AND session_token_hash=?
           `)
           .bind(
+            clampInt(body.gpu_count, 1, 2, 1),
+            weekStart(),
+            now,
+            now,
+            weekStart(),
+            nextStatus,
             nextStatus,
             activeEngine,
             gpuName,
@@ -904,6 +997,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             nextStatus,
             now,
             now,
+            workerRow?.session_token_hash || "",
           )
           .run();
 
@@ -932,117 +1026,102 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           });
         }
 
-        const nextJob = await db
-          .prepare("SELECT * FROM sd_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1")
+        await recoverJobs(db);
+        const slot = clampInt(body.slot, 0, 1, 0);
+        if (slot >= (workerRow?.gpu_count || 1))
+          return noStoreJsonResponse({ status: "ok", job: null });
+        const lease = crypto.randomUUID();
+        const job = await db
+          .prepare(`UPDATE sd_jobs SET status='running',lease=?,slot=?,attempts=attempts+1,
+          progress=5,progress_text='GPU 开始渲染…',started_at=?,last_progress=?
+          WHERE id=(SELECT id FROM sd_jobs WHERE status='queued' AND engine=?
+          ORDER BY created_at,rowid LIMIT 1)
+          AND NOT EXISTS(SELECT 1 FROM sd_jobs WHERE status='running' AND slot=?)
+          AND EXISTS(SELECT 1 FROM sd_worker WHERE id='main' AND session_token_hash=? AND stop_requested=0 AND status IN ('busy','ready'))
+          RETURNING *`)
+          .bind(
+            lease,
+            slot,
+            now,
+            now,
+            workerRow?.active_engine || config.engine,
+            slot,
+            workerRow?.session_token_hash || "",
+          )
           .first<SdJobRow>();
-
-        if (!nextJob) {
-          return noStoreJsonResponse({
-            status: "ok",
-            job: null,
-            stop_requested: false,
-            tunnel_requested: tunnelRequested,
-            config,
-            model: modelSpec,
-          });
-        }
-
-        await db
-          .prepare(
-            "UPDATE sd_jobs SET status = 'running', progress = 5, progress_text = 'GPU 开始渲染…', started_at = ? WHERE id = ? AND status = 'queued'",
-          )
-          .bind(now, nextJob.id)
-          .run();
-
-        await db
-          .prepare(
-            "UPDATE sd_worker SET status = 'busy', current_job_id = ?, last_heartbeat_at = ?, updated_at = ? WHERE id = 'main'",
-          )
-          .bind(nextJob.id, now, now)
-          .run();
-
         return noStoreJsonResponse({
           status: "ok",
-          job: {
-            ...mapJobRow({ ...nextJob, status: "running", progress: 5, started_at: now }),
-            workflow_json: nextJob.workflow_json || "",
-          },
+          job: job ? { ...mapJobRow(job), lease, workflow_json: job.workflow_json } : null,
           stop_requested: false,
           tunnel_requested: tunnelRequested,
-          config,
-          model: modelSpec,
         });
       }
 
-      if (action === "worker_progress") {
-        const jobId = typeof body.job_id === "string" ? body.job_id.trim() : "";
-        if (!jobId) {
-          return noStoreJsonResponse({ status: "error", message: "缺少 job_id" }, 400);
-        }
-        const progress = clampInt(body.progress, 0, 99, 0);
-        const progressText =
-          typeof body.progress_text === "string" ? body.progress_text.slice(0, 120) : "";
+      const jobId = String(body.job_id || "");
+      const lease = String(body.lease || "");
+      if (!lease) return reject("任务凭据已过期");
+      const updated =
+        action === "worker_progress"
+          ? await db
+              .prepare(
+                "UPDATE sd_jobs SET progress=?,progress_text=?,last_progress=? WHERE id=? AND status='running' AND lease=?",
+              )
+              .bind(
+                clampInt(body.progress, 0, 99, 0),
+                String(body.progress_text || "").slice(0, 120),
+                now,
+                jobId,
+                lease,
+              )
+              .run()
+          : await db
+              .prepare(`UPDATE sd_jobs SET status=CASE WHEN attempts<2 THEN 'queued' ELSE 'failed' END,
+          error_message=CASE WHEN attempts<2 THEN '' ELSE ? END,progress_text='渲染失败',progress=0,lease='',slot=NULL,
+          finished_at=CASE WHEN attempts<2 THEN NULL ELSE ? END WHERE id=? AND status='running' AND lease=?`)
+              .bind(String(body.error_message || "渲染失败").slice(0, 500), now, jobId, lease)
+              .run();
+      return noStoreJsonResponse({ status: "ok", cancelled: !updated.meta.changes });
+    }
 
-        await db
-          .prepare(
-            "UPDATE sd_jobs SET progress = ?, progress_text = ? WHERE id = ? AND status = 'running'",
-          )
-          .bind(progress, progressText, jobId)
+    if (action === "delete_job" || action === "set_visibility") {
+      const id = String(body.job_id || "");
+      await ensureGalleryTables(db);
+      if (action === "set_visibility") {
+        if (!admin) return reject("需要管理员密码", 401);
+        const result = await db
+          .prepare(`UPDATE sd_jobs SET visibility=? WHERE id=? AND archived=0 AND NOT EXISTS
+          (SELECT 1 FROM media_items WHERE storage_tier='studio' AND asset_url=?)`)
+          .bind(body.visibility === "private" ? "private" : "public", id, id)
           .run();
-
-        await db
-          .prepare("UPDATE sd_worker SET last_heartbeat_at = ?, updated_at = ? WHERE id = 'main'")
-          .bind(now, now)
-          .run();
-
-        return noStoreJsonResponse({ status: "ok" });
+        if (!result.meta.changes) return reject("作品已收录，请先从视界画廊移除");
+        return noStoreJsonResponse({ status: "ok", message: "可见性已更新" });
       }
-
-      if (action === "worker_fail") {
-        const jobId = typeof body.job_id === "string" ? body.job_id.trim() : "";
-        if (!jobId) {
-          return noStoreJsonResponse({ status: "error", message: "缺少 job_id" }, 400);
-        }
-        const errorMsg =
-          typeof body.error_message === "string"
-            ? body.error_message.slice(0, 500)
-            : "渲染失败，请检查模型或参数";
-
+      const existing = await db
+        .prepare(`UPDATE sd_jobs SET archived=1 WHERE id=? AND status NOT IN ('running','queued')
+        AND (?=1 OR (visibility='public' AND owner_hash=? AND owner_hash!='')) RETURNING gdrive_file_id,gdrive_meta_id`)
+        .bind(id, Number(admin), owner)
+        .first<{ gdrive_file_id: string; gdrive_meta_id: string }>();
+      if (!existing) return reject("无法删除此作品", 403);
+      if (
         await db
-          .prepare(
-            "UPDATE sd_jobs SET status = 'failed', error_message = ?, progress_text = '渲染失败', finished_at = ? WHERE id = ?",
-          )
-          .bind(errorMsg, now, jobId)
-          .run();
-
-        await db
-          .prepare(
-            "UPDATE sd_worker SET status = 'ready', current_job_id = '', last_heartbeat_at = ?, updated_at = ? WHERE id = 'main'",
-          )
-          .bind(now, now)
-          .run();
-
-        return noStoreJsonResponse({ status: "ok" });
+          .prepare("SELECT 1 FROM media_items WHERE storage_tier='studio' AND asset_url=?")
+          .bind(id)
+          .first()
+      )
+        return noStoreJsonResponse({ status: "ok", message: "已移出画室，画廊仍保留原图" });
+      try {
+        await removeStudioAsset(db, env, id);
+      } catch {
+        await db.prepare("UPDATE sd_jobs SET archived=0 WHERE id=?").bind(id).run();
+        return reject("删除失败，请检查存储连接后重试", 502);
       }
+      return noStoreJsonResponse({ status: "ok", message: "作品已删除" });
     }
 
     // =========================================================================
     // 3. 管理员配置与算力管控动作（必须校验 ADMIN_PASSWORD）
     // =========================================================================
-    const adminAuth = verifyAdminPassword(env, request, body);
-    if (!adminAuth.configured) {
-      return noStoreJsonResponse(
-        { status: "error", message: "服务端尚未配置 ADMIN_PASSWORD 环境变量" },
-        503,
-      );
-    }
-    if (!adminAuth.valid) {
-      return noStoreJsonResponse(
-        { status: "error", message: "修改配置或管控算力需要管理员密码" },
-        401,
-      );
-    }
-
+    if (!admin) return reject("需要管理员密码", 401);
     if (action === "gdrive_status") {
       const rootOverride =
         typeof body.gdrive_root_folder_id === "string" && body.gdrive_root_folder_id.trim()
@@ -1085,6 +1164,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (action === "update_config") {
       const now = Date.now();
       const nextEngine = normalizeEngine(body.engine, config.engine);
+      if (
+        nextEngine !== config.engine &&
+        (await db
+          .prepare("SELECT 1 FROM sd_jobs WHERE status IN ('queued','running') LIMIT 1")
+          .first())
+      )
+        return reject("请先完成或取消现有队列再切换引擎");
       const nextPreset: SdModelPresetId = isValidPresetId(body.model_preset)
         ? body.model_preset
         : config.model_preset;
@@ -1108,6 +1194,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         typeof body.gdrive_root_folder_id === "string" && body.gdrive_root_folder_id.trim()
           ? body.gdrive_root_folder_id.trim().slice(0, 120)
           : config.gdrive_root_folder_id;
+      if (nextModelFilename && !/^[^/\\]+\.safetensors$/i.test(nextModelFilename))
+        return reject("请输入有效的模型文件名");
       const nextEnableTunnel =
         typeof body.enable_tunnel === "boolean" ? body.enable_tunnel : config.enable_tunnel;
       const nextIdleTimeout = clampInt(body.idle_timeout_min, 5, 120, config.idle_timeout_min);
@@ -1176,6 +1264,24 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         .bind(nextEnableTunnel ? 1 : 0, now)
         .run();
 
+      const aux = String(body.aux_models ?? config.aux_models)
+        .split(/[\n,]+/)
+        .map((v) => v.trim())
+        .filter((v) => /^(loras|vae)\/[^/\\<>:]+\.safetensors$/i.test(v))
+        .slice(0, 32)
+        .join("\n");
+      await db
+        .prepare(
+          "UPDATE sd_config SET paused=?,user_limit=?,queue_limit=?,max_gpus=?,aux_models=? WHERE id='main'",
+        )
+        .bind(
+          Number(body.paused ?? config.paused),
+          clampInt(body.user_limit, 1, 20, config.user_limit),
+          clampInt(body.queue_limit, 1, 80, config.queue_limit),
+          clampInt(body.max_gpus, 1, 2, config.max_gpus),
+          aux,
+        )
+        .run();
       const updated = await readConfigAndWorker(db);
       return noStoreJsonResponse({
         status: "ok",
@@ -1186,6 +1292,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
 
     if (action === "wake_worker") {
+      if (body.engine && body.engine !== config.engine) return reject("请先保存引擎配置，再唤醒");
       let targetConfig = config;
       if (
         body.engine === "comfyui" ||
@@ -1271,40 +1378,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         config: fresh.config,
         worker: computeEffectiveWorkerState(fresh.workerRow, true),
       });
-    }
-
-    if (action === "delete_job") {
-      const jobId = typeof body.job_id === "string" ? body.job_id.trim() : "";
-      if (!jobId) {
-        return noStoreJsonResponse({ status: "error", message: "缺少 job_id" }, 400);
-      }
-      const existing = await db
-        .prepare("SELECT gdrive_file_id, gdrive_meta_id FROM sd_jobs WHERE id = ?")
-        .bind(jobId)
-        .first<{ gdrive_file_id?: string; gdrive_meta_id?: string }>();
-
-      const gdCreds = getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
-      if (gdCreds && (existing?.gdrive_file_id || existing?.gdrive_meta_id)) {
-        try {
-          const { accessToken } = await getGDriveAccessToken(gdCreds);
-          await Promise.all([
-            existing.gdrive_file_id
-              ? deleteGDriveFile(accessToken, existing.gdrive_file_id)
-              : Promise.resolve(),
-            existing.gdrive_meta_id
-              ? deleteGDriveFile(accessToken, existing.gdrive_meta_id)
-              : Promise.resolve(),
-          ]);
-        } catch {
-          // best-effort Drive cleanup
-        }
-      }
-
-      await Promise.all([
-        db.prepare("DELETE FROM sd_image_blobs WHERE job_id = ?").bind(jobId).run(),
-        db.prepare("DELETE FROM sd_jobs WHERE id = ?").bind(jobId).run(),
-      ]);
-      return noStoreJsonResponse({ status: "ok", message: "作品记录已删除" });
     }
 
     if (action === "clear_failed") {

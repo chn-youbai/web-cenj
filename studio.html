@@ -75,7 +75,7 @@
           <h2>创作指令</h2>
           <div class="sd-mode-tabs" id="modeTabs" role="tablist" aria-label="创作模式">
             <button type="button" class="sd-seg active" data-mode="txt2img">快捷生图</button>
-            <button type="button" class="sd-seg" data-mode="workflow">ComfyUI JSON</button>
+            <button type="button" class="sd-seg" data-mode="workflow" hidden>ComfyUI JSON</button>
           </div>
         </div>
 
@@ -197,13 +197,23 @@
             <input id="nicknameInput" type="text" class="sd-input" maxlength="24" placeholder="访客">
           </div>
 
+          <div class="sd-field" id="loraField" hidden>
+            <label for="sdLora">LoRA 风格</label>
+            <select id="sdLora" class="sd-select"><option value="">不使用</option></select>
+          </div>
+          <fieldset class="sd-visibility">
+            <legend>作品可见性</legend>
+            <label><input type="radio" name="visibility" value="public" checked> 公开</label>
+            <label><input type="radio" name="visibility" value="private"> 私密 · 仅管理员可见</label>
+            <p class="sd-form-note" id="privacyHint" hidden>提交后，只有通过管理员密码验证才能查看任务和原图。</p>
+          </fieldset>
           <button type="submit" class="sd-submit-btn" id="btnSubmitJob">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3l1.9 4.7L18.5 9.5l-4.6 1.8L12 16l-1.9-4.7L5.5 9.5l4.6-1.8L12 3z"/>
             </svg>
             <span id="btnSubmitJobText">立即生成图像</span>
           </button>
-          <p class="sd-form-note">全员免密开放生图；首次唤醒 Kaggle GPU 需约 2–4 分钟冷启动，完成后单张出图仅需数秒。</p>
+          <p class="sd-form-note">文生图免密开放。首次启动需要等待 GPU 分配和模型加载。</p>
         </form>
       </aside>
 
@@ -313,11 +323,20 @@
           </div>
           <div class="sd-field">
             <label for="cfgIdleTimeout">空闲自动休眠（分钟）</label>
-            <input id="cfgIdleTimeout" type="number" class="sd-input sd-mono" min="5" max="120" value="15">
+            <input id="cfgIdleTimeout" type="number" class="sd-input sd-mono" min="5" max="120" value="10">
           </div>
         </div>
 
         <div class="sd-field">
+          <label for="cfgGPU">并行显卡上限（重启算力生效）</label>
+          <select class="sd-select" id="cfgGPU"><option value="2">自动 · 最多 2 张</option><option value="1">单卡</option></select>
+          <label for="cfgAux">启动时加载的模型，每行一个，仅支持 safetensors</label>
+          <textarea id="cfgAux" class="sd-input" rows="3" placeholder="loras/style.safetensors&#10;vae/example.safetensors"></textarea>
+          <label for="cfgUserLimit">每个浏览器最多排队（含运行中）</label>
+          <input class="sd-input" id="cfgUserLimit" type="number" min="1" max="20" value="5">
+          <label for="cfgQueueLimit">全站队列上限</label>
+          <input class="sd-input" id="cfgQueueLimit" type="number" min="1" max="80" value="20">
+          <label><input type="checkbox" id="cfgPaused"> 暂停访客提交新任务</label>
           <label for="cfgKaggleDatasets">挂载 Kaggle Datasets（可选，多条用逗号分隔，实现 0 秒加载本地底模）</label>
           <input id="cfgKaggleDatasets" type="text" class="sd-input sd-mono" placeholder="例如：youbai443/sdxl-turbo-ckpt">
         </div>
@@ -334,7 +353,7 @@
         <div class="sd-switches">
           <div class="sd-label-row">
             <strong>手机免进 Cloudflare 后台 · 凭据配置（存 D1，留空保留原值）</strong>
-            <button type="button" class="sd-chip" id="btnCopyBridgeScript">生成密钥并复制 15 行脚本</button>
+            <button type="button" class="sd-chip" id="btnCopyBridgeScript">生成密钥并复制 POST 脚本</button>
           </div>
           <div class="sd-grid-2">
             <div class="sd-field">
@@ -417,6 +436,7 @@
           <button type="button" class="sd-btn sd-btn-ink" id="btnLbReuse">复用参数再画</button>
           <a class="sd-btn sd-btn-ghost" id="btnLbDownload" href="#" download>下载原图</a>
           <button type="button" class="sd-btn sd-btn-ghost" id="btnLbSaveGallery">存入视界画廊</button>
+          <button type="button" class="sd-btn sd-btn-ghost" id="btnVisibility" hidden>修改可见性</button>
           <button type="button" class="sd-btn sd-btn-danger" id="btnLbDelete" hidden>删除作品</button>
         </div>
       </div>
