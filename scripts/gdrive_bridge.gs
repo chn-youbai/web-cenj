@@ -29,3 +29,7 @@ function doPost(e) {
     }),
   ).setMimeType(ContentService.MimeType.JSON);
 }
+
+function doGet(e) {
+  return doPost(e);
+}

@@ -79,6 +79,35 @@ class WorkerTests(unittest.TestCase):
             interrupt.assert_called_once_with("comfyui", 1)
             upload.assert_not_called()
 
+    def test_ensure_forge_python_uses_py310_venv_on_py313(self):
+        import tempfile
+
+        state = worker.WorkerState()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if "venv" in cmd:
+                    py_bin = tmp_path / "forge-venv" / "bin" / "python"
+                    py_bin.parent.mkdir(parents=True, exist_ok=True)
+                    py_bin.write_text("", encoding="utf-8")
+
+            with (
+                patch.object(worker, "WORK_DIR", tmp_path),
+                patch.object(worker.sys, "version_info", (3, 13, 16)),
+                patch.object(worker, "run_cmd", side_effect=fake_run),
+            ):
+                py_path = worker.ensure_forge_python(state)
+                self.assertEqual(py_path, str(tmp_path / "forge-venv" / "bin" / "python"))
+                self.assertTrue((tmp_path / "forge-venv" / ".forge_py310_ready").exists())
+                self.assertTrue(any("3.10" in c for c in calls))
+                # Second call reuses existing venv without running commands
+                calls.clear()
+                self.assertEqual(worker.ensure_forge_python(state), py_path)
+                self.assertEqual(calls, [])
+
 
 class TunnelTests(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_requires_auth_and_forwards_websocket(self):

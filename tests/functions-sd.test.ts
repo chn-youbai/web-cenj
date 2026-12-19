@@ -2,7 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { SdActionResponse, SdStatusResponse } from "@shared/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../functions/_lib/env";
-import { clearGDriveCaches } from "../functions/_lib/gdrive";
+import { clearGDriveCaches, getGDriveAccessToken } from "../functions/_lib/gdrive";
 import {
   buildKaggleBootstrapScript,
   normalizeKaggleSlug,
@@ -696,5 +696,28 @@ describe("Studio queue and access", () => {
     await retryDrive(env.DB!, env, "root", {});
     expect((await status(env)).jobs[0]?.storage_backend).toBe("gdrive");
     expect(sqlite.prepare("SELECT * FROM sd_image_blobs").all()).toHaveLength(0);
+  });
+  it("falls back to GET when a legacy Apps Script bridge only implements doGet", async () => {
+    clearGDriveCaches();
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const target = String(input);
+      if (init?.method === "POST") {
+        return new Response("<html>Script function not found: doPost</html>", { status: 405 });
+      }
+      expect(target).toContain("secret=legacy_secret_123");
+      return new Response(
+        JSON.stringify({ ok: true, access_token: "ya29.legacy-get-token", expires_in: 3300 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await getGDriveAccessToken({
+      mode: "bridge",
+      bridgeUrl: "https://script.google.com/macros/s/legacy-bridge/exec",
+      bridgeSecret: "legacy_secret_123",
+      rootFolderId: "root",
+    });
+    expect(res.accessToken).toBe("ya29.legacy-get-token");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

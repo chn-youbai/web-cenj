@@ -92,34 +92,69 @@ export async function getGDriveAccessToken(
   }
 
   if (creds.mode === "bridge") {
-    const u = new URL(creds.bridgeUrl);
+    const parseBridgeResponse = async (resp: Response) => {
+      const text = await resp.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      } catch {
+        // non-json response (e.g., Google Access Denied or doPost-not-found HTML)
+      }
+      return { status: resp.status, ok: resp.ok, data, text };
+    };
 
-    const resp = await fetch(u.toString(), {
-      method: "POST",
-      body: new URLSearchParams({ secret: creds.bridgeSecret }).toString(),
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      redirect: "follow",
-    });
-    const text = await resp.text();
-    let data: Record<string, unknown> = {};
-    try {
-      data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    } catch {
-      // non-json response (e.g. Google login page if not deployed as "Anyone")
+    const u = new URL(creds.bridgeUrl);
+    let res = await parseBridgeResponse(
+      await fetch(u.toString(), {
+        method: "POST",
+        body: new URLSearchParams({ secret: creds.bridgeSecret }).toString(),
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        redirect: "follow",
+      }),
+    );
+
+    // 兼容旧版仅部署了 doGet(e) 的 Apps Script（POST 返回 405 或非 JSON 错误页时自动回退 GET）
+    const isExplicitAuthFail = res.data.ok === false && res.data.error === "unauthorized";
+    const postSucceeded =
+      res.ok && res.data.ok === true && typeof res.data.access_token === "string";
+    if (!postSucceeded && !isExplicitAuthFail && res.status !== 401 && res.status !== 403) {
+      const getUrl = new URL(creds.bridgeUrl);
+      getUrl.searchParams.set("secret", creds.bridgeSecret);
+      const fallbackRes = await parseBridgeResponse(
+        await fetch(getUrl.toString(), {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          redirect: "follow",
+        }),
+      );
+      if (
+        (fallbackRes.ok &&
+          fallbackRes.data.ok === true &&
+          typeof fallbackRes.data.access_token === "string") ||
+        fallbackRes.data.error
+      ) {
+        res = fallbackRes;
+      }
     }
-    if (!resp.ok || data.ok !== true || typeof data.access_token !== "string") {
+
+    if (!res.ok || res.data.ok !== true || typeof res.data.access_token !== "string") {
       const errDetail =
-        (typeof data.error === "string" && data.error) ||
-        `Apps Script 返回 HTTP ${resp.status}（请确认部署权限为「任何人 / Anyone」且密钥一致）`;
+        (typeof res.data.error === "string" && res.data.error) ||
+        (res.status === 401 || res.status === 403
+          ? `Apps Script 返回 HTTP ${res.status}（请在 script.google.com 确认「谁可以访问」为「任何人 / Anyone」）`
+          : `Apps Script 返回 HTTP ${res.status}（请确认部署权限为「任何人 / Anyone」且密钥一致）`);
       throw new Error(`Google Drive 令牌桥获取失败: ${errDetail}`);
     }
-    const expiresIn = Math.max(300, Number(data.expires_in) || 3300);
+    const expiresIn = Math.max(300, Number(res.data.expires_in) || 3300);
     cachedToken = {
       cacheKey,
-      accessToken: data.access_token,
+      accessToken: res.data.access_token,
       expiresAt: now + expiresIn * 1000,
     };
-    return { accessToken: data.access_token, expiresInSec: expiresIn };
+    return { accessToken: res.data.access_token, expiresInSec: expiresIn };
   }
 
   const form = new URLSearchParams({

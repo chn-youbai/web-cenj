@@ -728,6 +728,7 @@ function buildAppsScriptSnippet(secret: string): string {
     "    expires_in: 3300",
     "  })).setMimeType(ContentService.MimeType.JSON);",
     "}",
+    "function doGet(e) { return doPost(e); }",
   ].join("\n");
 }
 

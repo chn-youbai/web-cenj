@@ -463,8 +463,9 @@ class TunnelManager:
             log(f"Starting Cloudflare Quick Tunnel for 127.0.0.1:{port}")
             if self.gateway_port is None:
                 try:
+                    ensure_aiohttp()
                     self.gateway_port = start_gateway(port, self.key, self.last_activity)
-                except (ImportError, OSError, RuntimeError) as exc:
+                except (ImportError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     log(f"Tunnel closed because authentication gateway is unavailable: {exc}")
                     return
             self.target_port = port
@@ -711,6 +712,71 @@ def wait_engine(url: str, timeout_sec: int, proc: subprocess.Popen[Any]) -> None
         raise
 
 
+def ensure_aiohttp() -> None:
+    try:
+        import aiohttp  # noqa: F401
+    except ImportError:
+        run_cmd([sys.executable, "-m", "pip", "install", "-q", "--prefer-binary", "aiohttp"])
+
+
+def ensure_forge_python(state: WorkerState) -> str:
+    """Kaggle 2026 镜像已升级 Python 3.13，SD WebUI Forge 需 Python 3.10 独立环境以兼容 CLIP/Gradio。"""
+    if sys.version_info < (3, 12):
+        return sys.executable
+
+    venv_dir = WORK_DIR / "forge-venv"
+    venv_py = venv_dir / "bin" / "python"
+    ready_flag = venv_dir / ".forge_py310_ready"
+    if venv_py.exists() and ready_flag.exists():
+        return str(venv_py)
+
+    state.set(status_message="检测到 Python 3.13，正在为 SD Forge 准备 Python 3.10 兼容环境…")
+    run_cmd([sys.executable, "-m", "pip", "install", "-q", "--prefer-binary", "uv"])
+    uv_cmd = [sys.executable, "-m", "uv"]
+    run_cmd([*uv_cmd, "venv", "--python", "3.10", "--seed", str(venv_dir)])
+
+    state.set(status_message="正在为 SD Forge Python 3.10 环境安装 CUDA PyTorch 与 CLIP…")
+    run_cmd(
+        [
+            *uv_cmd,
+            "pip",
+            "install",
+            "--python",
+            str(venv_py),
+            "setuptools<70",
+            "wheel",
+            "packaging",
+        ]
+    )
+    run_cmd(
+        [
+            *uv_cmd,
+            "pip",
+            "install",
+            "--python",
+            str(venv_py),
+            "--index-url",
+            "https://download.pytorch.org/whl/cu121",
+            "torch==2.3.1",
+            "torchvision==0.18.1",
+        ]
+    )
+    run_cmd(
+        [
+            *uv_cmd,
+            "pip",
+            "install",
+            "--python",
+            str(venv_py),
+            "--no-build-isolation",
+            "https://github.com/openai/CLIP/archive/d50d76daa670286dd6cacf3bcd80b5e4823fc8e1.zip",
+        ]
+    )
+    ready_flag.write_text("ok", encoding="utf-8")
+    log(f"SD WebUI Forge Python 3.10 venv ready: {venv_py}")
+    return str(venv_py)
+
+
 def start_comfyui(
     model_path: Path,
     loras: list[Path],
@@ -746,7 +812,12 @@ def start_comfyui(
             filtered_lines.append(line)
         filtered_req = WORK_DIR / "comfy_req_filtered.txt"
         filtered_req.write_text("\n".join(filtered_lines) + "\n", encoding="utf-8")
-        run_cmd([sys.executable, "-m", "pip", "install", "-q", "-r", str(filtered_req)])
+        run_cmd(
+            [sys.executable, "-m", "pip", "install", "-q", "--prefer-binary", "-r", str(filtered_req)]
+        )
+
+    for sub in (f"output-{slot}", f"temp-{slot}", f"user-{slot}"):
+        (WORK_DIR / sub).mkdir(parents=True, exist_ok=True)
 
     symlink_force(model_path, COMFY_DIR / "models" / "checkpoints" / model_path.name)
     for p in loras:
@@ -802,6 +873,7 @@ def start_forge(
             ]
         )
 
+    forge_py = ensure_forge_python(state)
     symlink_force(model_path, FORGE_DIR / "models" / "Stable-diffusion" / model_path.name)
     for p in loras:
         symlink_force(p, FORGE_DIR / "models" / "Lora" / p.name)
@@ -811,12 +883,15 @@ def start_forge(
     state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
     env = engine_env(slot)
     env["TORCH_COMMAND"] = "echo skip_torch_reinstall"
+    env["PIP_NO_BUILD_ISOLATION"] = "1"
+    skip_install = " --skip-install" if slot > 0 else ""
     env["COMMANDLINE_ARGS"] = (
-        f"--port {FORGE_PORT + slot} --api --skip-torch-cuda-test --data-dir {WORK_DIR}/forge-{slot} --models-dir {FORGE_DIR}/models "
-        "--skip-version-check --no-download-sd-model"
+        f"--port {FORGE_PORT + slot} --api --skip-torch-cuda-test --skip-python-version-check "
+        f"--data-dir {WORK_DIR}/forge-{slot} --models-dir {FORGE_DIR}/models "
+        f"--skip-version-check --no-download-sd-model{skip_install}"
     )
     proc = subprocess.Popen(
-        [sys.executable, "launch.py"],
+        [forge_py, "launch.py"],
         cwd=str(FORGE_DIR),
         env=env,
     )
