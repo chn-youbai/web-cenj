@@ -1294,6 +1294,10 @@ def send_heartbeat(api: ApiClient, state: WorkerState) -> dict[str, Any] | None:
                 idle_timeout_min=int(cfg.get("idle_timeout_min") or 15),
             )
             return resp
+    except urllib.error.HTTPError as exc:
+        log(f"Heartbeat error: {exc}")
+        if exc.code == 401:
+            state.set(stop_requested=True)
     except (OSError, HTTPException, ValueError, RuntimeError) as exc:
         log(f"Heartbeat error: {exc}")
     return None
@@ -1377,6 +1381,9 @@ def main() -> None:
     init_resp = send_heartbeat(api, state)
     if not init_resp:
         raise SystemExit("Unable to reach Web-Cenj /api/sd or invalid worker token.")
+    if init_resp.get("stop_requested"):
+        log("Stop requested before startup; exiting cleanly.")
+        return
 
     cfg = init_resp.get("config") or {}
     engine = "forge" if cfg.get("engine") == "forge" else "comfyui"

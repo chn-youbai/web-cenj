@@ -787,4 +787,26 @@ describe("Studio queue and access", () => {
     expect(claimed?.init_image_data).toBe(tinyJpeg);
     expect(claimed?.control_image_data).toBe(tinyJpeg);
   });
+
+  it("resets waking worker immediately on stop_worker and force-stops on second click", async () => {
+    const { env, sqlite } = local();
+    // Simulate worker stuck in waking (queued on Kaggle, never sent heartbeat)
+    await status(env);
+    sqlite.exec(
+      `UPDATE sd_worker SET status='waking', kaggle_status='queued', session_token_hash='abc', session_started_at=${Date.now()}, last_heartbeat_at=0 WHERE id='main'`,
+    );
+    const stoppedWaking = await send(env, { action: "stop_worker" }, admin);
+    expect(stoppedWaking.status).toBe("ok");
+    expect((await status(env)).worker.status).toBe("offline");
+
+    // Live worker: first stop requests graceful shutdown, second stop force-resets to offline
+    await send(env, heartbeat, worker);
+    expect((await status(env)).worker.status).toBe("ready");
+    const firstStop = await send(env, { action: "stop_worker" }, admin);
+    expect(firstStop.status).toBe("ok");
+    expect((await status(env)).worker.stop_requested).toBe(true);
+    const secondStop = await send(env, { action: "stop_worker" }, admin);
+    expect(secondStop.status).toBe("ok");
+    expect((await status(env)).worker.status).toBe("offline");
+  });
 });

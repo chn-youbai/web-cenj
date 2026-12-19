@@ -1434,16 +1434,49 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     if (action === "stop_worker") {
       const now = Date.now();
+      const effective = computeEffectiveWorkerState(workerRow, true, now);
+      const alreadyStopping = Number(workerRow?.stop_requested || 0) === 1;
+      const forceImmediate =
+        effective.status === "offline" ||
+        effective.status === "error" ||
+        effective.status === "waking" ||
+        alreadyStopping ||
+        Boolean(body.force);
+
+      if (forceImmediate) {
+        await db
+          .prepare(
+            `UPDATE sd_worker
+             SET status = 'offline',
+                 stop_requested = 0,
+                 tunnel_url = '',
+                 current_job_id = '',
+                 kaggle_status = 'complete',
+                 session_token_hash = '',
+                 status_message = '算力已休眠（旧会话已作废，可立即重新唤醒）',
+                 updated_at = ?
+             WHERE id = 'main'`,
+          )
+          .bind(now)
+          .run();
+        const fresh = await readConfigAndWorker(db);
+        return noStoreJsonResponse({
+          status: "ok",
+          message: "算力已重置为休眠状态，旧会话已作废，现在可以直接重新唤醒",
+          worker: computeEffectiveWorkerState(fresh.workerRow, true),
+        });
+      }
+
       await db
         .prepare(
-          "UPDATE sd_worker SET stop_requested = 1, status_message = '已下发休眠指令，等待 Kaggle 算力安全退出…', updated_at = ? WHERE id = 'main'",
+          "UPDATE sd_worker SET status = 'stopping', stop_requested = 1, status_message = '已下发休眠指令，等待 Kaggle 算力安全退出（再点一次可强制重置）…', updated_at = ? WHERE id = 'main'",
         )
         .bind(now)
         .run();
       const fresh = await readConfigAndWorker(db);
       return noStoreJsonResponse({
         status: "ok",
-        message: "已发送休眠指令，Kaggle Worker 将在数秒内优雅停机",
+        message: "已发送休眠指令，Kaggle Worker 将在数秒内优雅停机（如卡住再点一次可强制重置）",
         worker: computeEffectiveWorkerState(fresh.workerRow, true),
       });
     }
