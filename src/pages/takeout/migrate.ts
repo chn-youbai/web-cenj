@@ -1,3 +1,4 @@
+import { normalizeExportTemplates } from "./export-templates";
 import {
   DEFAULT_1991_SHOP_ID,
   DEFAULT_MODAO_SHOP_ID,
@@ -294,6 +295,7 @@ export function normalizeToPayloadV2(raw: unknown): TakeoutLedgerPayloadV2 | nul
       shops,
       people,
       batches,
+      exportTemplates: normalizeExportTemplates(obj.exportTemplates),
     };
   }
 
@@ -318,5 +320,6 @@ export function normalizeToPayloadV2(raw: unknown): TakeoutLedgerPayloadV2 | nul
     shops,
     people,
     batches,
+    exportTemplates: normalizeExportTemplates(undefined),
   };
 }

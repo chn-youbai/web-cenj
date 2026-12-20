@@ -1,3 +1,5 @@
+import type { ExportTemplateKey, ExportTemplateSettings } from "./export-templates";
+
 export interface DishSpec {
   name: string;
   price: number;
@@ -63,6 +65,7 @@ export interface TakeoutLedgerPayloadV2 {
   shops: TakeoutShop[];
   people: PersonItem[];
   batches: OrderBatch[];
+  exportTemplates?: ExportTemplateSettings;
 }
 
 /** v1 历史单条订单结构（用于兼容迁移与旧备份导入） */
@@ -99,6 +102,7 @@ export interface TakeoutState {
   shops: TakeoutShop[];
   people: PersonItem[];
   batches: OrderBatch[];
+  exportTemplates: ExportTemplateSettings;
   revision: number;
   dirty: boolean;
   lastSyncedAt: string;
@@ -132,4 +136,5 @@ export interface TakeoutState {
   editingShopId: string | null;
   editingPersonId: string | null;
   settleRangePersonName: string | null;
+  editingExportTemplateKey: ExportTemplateKey;
 }

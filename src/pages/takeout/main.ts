@@ -1,6 +1,7 @@
 import "@/core/fonts";
 import { initAppShell } from "@/core/shell";
 import { fetchFromCloud, registerSyncToast, saveData, syncToCloud } from "./cloud-sync";
+import { bindExportTemplateModalEvents } from "./export-template-modal";
 import { getTodayDateString } from "./menu-data";
 import {
   addDishLineToActiveBatch,
@@ -109,7 +110,7 @@ function copyActiveMerchantOrder(): void {
     showTakeoutToast("当前拼单还没有菜品");
     return;
   }
-  const text = buildMerchantOrderText(batch);
+  const text = buildMerchantOrderText(batch, state.exportTemplates);
   void copyWithFeedback(text, "已复制给店家的合并下单清单");
 }
 
@@ -119,7 +120,7 @@ function copyActiveGroupSplit(): void {
     showTakeoutToast("当前拼单还没有菜品");
     return;
   }
-  const text = buildGroupSplitText(batch, state.people);
+  const text = buildGroupSplitText(batch, state.people, state.exportTemplates);
   void copyWithFeedback(text, "已复制群内分账明细");
 }
 
@@ -546,6 +547,7 @@ function bindEvents(): void {
       state.batches,
       state.people,
       getTodayDateString(),
+      state.exportTemplates,
     );
     if (count === 0) {
       showTakeoutToast("所有他人账单已全部结清 🎉");
@@ -626,7 +628,13 @@ function bindEvents(): void {
     } else if (action === "copy-person-debt") {
       const name = decodeURIComponent(actionEl.dataset.personName ?? "");
       if (name) {
-        const res = buildPersonUnpaidBillText(state.batches, state.people, name);
+        const res = buildPersonUnpaidBillText(
+          state.batches,
+          state.people,
+          name,
+          getTodayDateString(),
+          state.exportTemplates,
+        );
         if (res.count === 0) {
           showTakeoutToast(`【${name}】当前无未结账单`);
         } else {
@@ -639,7 +647,12 @@ function bindEvents(): void {
     } else if (action === "copy-person-history") {
       const name = decodeURIComponent(actionEl.dataset.personName ?? "");
       if (name) {
-        const text = buildPersonHistoryText(state.batches, state.people, name);
+        const text = buildPersonHistoryText(
+          state.batches,
+          state.people,
+          name,
+          state.exportTemplates,
+        );
         if (text) void copyWithFeedback(text, `已复制【${name}】消费明细`);
       }
     } else if (action === "jump-edit-batch") {
@@ -656,7 +669,10 @@ function bindEvents(): void {
     } else if (action === "copy-batch-group") {
       const batch = state.batches.find((b) => b.id === actionEl.dataset.batchId);
       if (batch) {
-        void copyWithFeedback(buildGroupSplitText(batch, state.people), "已复制该单分账明细");
+        void copyWithFeedback(
+          buildGroupSplitText(batch, state.people, state.exportTemplates),
+          "已复制该单分账明细",
+        );
       }
     } else if (action === "delete-batch") {
       if (actionEl.dataset.batchId) deleteBatchById(actionEl.dataset.batchId);
@@ -878,6 +894,7 @@ function init(): void {
   registerSyncToast(showTakeoutToast);
   loadData();
   bindEvents();
+  bindExportTemplateModalEvents();
   switchMainTab("order");
   void fetchFromCloud(renderAllViews, false);
 }

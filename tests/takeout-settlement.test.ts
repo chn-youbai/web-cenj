@@ -319,4 +319,60 @@ describe("takeout v2 settlement, split, and migration", () => {
     adjustPersonDishDelta("tx-1", -1);
     expect(state.batches[0]?.items).toHaveLength(0);
   });
+
+  it("supports customizable export templates across all 5 copy builders and normalizes legacy payloads", () => {
+    const batch = sampleBatches[0] as OrderBatch;
+    const base = normalizeToPayloadV2({
+      schemaVersion: 2,
+      revision: 3,
+      shops: [{ id: "shop-shaxian", name: "沙县小吃", categories: ["特色小吃"], dishes: [] }],
+      people: samplePeople,
+      batches: sampleBatches,
+    });
+    expect(base?.exportTemplates).toBeDefined();
+    const tpls = base?.exportTemplates;
+    if (!tpls) throw new Error("expected exportTemplates");
+
+    tpls.merchant.title = "老板你好，{{shopName}} {{mealLabel}}";
+    tpls.merchant.showEmoji = false;
+    tpls.merchant.showDivider = false;
+    tpls.merchant.showRemark = false;
+    tpls.merchant.showFooter = true;
+    tpls.merchant.footer = "共{{totalQty}}份，谢谢";
+    const merchantText = buildMerchantOrderText(batch, tpls);
+    expect(merchantText).toContain("老板你好，沙县小吃 午餐");
+    expect(merchantText).not.toContain("📅");
+    expect(merchantText).not.toContain("----");
+    expect(merchantText).not.toContain("加辣");
+    expect(merchantText).toContain("共5份，谢谢");
+
+    tpls.groupSplit.showEmoji = false;
+    tpls.groupSplit.showSelfTag = false;
+    tpls.groupSplit.showFeeBreakdown = false;
+    const groupText = buildGroupSplitText(batch, samplePeople, tpls);
+    expect(groupText).not.toContain("👤");
+    expect(groupText).not.toContain("(垫付)");
+    expect(groupText).not.toContain("杂费");
+    expect(groupText).toContain("整单实付：¥46.00");
+
+    tpls.personUnpaid.showEmoji = false;
+    tpls.personUnpaid.footer = "请{{personName}}转账 ¥{{totalUnpaid}}";
+    const unpaid = buildPersonUnpaidBillText(
+      sampleBatches,
+      samplePeople,
+      "嘉豪",
+      "2026-12-04",
+      tpls,
+    );
+    expect(unpaid.text).not.toContain("🔔");
+    expect(unpaid.text).toContain("请嘉豪转账 ¥18.00");
+
+    tpls.totalUnpaid.showFooter = false;
+    const total = buildTotalUnpaidBillText(sampleBatches, samplePeople, "2026-12-04", tpls);
+    expect(total.summary).not.toContain("请各位对照明细");
+
+    tpls.personHistory.title = "{{personName}} 账单（{{count}}笔）";
+    const history = buildPersonHistoryText(sampleBatches, samplePeople, "自己", tpls);
+    expect(history).toContain("自己 账单（1笔）");
+  });
 });

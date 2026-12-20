@@ -1,4 +1,5 @@
 import { getStorageItem, setStorageItem } from "@/core/storage";
+import { createDefaultExportTemplates, normalizeExportTemplates } from "./export-templates";
 import {
   DEFAULT_PEOPLE,
   DEFAULT_SHAXIAN_SHOP_ID,
@@ -29,6 +30,7 @@ export const state: TakeoutState = {
   shops: createDefaultShops(),
   people: DEFAULT_PEOPLE.map((p) => ({ ...p })),
   batches: [],
+  exportTemplates: createDefaultExportTemplates(),
   revision: 0,
   dirty: false,
   lastSyncedAt: "",
@@ -61,6 +63,7 @@ export const state: TakeoutState = {
   editingShopId: null,
   editingPersonId: null,
   settleRangePersonName: null,
+  editingExportTemplateKey: "merchant",
 };
 
 export function loadOrderUiMode(): OrderUiMode {
@@ -81,6 +84,7 @@ export function exportPayloadV2(): TakeoutLedgerPayloadV2 {
     shops: state.shops,
     people: state.people,
     batches: state.batches,
+    exportTemplates: state.exportTemplates,
   };
 }
 
@@ -197,6 +201,7 @@ export function applyPayloadV2(payload: TakeoutLedgerPayloadV2, markDirty = fals
   state.shops = payload.shops;
   state.people = payload.people;
   state.batches = payload.batches;
+  state.exportTemplates = normalizeExportTemplates(payload.exportTemplates);
   state.revision = payload.revision;
   state.lastSyncedAt = payload.updateTime;
   state.dirty = markDirty;
@@ -214,6 +219,7 @@ export function loadData(): void {
         state.shops = parsed.shops;
         state.people = parsed.people;
         state.batches = parsed.batches;
+        state.exportTemplates = normalizeExportTemplates(parsed.exportTemplates);
         state.revision = parsed.revision;
         state.lastSyncedAt = parsed.updateTime;
         state.dirty = getStorageItem(STORAGE_KEY_DIRTY) === "1";
@@ -237,6 +243,7 @@ export function loadData(): void {
         state.shops = migrated.shops;
         state.people = migrated.people;
         state.batches = migrated.batches;
+        state.exportTemplates = normalizeExportTemplates(migrated.exportTemplates);
         state.revision = 0;
         state.dirty = migrated.batches.length > 0;
         ensureSelectionsValid();
@@ -251,6 +258,7 @@ export function loadData(): void {
   state.shops = createDefaultShops();
   state.people = DEFAULT_PEOPLE.map((p) => ({ ...p }));
   state.batches = [];
+  state.exportTemplates = createDefaultExportTemplates();
   state.revision = 0;
   state.dirty = false;
   ensureSelectionsValid();

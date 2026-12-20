@@ -175,6 +175,7 @@
                 <button type="button" class="tk-accent-btn" id="btnCopyMerchant">复制给店家下单</button>
                 <button type="button" class="tk-ghost-btn" id="btnCopyGroupSplit">复制群内分账单</button>
               </div>
+              <button type="button" class="tk-text-btn tk-tpl-shortcut" id="btnOpenExportTplOrder" data-open-export-tpl="merchant">自定义导出文案模板</button>
             </div>
           </div>
         </aside>
@@ -217,7 +218,10 @@
               <div class="tk-kpi-label">他人待收欠款（已自动排除自己）</div>
               <div class="tk-kpi-value" id="stat-others-unpaid">¥0.00</div>
             </div>
-            <button type="button" class="tk-accent-btn" id="btnCopyTotalUnpaid">复制总催收单</button>
+            <div class="tk-kpi-btn-stack">
+              <button type="button" class="tk-accent-btn" id="btnCopyTotalUnpaid">复制总催收单</button>
+              <button type="button" class="tk-text-btn tk-tpl-shortcut" id="btnOpenExportTplHistory" data-open-export-tpl="totalUnpaid">自定义文案</button>
+            </div>
           </div>
           <div class="tk-kpi-sub" id="stat-others-unpaid-sub">0 笔未结</div>
         </div>
@@ -296,6 +300,16 @@
               <button type="button" class="tk-accent-btn" id="btnOpenAddPersonManage">+ 添加人员</button>
             </div>
             <div class="tk-people-list" id="manage-people-list"></div>
+          </div>
+
+          <div class="tk-card">
+            <div class="tk-section-head">
+              <div>
+                <h2 class="tk-card-title">导出文案模板</h2>
+                <p class="tk-card-desc">自定义 5 类微信复制文案的标题、行格式、变量与显示开关，随云端同步</p>
+              </div>
+              <button type="button" class="tk-accent-btn" id="btnOpenExportTplManage" data-open-export-tpl="merchant">编辑模板</button>
+            </div>
           </div>
 
           <div class="tk-card">
@@ -601,6 +615,90 @@
         <button type="button" class="tk-ghost-btn" id="btnPasteClipboard">从剪贴板填入</button>
         <button type="button" class="tk-ghost-btn" id="btnApplyPasteMerge">合并恢复</button>
         <button type="button" class="tk-accent-btn" id="btnApplyPasteOverwrite">覆盖恢复</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 12: 自定义导出文案模板 -->
+  <div class="tk-modal-backdrop" id="export-template-modal" hidden>
+    <div class="tk-modal tk-modal-xl">
+      <div class="tk-modal-head">
+        <div>
+          <h3 class="tk-modal-title">自定义导出文案模板</h3>
+          <div class="tk-modal-sub" id="tpl-modal-desc">调整标题、单行格式、变量占位符与显示开关，保存后随云端同步</div>
+        </div>
+        <button type="button" class="tk-icon-close" data-close-modal="export-template-modal" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="tk-tpl-tabs" id="tpl-type-tabs" role="tablist" aria-label="文案类型">
+        <button type="button" class="tk-sub-tab active" role="tab" data-tpl-key="merchant">给店家下单</button>
+        <button type="button" class="tk-sub-tab" role="tab" data-tpl-key="groupSplit">群内分账</button>
+        <button type="button" class="tk-sub-tab" role="tab" data-tpl-key="totalUnpaid">待结总览</button>
+        <button type="button" class="tk-sub-tab" role="tab" data-tpl-key="personUnpaid">单人催收</button>
+        <button type="button" class="tk-sub-tab" role="tab" data-tpl-key="personHistory">个人消费明细</button>
+      </div>
+
+      <div class="tk-tpl-grid">
+        <div class="tk-tpl-editor">
+          <div class="tk-tpl-switches">
+            <label class="tk-check-label"><input type="checkbox" id="tpl-show-emoji"><span>显示 Emoji 图标</span></label>
+            <label class="tk-check-label"><input type="checkbox" id="tpl-show-divider"><span>显示分隔线</span></label>
+            <label class="tk-check-label"><input type="checkbox" id="tpl-show-spec"><span>显示规格</span></label>
+            <label class="tk-check-label"><input type="checkbox" id="tpl-show-remark"><span>显示备注</span></label>
+            <label class="tk-check-label" id="tpl-wrap-fee"><input type="checkbox" id="tpl-show-fee"><span>显示杂费/满减拆解</span></label>
+            <label class="tk-check-label" id="tpl-wrap-self"><input type="checkbox" id="tpl-show-self"><span>显示「垫付」标记</span></label>
+            <label class="tk-check-label" id="tpl-wrap-note"><input type="checkbox" id="tpl-show-note"><span>附带整单备注</span></label>
+            <label class="tk-check-label"><input type="checkbox" id="tpl-show-footer"><span>显示结尾话术</span></label>
+          </div>
+
+          <label class="tk-field">
+            <span>标题行模板</span>
+            <input type="text" id="tpl-input-title" class="tk-input tk-mono-input" placeholder="留空则不输出标题">
+            <div class="tk-tpl-vars" id="tpl-vars-title"></div>
+          </label>
+
+          <label class="tk-field">
+            <span>元信息行（日期/星期/份数等）</span>
+            <input type="text" id="tpl-input-meta" class="tk-input tk-mono-input" placeholder="留空则不输出元信息行">
+            <div class="tk-tpl-vars" id="tpl-vars-metaLine"></div>
+          </label>
+
+          <label class="tk-field">
+            <span>分隔线样式</span>
+            <input type="text" id="tpl-input-divider" class="tk-input tk-mono-input" placeholder="例如：--------------------">
+          </label>
+
+          <label class="tk-field">
+            <span>单条菜品行模板</span>
+            <input type="text" id="tpl-input-item" class="tk-input tk-mono-input">
+            <div class="tk-tpl-vars" id="tpl-vars-itemLine"></div>
+          </label>
+
+          <label class="tk-field">
+            <span>结尾话术（开启「显示结尾话术」后生效）</span>
+            <textarea id="tpl-input-footer" class="tk-textarea tk-mono-input tk-tpl-footer-input" placeholder="例如：方便时微信转我就行，感谢！"></textarea>
+            <div class="tk-tpl-vars" id="tpl-vars-footer"></div>
+          </label>
+        </div>
+
+        <div class="tk-tpl-preview-pane">
+          <div class="tk-tpl-preview-head">
+            <span>实时预览</span>
+            <span class="tk-tpl-preview-hint" id="tpl-preview-source">使用示例数据</span>
+          </div>
+          <pre class="tk-tpl-preview" id="tpl-preview-output"></pre>
+        </div>
+      </div>
+
+      <div class="tk-modal-actions tk-tpl-actions">
+        <div class="tk-btn-group">
+          <button type="button" class="tk-ghost-btn" id="btnTplResetOne">恢复当前默认</button>
+          <button type="button" class="tk-text-btn" id="btnTplResetAll">全部恢复默认</button>
+        </div>
+        <div class="tk-btn-group">
+          <button type="button" class="tk-ghost-btn" data-close-modal="export-template-modal">取消</button>
+          <button type="button" class="tk-accent-btn" id="btnTplSave">保存模板</button>
+        </div>
       </div>
     </div>
   </div>

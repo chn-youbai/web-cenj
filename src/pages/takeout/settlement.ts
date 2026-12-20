@@ -1,4 +1,10 @@
 import {
+  type ExportTemplateSettings,
+  buildTagSuffix,
+  createDefaultExportTemplates,
+  resolveTemplateText,
+} from "./export-templates";
+import {
   DEFAULT_SHAXIAN_SHOP_ID,
   getCurrentYearMonth,
   getTodayDateString,
@@ -391,9 +397,14 @@ export function calculatePersonLedgers(
 /**
  * 文案 1：发给店家/老板下单专用（按 菜名 + 规格 + 备注 自动合并总份数，不显示人名）
  */
-export function buildMerchantOrderText(batch: OrderBatch): string {
+export function buildMerchantOrderText(
+  batch: OrderBatch,
+  templates?: ExportTemplateSettings,
+): string {
+  const tpl = (templates ?? createDefaultExportTemplates()).merchant;
   const weekday = batch.weekday || getWeekdayString(batch.date);
-  const headerTitle = [batch.shopName || "外卖", batch.mealLabel].filter(Boolean).join(" · ");
+  const shopName = batch.shopName || "外卖";
+  const headerTitle = [shopName, batch.mealLabel].filter(Boolean).join(" · ");
   const merged = new Map<
     string,
     { dishName: string; specName: string; remark: string; qty: number; subtotalCents: number }
@@ -404,7 +415,9 @@ export function buildMerchantOrderText(batch: OrderBatch): string {
 
   for (const item of batch.items) {
     const qty = Math.max(1, Math.round(item.quantity || 1));
-    const key = `${item.dishName}__${item.specName}__${item.remark}`;
+    const keySpec = tpl.showSpec ? item.specName : "";
+    const keyRemark = tpl.showRemark ? item.remark : "";
+    const key = `${item.dishName}__${keySpec}__${keyRemark}`;
     const lineCents = toCents(item.unitPrice) * qty;
     totalQty += qty;
     foodCents += lineCents;
@@ -416,29 +429,58 @@ export function buildMerchantOrderText(batch: OrderBatch): string {
     } else {
       merged.set(key, {
         dishName: item.dishName,
-        specName: item.specName,
-        remark: item.remark,
+        specName: keySpec,
+        remark: keyRemark,
         qty,
         subtotalCents: lineCents,
       });
     }
   }
 
-  const lines: string[] = [
-    `【下单清单 · ${headerTitle}】`,
-    `📅 ${batch.date} (${weekday}) · 共 ${totalQty} 份`,
-    "--------------------",
-  ];
+  const foodTotal = fromCents(foodCents).toFixed(2);
+  const baseVars = {
+    title: headerTitle,
+    shopName,
+    mealLabel: batch.mealLabel || "",
+    date: batch.date,
+    weekday,
+    totalQty,
+    foodTotal,
+    note: batch.note?.trim() || "",
+  };
+
+  const lines: string[] = [];
+  const titleLine = resolveTemplateText(tpl.title, baseVars, tpl.showEmoji);
+  if (titleLine) lines.push(titleLine);
+  const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
+  if (metaLine) lines.push(metaLine);
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
 
   for (const row of merged.values()) {
-    const tag = [row.specName, row.remark].filter(Boolean).join(" / ");
-    lines.push(`· ${row.dishName}${tag ? ` [${tag}]` : ""} ×${row.qty}`);
+    const tagSuffix = buildTagSuffix(row.specName, row.remark, tpl.showSpec, tpl.showRemark, " / ");
+    lines.push(
+      resolveTemplateText(
+        tpl.itemLine,
+        {
+          dishName: row.dishName,
+          tagSuffix,
+          specName: row.specName,
+          remark: row.remark,
+          qty: row.qty,
+          subtotal: fromCents(row.subtotalCents).toFixed(2),
+        },
+        tpl.showEmoji,
+      ),
+    );
   }
 
-  lines.push("--------------------");
-  lines.push(`菜品合计：¥${fromCents(foodCents).toFixed(2)}（共 ${totalQty} 份）`);
-  if (batch.note?.trim()) {
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
+  lines.push(`菜品合计：¥${foodTotal}（共 ${totalQty} 份）`);
+  if (tpl.showNote && batch.note?.trim()) {
     lines.push(`备注：${batch.note.trim()}`);
+  }
+  if (tpl.showFooter && tpl.footer.trim()) {
+    lines.push(resolveTemplateText(tpl.footer, baseVars, tpl.showEmoji));
   }
   return lines.join("\n");
 }
@@ -446,49 +488,98 @@ export function buildMerchantOrderText(batch: OrderBatch): string {
 /**
  * 文案 2：发微信群核对/分账专用（按人列出菜品、原价小计及打包/配送/满减折算后最终应付）
  */
-export function buildGroupSplitText(batch: OrderBatch, people: readonly PersonItem[]): string {
+export function buildGroupSplitText(
+  batch: OrderBatch,
+  people: readonly PersonItem[],
+  templates?: ExportTemplateSettings,
+): string {
+  const tpl = (templates ?? createDefaultExportTemplates()).groupSplit;
   const split = computeBatchSplit(batch, people);
   const weekday = batch.weekday || getWeekdayString(batch.date);
-  const title = [batch.shopName || "外卖", batch.mealLabel].filter(Boolean).join(" · ");
+  const shopName = batch.shopName || "外卖";
+  const title = [shopName, batch.mealLabel].filter(Boolean).join(" · ");
   const hasAdjustments = split.totalExtraFee > 0 || split.discountAmount > 0;
+  const baseVars = {
+    title,
+    shopName,
+    mealLabel: batch.mealLabel || "",
+    date: batch.date,
+    weekday,
+    totalQty: split.totalQty,
+    participantCount: split.participantCount,
+    foodTotal: split.foodSubtotal.toFixed(2),
+    actualTotal: split.actualTotal.toFixed(2),
+  };
 
-  const lines: string[] = [
-    `【${title} · 点餐分账】`,
-    `📅 ${batch.date} (${weekday}) · 共 ${split.totalQty} 份`,
-    "--------------------",
-  ];
+  const lines: string[] = [];
+  const titleLine = resolveTemplateText(tpl.title, baseVars, tpl.showEmoji);
+  if (titleLine) lines.push(titleLine);
+  const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
+  if (metaLine) lines.push(metaLine);
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
 
   for (const p of split.byPerson) {
-    lines.push(`👤 ${p.personName}${p.isSelf ? " (垫付)" : ""}：`);
+    const personPrefix = tpl.showEmoji ? "👤 " : "";
+    const selfTag = tpl.showSelfTag && p.isSelf ? " (垫付)" : "";
+    lines.push(`${personPrefix}${p.personName}${selfTag}：`);
     for (const item of p.items) {
       const qty = Math.max(1, Math.round(item.quantity || 1));
-      const tag = [item.specName, item.remark].filter(Boolean).join(" | ");
-      const lineTotal = fromCents(toCents(item.unitPrice) * qty);
+      const tagSuffix = buildTagSuffix(
+        item.specName,
+        item.remark,
+        tpl.showSpec,
+        tpl.showRemark,
+        " | ",
+      );
+      const qtySuffix = qty > 1 ? ` ×${qty}` : "";
+      const lineTotal = fromCents(toCents(item.unitPrice) * qty).toFixed(2);
       lines.push(
-        `  · ${item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${lineTotal.toFixed(2)}`,
+        resolveTemplateText(
+          tpl.itemLine,
+          {
+            dishName: item.dishName,
+            tagSuffix,
+            qtySuffix,
+            qty,
+            lineTotal,
+          },
+          tpl.showEmoji,
+        ),
       );
     }
     if (hasAdjustments) {
-      const deltaParts: string[] = [`原价 ¥${p.foodSubtotal.toFixed(2)}`];
-      if (split.totalExtraFee > 0) deltaParts.push(`+杂费 ¥${p.feeShare.toFixed(2)}`);
-      if (split.discountAmount > 0) deltaParts.push(`-满减 ¥${p.discountShare.toFixed(2)}`);
-      lines.push(`  应付：¥${p.payable.toFixed(2)}（${deltaParts.join(" ")}）`);
+      if (tpl.showFeeBreakdown) {
+        const deltaParts: string[] = [`原价 ¥${p.foodSubtotal.toFixed(2)}`];
+        if (split.totalExtraFee > 0) deltaParts.push(`+杂费 ¥${p.feeShare.toFixed(2)}`);
+        if (split.discountAmount > 0) deltaParts.push(`-满减 ¥${p.discountShare.toFixed(2)}`);
+        lines.push(`  应付：¥${p.payable.toFixed(2)}（${deltaParts.join(" ")}）`);
+      } else {
+        lines.push(`  应付：¥${p.payable.toFixed(2)}`);
+      }
     } else {
       lines.push(`  小计：¥${p.payable.toFixed(2)}`);
     }
     lines.push("");
   }
 
-  lines.push("--------------------");
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
+  const moneyPrefix = tpl.showEmoji ? "💰 " : "";
   if (hasAdjustments) {
-    const feeParts: string[] = [];
-    if (split.packagingFee > 0) feeParts.push(`打包 ¥${split.packagingFee.toFixed(2)}`);
-    if (split.deliveryFee > 0) feeParts.push(`配送 ¥${split.deliveryFee.toFixed(2)}`);
-    if (split.discountAmount > 0) feeParts.push(`满减 -¥${split.discountAmount.toFixed(2)}`);
-    lines.push(`菜品原价 ¥${split.foodSubtotal.toFixed(2)}（${feeParts.join(" · ")}）`);
-    lines.push(`💰 整单实付：¥${split.actualTotal.toFixed(2)}（${split.participantCount} 人分摊）`);
+    if (tpl.showFeeBreakdown) {
+      const feeParts: string[] = [];
+      if (split.packagingFee > 0) feeParts.push(`打包 ¥${split.packagingFee.toFixed(2)}`);
+      if (split.deliveryFee > 0) feeParts.push(`配送 ¥${split.deliveryFee.toFixed(2)}`);
+      if (split.discountAmount > 0) feeParts.push(`满减 -¥${split.discountAmount.toFixed(2)}`);
+      lines.push(`菜品原价 ¥${split.foodSubtotal.toFixed(2)}（${feeParts.join(" · ")}）`);
+    }
+    lines.push(
+      `${moneyPrefix}整单实付：¥${split.actualTotal.toFixed(2)}（${split.participantCount} 人分摊）`,
+    );
   } else {
-    lines.push(`💰 合计：¥${split.actualTotal.toFixed(2)}（共 ${split.totalQty} 份）`);
+    lines.push(`${moneyPrefix}合计：¥${split.actualTotal.toFixed(2)}（共 ${split.totalQty} 份）`);
+  }
+  if (tpl.showFooter && tpl.footer.trim()) {
+    lines.push(resolveTemplateText(tpl.footer, baseVars, tpl.showEmoji));
   }
 
   return lines.join("\n");
@@ -498,39 +589,74 @@ export function buildTotalUnpaidBillText(
   batches: readonly OrderBatch[],
   people: readonly PersonItem[],
   todayStr: string = getTodayDateString(),
+  templates?: ExportTemplateSettings,
 ): { summary: string; totalAllUnpaid: number; count: number } {
+  const tpl = (templates ?? createDefaultExportTemplates()).totalUnpaid;
   const groups = calculatePersonLedgers(batches, people, true).filter(
     (g) => !g.isSelf && g.unpaidTotal > 0,
   );
   const totalCents = groups.reduce((acc, g) => acc + toCents(g.unpaidTotal), 0);
+  const totalUnpaid = fromCents(totalCents);
   const count = groups.reduce((acc, g) => acc + g.unpaidCount, 0);
   const weekday = getWeekdayString(todayStr);
+  const baseVars = {
+    date: todayStr,
+    weekday,
+    totalUnpaid: totalUnpaid.toFixed(2),
+    count,
+  };
 
-  const lines: string[] = [
-    "【📢 外卖待结账单总览】",
-    `📅 统计时间：${todayStr} (${weekday})`,
-    `💰 待收总额：¥${fromCents(totalCents).toFixed(2)}（共 ${count} 笔未付）`,
-    "------------------------------",
-  ];
+  const lines: string[] = [];
+  const titleLine = resolveTemplateText(tpl.title, baseVars, tpl.showEmoji);
+  if (titleLine) lines.push(titleLine);
+  const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
+  if (metaLine) lines.push(metaLine);
+  const moneyPrefix = tpl.showEmoji ? "💰 " : "";
+  lines.push(`${moneyPrefix}待收总额：¥${totalUnpaid.toFixed(2)}（共 ${count} 笔未付）`);
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
 
+  const personPrefix = tpl.showEmoji ? "👤 " : "";
   for (const g of groups) {
-    lines.push(`👤 ${g.name}：待付 ¥${g.unpaidTotal.toFixed(2)}（${g.unpaidCount} 笔）`);
+    lines.push(
+      `${personPrefix}${g.name}：待付 ¥${g.unpaidTotal.toFixed(2)}（${g.unpaidCount} 笔）`,
+    );
     for (const rec of g.records) {
       const qty = Math.max(1, Math.round(rec.item.quantity || 1));
-      const tag = [rec.item.specName, rec.item.remark].filter(Boolean).join(" | ");
+      const tagSuffix = buildTagSuffix(
+        rec.item.specName,
+        rec.item.remark,
+        tpl.showSpec,
+        tpl.showRemark,
+        " | ",
+      );
+      const qtySuffix = qty > 1 ? ` ×${qty}` : "";
       lines.push(
-        `  · ${rec.date} ${rec.mealLabel} ${rec.item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${rec.payable.toFixed(2)}`,
+        resolveTemplateText(
+          tpl.itemLine,
+          {
+            date: rec.date,
+            mealLabel: rec.mealLabel,
+            shopName: rec.shopName,
+            dishName: rec.item.dishName,
+            tagSuffix,
+            qtySuffix,
+            payable: rec.payable.toFixed(2),
+          },
+          tpl.showEmoji,
+        ),
       );
     }
     lines.push("");
   }
 
-  lines.push("------------------------------");
-  lines.push("请各位对照明细微信转账给我，收到后我会标记结清，多谢配合！🙏");
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
+  if (tpl.showFooter && tpl.footer.trim()) {
+    lines.push(resolveTemplateText(tpl.footer, baseVars, tpl.showEmoji));
+  }
 
   return {
     summary: lines.join("\n"),
-    totalAllUnpaid: fromCents(totalCents),
+    totalAllUnpaid: totalUnpaid,
     count,
   };
 }
@@ -540,7 +666,9 @@ export function buildPersonUnpaidBillText(
   people: readonly PersonItem[],
   personName: string,
   todayStr: string = getTodayDateString(),
+  templates?: ExportTemplateSettings,
 ): { text: string; totalUnpaid: number; count: number } {
+  const tpl = (templates ?? createDefaultExportTemplates()).personUnpaid;
   const group = calculatePersonLedgers(batches, people, true).find(
     (g) => g.name === personName && !g.isSelf,
   );
@@ -549,24 +677,55 @@ export function buildPersonUnpaidBillText(
   }
 
   const weekday = getWeekdayString(todayStr);
-  const lines: string[] = [
-    "【🔔 外卖账单提醒】",
-    `👤 订餐人：${personName}`,
-    `💰 待付金额：¥${group.unpaidTotal.toFixed(2)}（共 ${group.unpaidCount} 笔未结）`,
-    `📅 截止日期：${todayStr} (${weekday})`,
-    "------------------------------",
-  ];
+  const baseVars = {
+    personName,
+    date: todayStr,
+    weekday,
+    totalUnpaid: group.unpaidTotal.toFixed(2),
+    count: group.unpaidCount,
+  };
+  const lines: string[] = [];
+  const titleLine = resolveTemplateText(tpl.title, baseVars, tpl.showEmoji);
+  if (titleLine) lines.push(titleLine);
+  lines.push(`${tpl.showEmoji ? "👤 " : ""}订餐人：${personName}`);
+  lines.push(
+    `${tpl.showEmoji ? "💰 " : ""}待付金额：¥${group.unpaidTotal.toFixed(2)}（共 ${group.unpaidCount} 笔未结）`,
+  );
+  const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
+  if (metaLine) lines.push(metaLine);
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
 
   for (const rec of group.records) {
     const qty = Math.max(1, Math.round(rec.item.quantity || 1));
-    const tag = [rec.item.specName, rec.item.remark].filter(Boolean).join(" | ");
+    const tagSuffix = buildTagSuffix(
+      rec.item.specName,
+      rec.item.remark,
+      tpl.showSpec,
+      tpl.showRemark,
+      " | ",
+    );
+    const qtySuffix = qty > 1 ? ` ×${qty}` : "";
     lines.push(
-      `  · ${rec.date} (${rec.weekday}) ${rec.shopName}·${rec.item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${rec.payable.toFixed(2)}`,
+      resolveTemplateText(
+        tpl.itemLine,
+        {
+          date: rec.date,
+          weekday: rec.weekday,
+          shopName: rec.shopName,
+          dishName: rec.item.dishName,
+          tagSuffix,
+          qtySuffix,
+          payable: rec.payable.toFixed(2),
+        },
+        tpl.showEmoji,
+      ),
     );
   }
 
-  lines.push("------------------------------");
-  lines.push("方便的时候微信转给我一下，感谢配合！🙏");
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
+  if (tpl.showFooter && tpl.footer.trim()) {
+    lines.push(resolveTemplateText(tpl.footer, baseVars, tpl.showEmoji));
+  }
 
   return {
     text: lines.join("\n"),
@@ -579,22 +738,57 @@ export function buildPersonHistoryText(
   batches: readonly OrderBatch[],
   people: readonly PersonItem[],
   personName: string,
+  templates?: ExportTemplateSettings,
 ): string {
+  const tpl = (templates ?? createDefaultExportTemplates()).personHistory;
   const group = calculatePersonLedgers(batches, people, false).find((g) => g.name === personName);
   if (!group) return "";
-  const lines: string[] = [
-    "【📋 外卖消费明细】",
-    `👤 订餐人：${personName}`,
-    `💰 累计消费：¥${group.total.toFixed(2)}（共 ${group.records.length} 笔）`,
-    "------------------------------",
-  ];
+  const baseVars = {
+    personName,
+    total: group.total.toFixed(2),
+    count: group.records.length,
+  };
+  const lines: string[] = [];
+  const titleLine = resolveTemplateText(tpl.title, baseVars, tpl.showEmoji);
+  if (titleLine) lines.push(titleLine);
+  lines.push(`${tpl.showEmoji ? "👤 " : ""}订餐人：${personName}`);
+  lines.push(
+    `${tpl.showEmoji ? "💰 " : ""}累计消费：¥${group.total.toFixed(2)}（共 ${group.records.length} 笔）`,
+  );
+  const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
+  if (metaLine) lines.push(metaLine);
+  if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
   for (const rec of group.records) {
     const qty = Math.max(1, Math.round(rec.item.quantity || 1));
-    const tag = [rec.item.specName, rec.item.remark].filter(Boolean).join(" | ");
+    const tagSuffix = buildTagSuffix(
+      rec.item.specName,
+      rec.item.remark,
+      tpl.showSpec,
+      tpl.showRemark,
+      " | ",
+    );
+    const qtySuffix = qty > 1 ? ` ×${qty}` : "";
     const status = rec.isSettled ? "已结" : "未结";
     lines.push(
-      `  · ${rec.date} (${rec.weekday}) ${rec.item.dishName}${tag ? ` [${tag}]` : ""}${qty > 1 ? ` ×${qty}` : ""} - ¥${rec.payable.toFixed(2)} (${status})`,
+      resolveTemplateText(
+        tpl.itemLine,
+        {
+          date: rec.date,
+          weekday: rec.weekday,
+          shopName: rec.shopName,
+          dishName: rec.item.dishName,
+          tagSuffix,
+          qtySuffix,
+          payable: rec.payable.toFixed(2),
+          status,
+        },
+        tpl.showEmoji,
+      ),
     );
+  }
+  if (tpl.showFooter && tpl.footer.trim()) {
+    if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
+    lines.push(resolveTemplateText(tpl.footer, baseVars, tpl.showEmoji));
   }
   return lines.join("\n");
 }
