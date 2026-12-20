@@ -229,6 +229,108 @@ class AgentTests(unittest.TestCase):
         proc.kill()
         self.assertEqual(proc.wait(timeout=1), 0)
 
+    def test_detect_running_engine_nexgpu_internal_port_and_html_rejection(self):
+        def make_bytes_resp(body: bytes, status: int = 200):
+            resp = MagicMock()
+            resp.status = status
+            resp.read.return_value = body
+            resp.__enter__.return_value = resp
+            return resp
+
+        def fake_urlopen(url, timeout=1.5):
+            if ":8188/" in url:
+                # Simulate Caddy/Portal HTML or 401 on 8188
+                return make_bytes_resp(b"<html>Login Required</html>", 200)
+            if ":18188/system_stats" in url:
+                return make_bytes_resp(b'{"system":{"os":"posix"},"devices":[{"name":"RTX A4000"}]}', 200)
+            raise OSError("refused")
+
+        with patch.object(agent.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(agent.detect_running_engine("comfyui", 0), 18188)
+
+    def test_download_with_progress_resumes_after_broken_pipe_and_mirror_fallback(self):
+        import socket
+        import tempfile
+
+        payload = b"A" * 1500 + b"B" * 2500
+        seen_requests = []
+
+        class StreamStub:
+            def __init__(self, status: int, headers: dict[str, str], chunks: list[bytes | Exception]):
+                self.status = status
+                self.headers = headers
+                self._chunks = list(chunks)
+
+            def getcode(self):
+                return self.status
+
+            def read(self, _size=-1):
+                if not self._chunks:
+                    return b""
+                item = self._chunks.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=60):
+            url = req.full_url
+            rng = req.headers.get("Range")
+            seen_requests.append((url, rng))
+            if len(seen_requests) == 1:
+                # First attempt: delivers 1500 bytes then raises BrokenPipeError mid-SSL read
+                return StreamStub(
+                    200,
+                    {"Content-Length": str(len(payload))},
+                    [payload[:1500], BrokenPipeError(32, "Broken pipe")],
+                )
+            if len(seen_requests) == 2:
+                # Second attempt on primary: immediate connection reset (0 progress -> switches to hf-mirror)
+                raise ConnectionResetError("reset before progress")
+            # Third attempt on hf-mirror with Range: bytes=1500-
+            self.assertIn("hf-mirror.com", url)
+            self.assertEqual(rng, "bytes=1500-")
+            return StreamStub(
+                206,
+                {
+                    "Content-Length": str(len(payload) - 1500),
+                    "Content-Range": f"bytes 1500-{len(payload) - 1}/{len(payload)}",
+                },
+                [payload[1500:], b""],
+            )
+
+        state = agent.WorkerState()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "sd_xl_turbo_1.0_fp16.safetensors"
+            with (
+                patch.dict(os.environ, {}, clear=False),
+                patch.object(agent.urllib.request, "urlopen", side_effect=fake_urlopen),
+            ):
+                os.environ.pop("HF_ENDPOINT", None)
+                agent.download_with_progress(
+                    "https://huggingface.co/stabilityai/sdxl-turbo/resolve/main/sd_xl_turbo_1.0_fp16.safetensors",
+                    dest,
+                    state,
+                    "sd_xl_turbo_1.0_fp16.safetensors",
+                    max_attempts=5,
+                    retry_delay_base=0.0,
+                )
+            self.assertTrue(dest.exists())
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertFalse(dest.with_suffix(".safetensors.part").exists())
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen(1)
+            busy_port = occupied.getsockname()[1]
+            chosen = agent.pick_free_local_port(busy_port)
+            self.assertNotEqual(chosen, busy_port)
+
 
 class TunnelTests(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_requires_auth_and_forwards_websocket(self):

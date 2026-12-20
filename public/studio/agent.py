@@ -130,6 +130,34 @@ def should_handle_idle(idle_action: str, idle_sec: float, timeout_sec: float) ->
     return "none"
 
 
+def is_local_port_free(port: int) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.25)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as binder:
+        try:
+            binder.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def pick_free_local_port(preferred: int) -> int:
+    import socket
+
+    for candidate in range(preferred, preferred + 20):
+        if candidate in ACTIVE_PORTS.values():
+            continue
+        if is_local_port_free(candidate):
+            return candidate
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def detect_running_engine(kind: str, slot: int = 0) -> int | None:
     """Probe local ports for an already-running ComfyUI or SD WebUI Forge instance."""
     candidates: list[int] = []
@@ -143,17 +171,34 @@ def detect_running_engine(kind: str, slot: int = 0) -> int | None:
     default_port = (FORGE_PORT if kind == "forge" else COMFY_PORT) + slot
     if default_port not in candidates:
         candidates.append(default_port)
-    if slot == 0 and 9000 not in candidates:
-        candidates.append(9000)
+    # NexGPU / Vast.ai prebuilt images often run Caddy auth proxy on 8188/7860 and raw engine on 18188/17860
+    internal_base = 17860 if kind == "forge" else 18188
+    if internal_base + slot not in candidates:
+        candidates.append(internal_base + slot)
+    if slot == 0:
+        extra_ports = (9000, 7861, 3000, 3001) if kind == "forge" else (9000, 8189, 3000)
+        for extra in extra_ports:
+            if extra not in candidates:
+                candidates.append(extra)
 
     probe_path = "/sdapi/v1/sd-models" if kind == "forge" else "/system_stats"
     for port in candidates:
         url = f"http://127.0.0.1:{port}{probe_path}"
         try:
             with urllib.request.urlopen(url, timeout=1.5) as resp:
-                if resp.status == 200:
-                    return port
-        except (OSError, HTTPException, ValueError):
+                if resp.status != 200:
+                    continue
+                raw = resp.read(65536)
+                if isinstance(raw, (bytes, bytearray)):
+                    parsed = json.loads(raw.decode("utf-8"))
+                    if kind == "forge" and not isinstance(parsed, list):
+                        continue
+                    if kind != "forge" and not (
+                        isinstance(parsed, dict) and ("system" in parsed or "devices" in parsed)
+                    ):
+                        continue
+                return port
+        except (OSError, HTTPException, ValueError, TypeError):
             continue
     return None
 
@@ -334,34 +379,47 @@ class GDriveClient:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".part")
         folder = next(key for key, files in self.files.items() if any(f["id"] == file_id for f in files))
-        req = urllib.request.Request(
-            self.api.site_url + "/api/sd",
-            data=json.dumps({"action": "worker_models", "folder": folder, "file_id": file_id}).encode(),
-            headers={"Content-Type": "application/json", "X-SD-Worker-Token": self.api.token},
-        )
-        log(f"Downloading {label} from Google Drive ({file_id}) ...")
-        with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
-            total = int(resp.headers.get("Content-Length") or 0)
-            downloaded = 0
-            last_report = 0.0
-            while True:
-                buf = resp.read(8 * 1024 * 1024)
-                if not buf:
-                    break
-                out.write(buf)
-                downloaded += len(buf)
-                now = time.time()
-                if now - last_report >= 2.5:
-                    last_report = now
-                    mb_done = downloaded / (1024 * 1024)
-                    if total > 0:
-                        pct = int(downloaded * 100 / total)
-                        mb_total = total / (1024 * 1024)
-                        state.set(
-                            status_message=f"正在从 Google Drive 拉取 {label} ({pct}% · {mb_done:.0f}/{mb_total:.0f} MB)"
-                        )
-                    else:
-                        state.set(status_message=f"正在从 Google Drive 拉取 {label} ({mb_done:.0f} MB)")
+        payload = json.dumps({"action": "worker_models", "folder": folder, "file_id": file_id}).encode()
+        max_attempts = 4
+        for attempt in range(1, max_attempts + 1):
+            req = urllib.request.Request(
+                self.api.site_url + "/api/sd",
+                data=payload,
+                headers={"Content-Type": "application/json", "X-SD-Worker-Token": self.api.token},
+            )
+            log(f"Downloading {label} from Google Drive ({file_id}, attempt {attempt}/{max_attempts}) ...")
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    downloaded = 0
+                    last_report = 0.0
+                    while True:
+                        buf = resp.read(2 * 1024 * 1024)
+                        if not buf:
+                            break
+                        out.write(buf)
+                        downloaded += len(buf)
+                        now = time.time()
+                        if now - last_report >= 2.5:
+                            last_report = now
+                            mb_done = downloaded / (1024 * 1024)
+                            if total > 0:
+                                pct = int(downloaded * 100 / total)
+                                mb_total = total / (1024 * 1024)
+                                state.set(
+                                    status_message=f"正在从 Google Drive 拉取 {label} ({pct}% · {mb_done:.0f}/{mb_total:.0f} MB)"
+                                )
+                            else:
+                                state.set(status_message=f"正在从 Google Drive 拉取 {label} ({mb_done:.0f} MB)")
+                    if total > 0 and downloaded < total:
+                        raise OSError(f"Google Drive 传输中断（{downloaded}/{total} 字节）")
+                break
+            except (OSError, HTTPException, ValueError) as exc:
+                if attempt >= max_attempts:
+                    raise
+                delay = min(10, 2 * attempt)
+                log(f"Google Drive download interrupted ({exc}), retrying in {delay}s ...")
+                time.sleep(delay)
         tmp.replace(dest)
         log(f"Downloaded from Google Drive: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} MB)")
 
@@ -918,35 +976,173 @@ class TunnelManager:
         self.state.set(**{self.field: ""})
 
 
-def download_with_progress(url: str, dest: Path, state: WorkerState, label: str) -> None:
+COMMON_CHECKPOINT_DIRS = (
+    Path("/workspace/ComfyUI/models/checkpoints"),
+    Path("/opt/workspace-internal/ComfyUI/models/checkpoints"),
+    Path("/workspace/stable-diffusion-webui-forge/models/Stable-diffusion"),
+    Path("/workspace/sd-webui-forge/models/Stable-diffusion"),
+    Path("/workspace/stable-diffusion-webui/models/Stable-diffusion"),
+    Path("/workspace/models/checkpoints"),
+)
+
+
+def build_download_candidate_urls(url: str) -> list[str]:
+    clean = url.strip()
+    if not clean:
+        return []
+    candidates: list[str] = []
+    hf_prefix = "https://huggingface.co/"
+    if clean.startswith(hf_prefix):
+        suffix = clean[len(hf_prefix) :]
+        custom_ep = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+        if custom_ep:
+            candidates.append(f"{custom_ep}/{suffix}")
+        candidates.append(clean)
+        mirror_url = f"https://hf-mirror.com/{suffix}"
+        if mirror_url not in candidates:
+            candidates.append(mirror_url)
+    else:
+        candidates.append(clean)
+    return candidates
+
+
+def download_with_progress(
+    url: str,
+    dest: Path,
+    state: WorkerState,
+    label: str,
+    max_attempts: int = 10,
+    retry_delay_base: float = 2.0,
+) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    log(f"Downloading model {label} from {url}")
-    with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        downloaded = 0
-        last_report = 0.0
-        chunk_size = 4 * 1024 * 1024
-        while True:
-            buf = resp.read(chunk_size)
-            if not buf:
-                break
-            out.write(buf)
-            downloaded += len(buf)
-            now = time.time()
-            if now - last_report >= 3.0:
-                last_report = now
-                if total > 0:
-                    pct = int(downloaded * 100 / total)
-                    mb_done = downloaded / (1024 * 1024)
-                    mb_total = total / (1024 * 1024)
-                    state.set(
-                        status_message=f"正在下载模型 {label} ({pct}% · {mb_done:.0f}/{mb_total:.0f} MB)"
-                    )
+    candidates = build_download_candidate_urls(url)
+    if not candidates:
+        raise ValueError("模型下载链接为空")
+
+    expected_total = 0
+    url_idx = 0
+    chunk_size = 1024 * 1024
+
+    for attempt in range(1, max_attempts + 1):
+        existing = tmp.stat().st_size if tmp.exists() else 0
+        if expected_total > 0 and existing == expected_total:
+            break
+        if expected_total > 0 and existing > expected_total:
+            tmp.unlink(missing_ok=True)
+            existing = 0
+
+        active_url = candidates[url_idx % len(candidates)]
+        headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+        if existing > 0:
+            headers["Range"] = f"bytes={existing}-"
+            log(
+                f"Resuming model {label} from {existing / (1024 * 1024):.1f} MB "
+                f"via {active_url} (attempt {attempt}/{max_attempts})"
+            )
+        else:
+            log(f"Downloading model {label} from {active_url} (attempt {attempt}/{max_attempts})")
+
+        req = urllib.request.Request(active_url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                code = getattr(resp, "status", None) or resp.getcode() or 200
+                if code == 206 and existing > 0:
+                    cr = resp.headers.get("Content-Range") or ""
+                    m = re.search(r"/(\d+)\s*$", cr)
+                    cl = int(resp.headers.get("Content-Length") or 0)
+                    total = int(m.group(1)) if m else ((existing + cl) if cl > 0 else expected_total)
+                    open_mode = "ab"
+                    downloaded = existing
                 else:
-                    mb_done = downloaded / (1024 * 1024)
-                    state.set(status_message=f"正在下载模型 {label} ({mb_done:.0f} MB)")
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    open_mode = "wb"
+                    downloaded = 0
+                    existing = 0
+
+                if total > 0:
+                    expected_total = total
+
+                last_report = 0.0
+                last_console_log = time.time()
+                with open(tmp, open_mode) as out:
+                    while True:
+                        buf = resp.read(chunk_size)
+                        if not buf:
+                            break
+                        out.write(buf)
+                        downloaded += len(buf)
+                        now = time.time()
+                        if now - last_report >= 3.0:
+                            last_report = now
+                            mb_done = downloaded / (1024 * 1024)
+                            if expected_total > 0:
+                                pct = int(downloaded * 100 / expected_total)
+                                mb_total = expected_total / (1024 * 1024)
+                                state.set(
+                                    status_message=f"正在下载模型 {label} ({pct}% · {mb_done:.0f}/{mb_total:.0f} MB)"
+                                )
+                                if now - last_console_log >= 15.0:
+                                    last_console_log = now
+                                    log(
+                                        f"Model download {label}: {pct}% ({mb_done:.0f}/{mb_total:.0f} MB)"
+                                    )
+                            else:
+                                state.set(status_message=f"正在下载模型 {label} ({mb_done:.0f} MB)")
+                                if now - last_console_log >= 15.0:
+                                    last_console_log = now
+                                    log(f"Model download {label}: {mb_done:.0f} MB")
+
+                if expected_total > 0 and downloaded < expected_total:
+                    raise OSError(f"远端提前关闭连接（已接收 {downloaded}/{expected_total} 字节）")
+            break
+        except urllib.error.HTTPError as http_err:
+            if http_err.code == 416:
+                cr = (http_err.headers.get("Content-Range") if http_err.headers else "") or ""
+                m = re.search(r"/(\d+)\s*$", cr)
+                if m and existing > 0 and existing == int(m.group(1)):
+                    expected_total = existing
+                    break
+                tmp.unlink(missing_ok=True)
+                expected_total = 0
+                continue
+            if http_err.code in (401, 403, 404) and len(candidates) == 1:
+                raise
+            if len(candidates) > 1:
+                url_idx += 1
+            if attempt >= max_attempts:
+                raise RuntimeError(
+                    f"下载模型 {label} 失败（HTTP {http_err.code}，已重试 {max_attempts} 次）"
+                ) from http_err
+            delay = min(15.0, retry_delay_base * attempt)
+            log(f"HTTP {http_err.code} while downloading {label}; retrying in {delay:.0f}s ...")
+            if delay > 0:
+                time.sleep(delay)
+        except (OSError, HTTPException, ValueError) as exc:
+            now_size = tmp.stat().st_size if tmp.exists() else 0
+            made_progress = now_size > existing
+            if not made_progress and len(candidates) > 1:
+                url_idx += 1
+            if attempt >= max_attempts:
+                raise RuntimeError(
+                    f"下载模型 {label} 失败（已重试 {max_attempts} 次，已保留 {now_size / (1024 * 1024):.1f} MB 分片，重跑命令可继续断点续传）: {exc}"
+                ) from exc
+            delay = min(15.0, retry_delay_base * attempt)
+            state.set(
+                status_message=(
+                    f"模型下载连接波动，{delay:.0f}s 后自动断点续传 "
+                    f"({now_size / (1024 * 1024):.0f} MB · {attempt}/{max_attempts})…"
+                )
+            )
+            log(
+                f"Download interrupted ({type(exc).__name__}: {exc}); "
+                f"saved {now_size / (1024 * 1024):.1f} MB, resuming in {delay:.0f}s ..."
+            )
+            if delay > 0:
+                time.sleep(delay)
+
+    if not tmp.exists():
+        raise RuntimeError(f"模型临时文件缺失: {tmp}")
     tmp.replace(dest)
     log(f"Model ready: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} MB)")
 
@@ -977,13 +1173,17 @@ def ensure_checkpoint(
 
         threading.Thread(target=cache_bg, daemon=True).start()
 
-    # 1. 本地持久化工作目录缓存
+    # 1. 本地持久化工作目录或镜像预置模型目录缓存
     dest = MODELS_DIR / filename
-    if dest.exists() and dest.stat().st_size > 100 * 1024 * 1024:
-        log(f"Reusing cached model: {dest}")
-        state.set(loaded_model=dest.name)
-        cache_checkpoint(dest)
-        return dest
+    for candidate in (dest, *(d / filename for d in COMMON_CHECKPOINT_DIRS)):
+        try:
+            if candidate.exists() and candidate.stat().st_size > 100 * 1024 * 1024:
+                log(f"Reusing cached model: {candidate}")
+                state.set(loaded_model=candidate.name)
+                cache_checkpoint(candidate)
+                return candidate
+        except OSError:
+            continue
 
     # 2. Google Drive (web-cenj-studio/models/checkpoints) 高速拉取
     ckpt_folder = gdrive.folders.get("checkpoints", "") if gdrive.refresh() else ""
@@ -1012,7 +1212,7 @@ def ensure_checkpoint(
     if allow_empty:
         return Path(filename)
 
-    # 4. 直链下载（HuggingFace 等），并在 Google Drive 已启用时自动异步回传缓存
+    # 4. 直链断点续传下载（HuggingFace + 镜像回退），并在 Google Drive 已启用时自动异步回传缓存
     if not url:
         raise RuntimeError(f"未在 Google Drive checkpoints/ 找到 {filename}，且未配置模型下载直链")
 
@@ -1222,7 +1422,7 @@ def start_comfyui(
     for p in controlnets or []:
         symlink_force(p, COMFY_DIR / "models" / "controlnet" / p.name)
 
-    port = COMFY_PORT + slot
+    port = pick_free_local_port(COMFY_PORT + slot)
     state.set(status_message="正在启动 ComfyUI 并初始化显卡…")
     proc = subprocess.Popen(
         [
@@ -1283,7 +1483,7 @@ def start_forge(
     for p in controlnets or []:
         symlink_force(p, FORGE_DIR / "models" / "ControlNet" / p.name)
 
-    port = FORGE_PORT + slot
+    port = pick_free_local_port(FORGE_PORT + slot)
     state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
     env = engine_env(slot if device is None else device)
     env["PIP_NO_BUILD_ISOLATION"] = "1"
@@ -2150,7 +2350,9 @@ def main() -> None:
                 status_message="云端 GPU 连接器已断开（计费实例请在控制台销毁）",
             )
             send_heartbeat(api, state)
-        log("Agent exited cleanly.")
+            log("Agent exited cleanly.")
+        else:
+            log("Agent stopped due to fatal error.")
 
 
 if __name__ == "__main__":

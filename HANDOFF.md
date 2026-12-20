@@ -2,9 +2,9 @@
 
 > **当前状态** · AI 画室已完全移除 Kaggle GPU 唤醒/配额逻辑，重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式）。实际 NexGPU 实例端到端生图待用户实测。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
-> **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；保留 Python 3.12+ 下 SD WebUI Forge `uv` Python 3.10 隔离环境与 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容；修复 `direct` 模式下签发连接器令牌后首条心跳误报 `401`（`mint_agent_token` 自动切回 `agent`，心跳鉴权按 `agent` 模式校验有效期，并在 `agent.py` 打印服务端 `message`）。
-> **上次更新** · 2026-12-20，完成 AI 画室迁移至 NexGPU / 通用云端 GPU 双模式架构（删除 `functions/_lib/kaggle.ts`、`scripts/kaggle_push.py` 与 `public/kaggle/worker.py`，新增 `functions/_lib/studio.ts`、`functions/_lib/sd-direct.ts` 与 `public/studio/agent.py`）；此前同日已完成外卖店铺「1991 韩式炸鸡」、5 类导出文案自定义模板系统与首页 USD/CNY 汇率胶囊。
-> **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（14 个 Python 用例）。
+> **上次修复** · 修复 NexGPU 连接器 `public/studio/agent.py` 直链拉取大模型时 SSL 断流抛 `BrokenPipeError` 退出且无断点续传的问题（新增 HTTP `Range` 断点续传、10 次指数退避重试、`HF_ENDPOINT` / `hf-mirror.com` 自动回退与镜像预置模型目录复用）；补充 NexGPU / Vast 预置镜像内部免密端口（`18188` / `17860`）探测与 JSON 校验、自启动端口冲突自动避让，以及异常退出时不再误报 `Agent exited cleanly.`；此前已修复 `direct` 切回 `agent` 首条心跳误报 `401`。
+> **上次更新** · 2026-12-20，完成 AI 画室迁移至 NexGPU / 通用云端 GPU 双模式架构并加固 `agent.py` 断点续传与 NexGPU 镜像适配；此前同日已完成外卖店铺「1991 韩式炸鸡」、5 类导出文案自定义模板系统与首页 USD/CNY 汇率胶囊。
+> **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（16 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。**通过 `npm run format && npm run check` 后必须直接 `git commit` 并推送到远端 `main`（除非用户明确要求暂不提交或另开分支）。**
@@ -286,7 +286,7 @@ python scripts/verify_vocab.py
 
 - **双模式接入**：
   - **`direct` 直连地址模式**：管理员在控制台填写远端公网地址（如 `http://IP:9000` 或 `https://...`，支持可选 Basic `user:pass` / Bearer Token 存入 `sd_secrets.direct_auth`）。后端 `sd-direct.ts` 内置 SSRF 校验（禁止 localhost、内网 IP 与元数据地址），直接调用 ComfyUI（异步 `/prompt` + `/history` + `/view`）或 SD WebUI Forge（`/sdapi/v1/{txt2img|img2img}`）。HTTP 直连地址在 HTTPS 画室页面中**禁止内嵌 `<iframe>`**（Mixed Content 保护），仅提供新窗口打开。
-  - **`agent` 安全连接器模式**：管理员点击「签发令牌并生成启动命令」，在 NexGPU 网页终端运行一行命令拉取 [`public/studio/agent.py`](./public/studio/agent.py)。连接器优先自动检测并无损接管本机已运行的 ComfyUI/Forge（退出时不终止被接管进程），否则在持久化目录自动部署启动；同时自动发现本地模型并上报 `remote_models`。
+  - **`agent` 安全连接器模式**：管理员点击「签发令牌并生成启动命令」，在 NexGPU 网页终端运行一行命令拉取 [`public/studio/agent.py`](./public/studio/agent.py)。连接器优先自动检测并无损接管本机已运行的 ComfyUI/Forge（含 NexGPU/Vast 镜像内部免密端口 `18188` / `17860` 及 JSON 响应校验，退出时不终止被接管进程），未检测到时自动避开已占用端口并在持久化目录部署启动（优先复用 `/workspace` 预置模型目录，直链下载支持 HTTP `Range` 断点续传、10 次重试与 `hf-mirror.com` 自动回退）；同时自动发现本地模型并上报 `remote_models`。
 - **计费与销毁提醒**：NexGPU 等按小时计费 GPU **停机仍收取数据盘存储费**，只有销毁实例才完全停止计费。管理员专属 `#adminBillingBar` 展示本次会话在线计时、按 `hourly_rate` / `billing_currency` 的费用估算以及 `console_url` 快捷入口；默认 `idle_action` 为 `"keep"`（也支持 `"close_tunnel"` 与 `"stop_agent"`）。
 - **正式 Worker 中转**：与 Pages 分开部署。仓库根目录分别执行 `npx wrangler deploy -c workers/studio/forge.jsonc` 和 `npx wrangler deploy -c workers/studio/comfyui.jsonc`。绑定名 `HUB`，分别使用 `cenj-forge` 和 `cenj-comfyui`，域名后缀 `cenjing.workers.dev`。变更域名时同步更新 [`public/studio/agent.py`](./public/studio/agent.py) 和 [`functions/api/sd.ts`](./functions/api/sd.ts) 白名单。
 - D1 自动补齐 `sd_config`（`provider_mode`、`direct_url`、`hourly_rate`、`billing_currency`、`console_url`、`public_models`、`idle_action`、`relay_mode` 等）、`sd_worker.remote_models_json` 与 `sd_jobs`（`checkpoint`、`remote_id`）。原生开关开启时，`auto` 优先中转，首次等待 15 秒后可回退 Quick Tunnel；`relay`、`quick` 强制指定线路。Worker 通过 Pages 的 `worker_relay` 验证当前会话凭据（24h 有效期），浏览器用管理员获取的片段密钥换取 1 小时 Cookie。上传上限 32 MiB，普通请求超时 10 分钟。禁止公开分享原生链接。
