@@ -35,7 +35,7 @@ export default {
         return status(403);
       const check = await fetch("https://web-cenj.pages.dev/api/sd", {
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         headers: { "Content-Type": "application/json", "X-SD-Worker-Token": token },
         body: JSON.stringify({ action: "worker_relay", engine: e.ENGINE }),
       });

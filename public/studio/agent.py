@@ -811,6 +811,7 @@ class EngineRelay:
 
         self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
         delay = 2
+        logged_failure = False
         while not self.stop_event.is_set():
             try:
                 async with (
@@ -828,14 +829,21 @@ class EngineRelay:
                     if await link.receive_str(timeout=12) != "ready":
                         raise ConnectionError("Relay handshake failed")
                     self.online = True
+                    logged_failure = False
                     delay = 2
+                    log(f"Cloudflare Worker Relay connected ({self.host})")
                     await relay_session(self, link, client)
             except Exception as exc:  # noqa: BLE001 - reconnect on transport errors
-                log(f"Relay disconnected: {type(exc).__name__}")
+                if not logged_failure:
+                    log(
+                        f"Worker Relay unavailable ({type(exc).__name__}), "
+                        "will fall back to Cloudflare Quick Tunnel if auto mode is enabled"
+                    )
+                    logged_failure = True
             finally:
                 self.online = False
             await asyncio.sleep(delay)
-            delay = min(60, delay * 2)
+            delay = min(180, delay * 2)
 
     def stop(self):
         self.stop_event.set()
@@ -1185,7 +1193,11 @@ def ensure_checkpoint(
         except OSError:
             continue
 
-    # 2. Google Drive (web-cenj-studio/models/checkpoints) 高速拉取
+    # 2. 已接管本机现成引擎时直接使用本机已有模型，无需请求远端模型目录或下载
+    if allow_empty:
+        return Path(filename)
+
+    # 3. Google Drive (web-cenj-studio/models/checkpoints) 高速拉取
     ckpt_folder = gdrive.folders.get("checkpoints", "") if gdrive.refresh() else ""
     if ckpt_folder:
         try:
@@ -1207,10 +1219,6 @@ def ensure_checkpoint(
                 return target_path
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             log(f"Google Drive checkpoint lookup/download failed, falling back to URL: {exc}")
-
-    # 3. 已接管本机引擎时可跳过下载
-    if allow_empty:
-        return Path(filename)
 
     # 4. 直链断点续传下载（HuggingFace + 镜像回退），并在 Google Drive 已启用时自动异步回传缓存
     if not url:

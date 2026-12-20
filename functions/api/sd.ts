@@ -1087,8 +1087,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         const creds =
           config.use_gdrive && getGDriveCredentials(env, config.gdrive_root_folder_id, d1Secrets);
         if (!creds) return noStoreJsonResponse({ status: "ok", enabled: false });
-        const { accessToken } = await getGDriveAccessToken(creds);
-        const folders = await ensureGDriveStudioFolders(accessToken, creds.rootFolderId);
+        let accessToken: string;
+        let folders: Awaited<ReturnType<typeof ensureGDriveStudioFolders>>;
+        try {
+          ({ accessToken } = await getGDriveAccessToken(creds));
+          folders = await ensureGDriveStudioFolders(accessToken, creds.rootFolderId);
+        } catch (err) {
+          if (body.operation === "cache" || body.file_id) {
+            return reject(`Google Drive 访问失败: ${getErrorMessage(err)}`, 502);
+          }
+          return noStoreJsonResponse({
+            status: "ok",
+            enabled: false,
+            message: getErrorMessage(err),
+          });
+        }
         if (body.operation === "cache") {
           if (
             body.name !== modelSpec.filename ||

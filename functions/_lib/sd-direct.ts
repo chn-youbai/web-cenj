@@ -160,12 +160,16 @@ async function directFetch(
   for (const [k, v] of Object.entries(authHeaders)) {
     headers.set(k, v);
   }
-  return fetch(url, {
+  const resp = await fetch(url, {
     ...init,
     headers,
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if (resp.status >= 300 && resp.status < 400) {
+    throw new Error(`远端引擎返回重定向（HTTP ${resp.status}），请填写最终直连地址`);
+  }
+  return resp;
 }
 
 function extractComfyComboOptions(objInfo: unknown, nodeName: string, inputKey: string): string[] {

@@ -1,9 +1,9 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **当前状态** · AI 画室已完全移除 Kaggle GPU 唤醒/配额逻辑，重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式）。实际 NexGPU 实例端到端生图待用户实测。
+> **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。独立中转 Worker 需重新执行一次 `npx wrangler deploy -c workers/studio/forge.jsonc` 与 `comfyui.jsonc` 以同步 `redirect: "manual"` 修复。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
-> **上次修复** · 修复 NexGPU 连接器 `public/studio/agent.py` 直链拉取大模型时 SSL 断流抛 `BrokenPipeError` 退出且无断点续传的问题（新增 HTTP `Range` 断点续传、10 次指数退避重试、`HF_ENDPOINT` / `hf-mirror.com` 自动回退与镜像预置模型目录复用）；补充 NexGPU / Vast 预置镜像内部免密端口（`18188` / `17860`）探测与 JSON 校验、自启动端口冲突自动避让，以及异常退出时不再误报 `Agent exited cleanly.`；此前已修复 `direct` 切回 `agent` 首条心跳误报 `401`。
-> **上次更新** · 2026-12-20，完成 AI 画室迁移至 NexGPU / 通用云端 GPU 双模式架构并加固 `agent.py` 断点续传与 NexGPU 镜像适配；此前同日已完成外卖店铺「1991 韩式炸鸡」、5 类导出文案自定义模板系统与首页 USD/CNY 汇率胶囊。
+> **上次修复** · 修复 `workers/studio/index.js` 与 `functions/_lib/sd-direct.ts` 在 Cloudflare `workerd` 运行时传 `redirect: "error"` 抛 `1101` 导致 Worker Relay 握手报 `WSServerHandshakeError` 的问题（统一改为 `redirect: "manual"`，并抑制回退 Quick Tunnel 后的重复重连刷屏）；`worker_models` 目录查询在 Google Drive 不可用时优雅降级返回 `enabled: false` 且已接管本机引擎时跳过远程目录查询；`agent.py` 支持 HTTP `Range` 断点续传、`hf-mirror.com` 自动回退与 NexGPU 内部端口（`18188` / `17860`）无损接管。
+> **上次更新** · 2026-12-20，完成 NexGPU 实机连接器加固、Worker Relay `redirect: "manual"` 修复与 `worker_models` 容错降级。
 > **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（16 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
