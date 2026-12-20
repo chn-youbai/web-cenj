@@ -1699,7 +1699,15 @@ def send_heartbeat(api: ApiClient, state: WorkerState) -> dict[str, Any] | None:
             )
             return resp
     except urllib.error.HTTPError as exc:
-        log(f"Heartbeat error: {exc}")
+        detail = ""
+        try:
+            err_raw = exc.read().decode("utf-8", errors="ignore").strip()
+            if err_raw:
+                err_obj = json.loads(err_raw)
+                detail = str(err_obj.get("message") or "").strip()
+        except Exception:  # noqa: BLE001 - best-effort error body decoding
+            detail = ""
+        log(f"Heartbeat error: {exc}" + (f" ({detail})" if detail else ""))
         if exc.code == 401:
             state.set(stop_requested=True)
     except (OSError, HTTPException, ValueError, RuntimeError) as exc:

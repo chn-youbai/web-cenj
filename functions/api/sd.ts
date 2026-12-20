@@ -1019,7 +1019,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (
         workerRow?.session_token_hash &&
         (Date.now() - workerRow.session_started_at > 24 * 3600000 ||
-          computeEffectiveWorkerState(workerRow, false, config).status === "offline" ||
+          computeEffectiveWorkerState(workerRow, false, { ...config, provider_mode: "agent" })
+            .status === "offline" ||
           workerRow.status === "error")
       )
         return reject("算力会话已过期", 401);
@@ -1409,24 +1410,28 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const launchCommand = buildAgentLaunchCommand(siteOrigin, sessionToken);
 
       await recoverJobs(db);
-      await db
-        .prepare(
-          `UPDATE sd_worker
-           SET status = 'starting',
-               active_engine = ?,
-               tunnel_url = '', secondary_url = '',
-               status_message = '已生成连接器启动命令，等待终端接入…',
-               current_job_id = '',
-               stop_requested = 0,
-               tunnel_requested = ?,
-               session_token_hash = ?,
-               session_started_at = ?,
-               last_heartbeat_at = 0,
-               updated_at = ?
-           WHERE id = 'main'`,
-        )
-        .bind(config.engine, config.enable_tunnel ? 1 : 0, sessionTokenHash, now, now)
-        .run();
+      await db.batch([
+        db
+          .prepare("UPDATE sd_config SET provider_mode = 'agent', updated_at = ? WHERE id = 'main'")
+          .bind(now),
+        db
+          .prepare(
+            `UPDATE sd_worker
+             SET status = 'starting',
+                 active_engine = ?,
+                 tunnel_url = '', secondary_url = '',
+                 status_message = '已生成连接器启动命令，等待终端接入…',
+                 current_job_id = '',
+                 stop_requested = 0,
+                 tunnel_requested = ?,
+                 session_token_hash = ?,
+                 session_started_at = ?,
+                 last_heartbeat_at = 0,
+                 updated_at = ?
+             WHERE id = 'main'`,
+          )
+          .bind(config.engine, config.enable_tunnel ? 1 : 0, sessionTokenHash, now, now),
+      ]);
 
       const fresh = await readConfigAndWorker(db);
       return noStoreJsonResponse({

@@ -2,7 +2,7 @@
 
 > **当前状态** · AI 画室已完全移除 Kaggle GPU 唤醒/配额逻辑，重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式）。实际 NexGPU 实例端到端生图待用户实测。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
-> **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；保留 Python 3.12+ 下 SD WebUI Forge `uv` Python 3.10 隔离环境与 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
+> **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；保留 Python 3.12+ 下 SD WebUI Forge `uv` Python 3.10 隔离环境与 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容；修复 `direct` 模式下签发连接器令牌后首条心跳误报 `401`（`mint_agent_token` 自动切回 `agent`，心跳鉴权按 `agent` 模式校验有效期，并在 `agent.py` 打印服务端 `message`）。
 > **上次更新** · 2026-12-20，完成 AI 画室迁移至 NexGPU / 通用云端 GPU 双模式架构（删除 `functions/_lib/kaggle.ts`、`scripts/kaggle_push.py` 与 `public/kaggle/worker.py`，新增 `functions/_lib/studio.ts`、`functions/_lib/sd-direct.ts` 与 `public/studio/agent.py`）；此前同日已完成外卖店铺「1991 韩式炸鸡」、5 类导出文案自定义模板系统与首页 USD/CNY 汇率胶囊。
 > **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（14 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。

@@ -222,10 +222,14 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
   it("mints one-time agent tokens, redacts admin fields from guests, and completes image roundtrip", async () => {
     const { env } = createMockSdEnv();
 
+    // Start in direct mode without a URL to guard against false 401 when minting an agent token
+    await send(env, { action: "update_config", provider_mode: "direct", direct_url: "" }, admin);
+
     const minted = await send(env, { action: "mint_agent_token" }, admin);
     expect(minted.status).toBe("ok");
     expect(minted.agent_token).toMatch(/^sdw_/);
     expect(minted.launch_command).toContain("/studio/agent.py");
+    expect((minted as { config?: { provider_mode?: string } }).config?.provider_mode).toBe("agent");
     const token = minted.agent_token || "";
 
     await send(
