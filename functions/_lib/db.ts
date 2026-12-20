@@ -879,6 +879,16 @@ async function initSdTablesOnce(db: D1Database): Promise<void> {
     "ALTER TABLE sd_jobs ADD COLUMN controlnet_model TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE sd_jobs ADD COLUMN controlnet_weight REAL NOT NULL DEFAULT 0.8",
     "ALTER TABLE sd_jobs ADD COLUMN control_image_data TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sd_config ADD COLUMN provider_mode TEXT DEFAULT 'agent'",
+    "ALTER TABLE sd_config ADD COLUMN direct_url TEXT DEFAULT ''",
+    "ALTER TABLE sd_config ADD COLUMN hourly_rate REAL DEFAULT 0",
+    "ALTER TABLE sd_config ADD COLUMN billing_currency TEXT DEFAULT 'USD'",
+    "ALTER TABLE sd_config ADD COLUMN console_url TEXT DEFAULT 'https://console.nexgpu.net/'",
+    "ALTER TABLE sd_config ADD COLUMN public_models TEXT DEFAULT ''",
+    "ALTER TABLE sd_config ADD COLUMN idle_action TEXT DEFAULT 'keep'",
+    "ALTER TABLE sd_worker ADD COLUMN remote_models_json TEXT DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN checkpoint TEXT DEFAULT ''",
+    "ALTER TABLE sd_jobs ADD COLUMN remote_id TEXT DEFAULT ''",
   ];
   const known = new Set<string>();
   for (const table of ["sd_config", "sd_worker", "sd_jobs"]) {

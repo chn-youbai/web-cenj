@@ -1,7 +1,7 @@
 import { verifyAdminPassword } from "./auth";
 import { type Env, getEnvString } from "./env";
 import { noStoreJsonResponse } from "./http";
-import { sha256Hex } from "./kaggle";
+import { sha256Hex } from "./studio";
 
 async function sessionKey(env: Env, request: Request) {
   const id = request.headers.get("Cookie")?.match(/(?:^|; *)sd_admin=([a-f0-9-]{36})(?:;|$)/)?.[1];
@@ -56,19 +56,22 @@ export async function studioOwner(request: Request) {
   const owner = request.headers.get("X-SD-Owner") || "";
   return /^[a-zA-Z0-9_-]{32,80}$/.test(owner) ? sha256Hex(owner) : "";
 }
-export function weekStart() {
-  return Math.floor((Date.now() + 3 * 86400000) / 604800000) * 604800000 - 3 * 86400000;
-}
 
 // A lease belongs to one attempt, so an old GPU cannot overwrite a retried job.
+// Direct-mode jobs are recovered strictly by progress/start timeout, independent of agent heartbeat.
 export async function recoverJobs(db: D1Database) {
   const now = Date.now();
   return db
     .prepare(`UPDATE sd_jobs SET status=CASE WHEN attempts<2 THEN 'queued' ELSE 'failed' END,
     progress=0, progress_text='渲染超时',error_message=CASE WHEN attempts<2 THEN '' ELSE 'GPU 失联或任务超时' END,
-    finished_at=CASE WHEN attempts<2 THEN NULL ELSE ? END,slot=NULL,lease=''
-    WHERE status='running' AND (last_progress<? OR started_at<? OR
-    (SELECT last_heartbeat_at FROM sd_worker WHERE id='main')<?)`)
-    .bind(now, now - 150000, now - 900000, now - 95000)
+    finished_at=CASE WHEN attempts<2 THEN NULL ELSE ? END,slot=NULL,lease='',remote_id=''
+    WHERE status='running' AND (
+      (lease LIKE 'direct%' AND (last_progress<? OR started_at<?))
+      OR (lease NOT LIKE 'direct%' AND (
+        last_progress<? OR started_at<? OR
+        (SELECT last_heartbeat_at FROM sd_worker WHERE id='main')<?
+      ))
+    )`)
+    .bind(now, now - 180000, now - 900000, now - 150000, now - 900000, now - 95000)
     .run();
 }

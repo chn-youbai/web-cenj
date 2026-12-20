@@ -123,7 +123,7 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
     id: "studio",
     label: "AI 画室",
     shortLabel: "画室",
-    subtitle: "Kaggle GPU · ComfyUI / SD Forge 生图工坊",
+    subtitle: "云端 GPU · ComfyUI / SD Forge 生图工坊",
     href: "./studio.html",
     group: "media",
     keywords: [
@@ -134,7 +134,8 @@ export const NAV_ITEMS: readonly NavItemMeta[] = [
       "comfy",
       "comfyui",
       "forge",
-      "kaggle",
+      "nexgpu",
+      "gpu",
       "diffusion",
       "draw",
       "画室",

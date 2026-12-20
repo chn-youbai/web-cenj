@@ -707,8 +707,11 @@ export interface HorizonSubmitResponse {
   error?: string;
 }
 
-/* ---------- Kaggle GPU AI 画室 (/api/sd, /api/sd-image) ---------- */
+/* ---------- 云端 GPU AI 画室 (/api/sd, /api/sd-image) ---------- */
 export type SdEngine = "comfyui" | "forge";
+export type SdProviderMode = "direct" | "agent";
+export type SdIdleAction = "keep" | "close_tunnel" | "stop_agent";
+export type SdBillingCurrency = "USD" | "CNY";
 export type SdModelPresetId = "sdxl_turbo" | "sdxl_lightning" | "realvis_lightning" | "custom";
 export type SdJobMode = "txt2img" | "img2img" | "workflow";
 export type SdJobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
@@ -720,6 +723,12 @@ export type SdWorkerStatus =
   | "busy"
   | "stopping"
   | "error";
+
+export interface SdRemoteModels {
+  checkpoints: string[];
+  loras: string[];
+  controlnet: string[];
+}
 
 export interface SdModelPreset {
   id: SdModelPresetId;
@@ -759,18 +768,22 @@ export interface SdConfig {
   max_gpus: number;
   split_engines: boolean;
   relay_mode: "auto" | "relay" | "quick";
+  provider_mode: SdProviderMode;
+  direct_url: string;
+  hourly_rate: number;
+  billing_currency: SdBillingCurrency;
+  console_url: string;
+  public_models: string;
+  idle_action: SdIdleAction;
   aux_models: string;
   engine: SdEngine;
   model_preset: SdModelPresetId;
   model_url: string;
   model_filename: string;
-  kaggle_slug: string;
-  kaggle_datasets: string;
   use_gdrive: boolean;
   gdrive_root_folder_id: string;
   enable_tunnel: boolean;
   idle_timeout_min: number;
-  auto_wake: boolean;
   default_steps: number;
   default_cfg: number;
   default_width: number;
@@ -781,6 +794,7 @@ export interface SdConfig {
 export interface SdWorkerState {
   gpu_count: number;
   online_ms: number;
+  session_online_ms: number;
   status: SdWorkerStatus;
   raw_status: SdWorkerStatus;
   active_engine: SdEngine | "";
@@ -791,9 +805,9 @@ export interface SdWorkerState {
   tunnel_available: boolean;
   tunnel_url?: string;
   secondary_url?: string;
+  remote_models?: SdRemoteModels;
   status_message: string;
   current_job_id: string;
-  kaggle_status: string;
   stop_requested: boolean;
   tunnel_requested: boolean;
   session_started_at: number;
@@ -807,6 +821,7 @@ export interface SdJobItem {
   mine: boolean;
   slot: number | null;
   lora: string;
+  checkpoint?: string;
   denoise?: number;
   has_init_image?: boolean;
   controlnet_model?: string;
@@ -845,9 +860,7 @@ export interface SdStatusResponse {
   status: "ok" | "error";
   server_time: number;
   is_admin: boolean;
-  kaggle_configured: boolean;
-  kaggle_username_hint?: string;
-  has_kaggle_key?: boolean;
+  has_direct_auth?: boolean;
   gdrive_configured: boolean;
   gdrive_mode?: "bridge" | "oauth" | "none";
   gdrive_bridge_url_hint?: string;
@@ -865,10 +878,10 @@ export interface SdActionResponse {
   job?: SdJobItem;
   config?: SdConfig;
   worker?: SdWorkerState;
-  auto_woke?: boolean;
-  wake_error?: string;
-  kaggle_ref?: string;
-  kaggle_url?: string;
+  agent_token?: string;
+  launch_command?: string;
+  remote_models?: SdRemoteModels;
+  latency_ms?: number;
   gallery_id?: string;
   gdrive_folders?: SdGDriveFolders;
   gdrive_models?: {

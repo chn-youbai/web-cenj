@@ -18,8 +18,6 @@ export interface Env {
   APPLE_ID_EMAIL?: string;
   APPLE_ID_PASSWORD?: string;
   GITHUB_MEDIA_TOKEN?: string;
-  KAGGLE_USERNAME?: string;
-  KAGGLE_KEY?: string;
   SD_WORKER_SECRET?: string;
   GDRIVE_CLIENT_ID?: string;
   GDRIVE_CLIENT_SECRET?: string;

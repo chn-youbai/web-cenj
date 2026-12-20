@@ -1,13 +1,15 @@
 """
-Web-Cenj Kaggle GPU Worker (ComfyUI + Stable Diffusion WebUI Forge + Google Drive + Optional Quick Tunnel)
+Web-Cenj Cloud GPU Studio Agent (ComfyUI + Stable Diffusion WebUI Forge + Google Drive + Relay/Tunnel)
 
-在 Kaggle 免费 GPU（T4 / P100）环境中运行：
+在 NexGPU 或任意 Linux GPU 实例的终端中运行：
 1. 启动后向 Cloudflare Pages (/api/sd) 上报心跳、拉取配置并通过站点读取授权模型
-2. 模型加载优先级：/kaggle/input 本地挂载 → Google Drive (web-cenj-studio/models/checkpoints) → HuggingFace 直链（下载后自动回传缓存到 Google Drive）
-3. 自动同步 Google Drive 中的 LoRA (models/loras) 与 VAE (models/vae) 到 ComfyUI / SD Forge
-4. 轮询认领 D1 生图队列（支持文生图与 ComfyUI Workflow JSON），实时回报进度并回传成图至 /api/sd-image（自动存入 Google Drive outputs/）
-5. 混合模式：按管理员实时开关动态启停 cloudflared 临时隧道，直连原生 ComfyUI / Forge UI
-6. 空闲超时或收到管理员休眠指令后自动安全退出，最大化节省 Kaggle 每周 30h GPU 额度
+2. 优先自动接管本机已启动的 ComfyUI / SD WebUI Forge 实例（退出时不会关闭被接管的进程）；
+   若未检测到，则自动在持久化目录拉取/启动引擎
+3. 模型加载优先级：本地持久化目录缓存 → Google Drive (web-cenj-studio/models/checkpoints) → HuggingFace 直链（下载后自动回传缓存到 Google Drive）
+4. 自动发现本地引擎的 Checkpoints / LoRAs / ControlNet 并在心跳中上报，供画室后台选择与公开白名单
+5. 轮询认领 D1 生图队列（支持 txt2img / img2img / ControlNet / ComfyUI Workflow JSON 与按任务切换底模），实时回报进度并回传成图至 /api/sd-image（自动存入 Google Drive outputs/）
+6. 混合模式：通过 Cloudflare Workers HTTPS 中继或 cloudflared 临时隧道提供原生 ComfyUI / Forge UI 访问
+7. 按管理员配置的 idle_action（keep / close_tunnel / stop_agent）处理空闲超时；按小时计费实例停机仍收存储费，用完请及时在控制台销毁
 """
 
 from __future__ import annotations
@@ -30,7 +32,25 @@ from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
-WORK_DIR = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path.cwd() / ".sd_work"
+
+def resolve_work_dir() -> Path:
+    custom = os.environ.get("WEB_CENJ_WORK_DIR", "").strip()
+    if custom:
+        return Path(custom)
+    for candidate in (
+        Path("/workspace/web-cenj-studio"),
+        Path("/root/autodl-tmp/web-cenj-studio"),
+        Path("/data/web-cenj-studio"),
+    ):
+        try:
+            if candidate.exists() or (candidate.parent.exists() and os.access(candidate.parent, os.W_OK)):
+                return candidate
+        except OSError:
+            continue
+    return Path.cwd() / ".sd_work"
+
+
+WORK_DIR = resolve_work_dir()
 MODELS_ROOT = WORK_DIR / "sd_models"
 MODELS_DIR = MODELS_ROOT / "checkpoints"
 LORAS_DIR = MODELS_ROOT / "loras"
@@ -42,7 +62,9 @@ CLOUDFLARED_BIN = WORK_DIR / "cloudflared"
 
 COMFY_PORT = 8188
 FORGE_PORT = 7860
+ACTIVE_PORTS: dict[int, int] = {}
 
+USER_AGENT = "web-cenj-studio-agent/2.0"
 
 FORGE_SAMPLER_MAP = {
     "euler": "Euler",
@@ -55,28 +77,136 @@ FORGE_SAMPLER_MAP = {
 }
 
 
+class AttachedProcess:
+    """Wrapper representing an already-running local engine that must not be killed on exit."""
+
+    attached = True
+    returncode: int | None = None
+
+    def __init__(self, kind: str, port: int) -> None:
+        self.kind = kind
+        self.port = port
+
+    def poll(self) -> int | None:
+        return None
+
+    def terminate(self) -> None:
+        return None
+
+    def kill(self) -> None:
+        return None
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0
+
+
 def log(msg: str) -> None:
     ts = time.strftime("%H:%M:%S")
     print(f"[{ts}] {msg}", flush=True)
+
+
+def get_engine_port(kind: str, slot: int) -> int:
+    if slot in ACTIVE_PORTS:
+        return ACTIVE_PORTS[slot]
+    base = FORGE_PORT if kind == "forge" else COMFY_PORT
+    return base + slot
 
 
 def resolve_worker_token() -> str:
     token = os.environ.get("WEB_CENJ_WORKER_TOKEN", "").strip()
     if token:
         return token
-    token = os.environ.get("SD_WORKER_SECRET", "").strip()
-    if token:
-        return token
-    try:
-        from kaggle_secrets import UserSecretsClient  # type: ignore
+    return os.environ.get("SD_WORKER_SECRET", "").strip()
 
-        client = UserSecretsClient()
-        secret = client.get_secret("SD_WORKER_SECRET")
-        if secret and str(secret).strip():
-            return str(secret).strip()
-    except Exception as exc:  # noqa: BLE001 - Kaggle secret provider has runtime-specific exceptions
-        log(f"Worker token unavailable ({type(exc).__name__})")
-    return ""
+
+def should_handle_idle(idle_action: str, idle_sec: float, timeout_sec: float) -> str:
+    if timeout_sec <= 0 or idle_sec < timeout_sec:
+        return "none"
+    action = (idle_action or "keep").strip().lower()
+    if action == "stop_agent":
+        return "stop"
+    if action == "close_tunnel":
+        return "close_tunnel"
+    return "none"
+
+
+def detect_running_engine(kind: str, slot: int = 0) -> int | None:
+    """Probe local ports for an already-running ComfyUI or SD WebUI Forge instance."""
+    candidates: list[int] = []
+    if slot == 0:
+        env_key = "WEB_CENJ_FORGE_PORT" if kind == "forge" else "WEB_CENJ_COMFY_PORT"
+        raw_port = os.environ.get(env_key, "").strip()
+        if raw_port.isdigit():
+            p = int(raw_port)
+            if 1 <= p <= 65535:
+                candidates.append(p)
+    default_port = (FORGE_PORT if kind == "forge" else COMFY_PORT) + slot
+    if default_port not in candidates:
+        candidates.append(default_port)
+    if slot == 0 and 9000 not in candidates:
+        candidates.append(9000)
+
+    probe_path = "/sdapi/v1/sd-models" if kind == "forge" else "/system_stats"
+    for port in candidates:
+        url = f"http://127.0.0.1:{port}{probe_path}"
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    return port
+        except (OSError, HTTPException, ValueError):
+            continue
+    return None
+
+
+def _extract_comfy_combo(data: dict[str, Any], node_name: str, field_name: str) -> list[str]:
+    try:
+        items = data[node_name]["input"]["required"][field_name][0]
+        if isinstance(items, list):
+            return [str(x).strip() for x in items if str(x).strip()][:200]
+    except (KeyError, IndexError, TypeError):
+        pass
+    return []
+
+
+def discover_local_models(kind: str, port: int) -> dict[str, list[str]]:
+    """Query a local ComfyUI or Forge instance for installed checkpoints, LoRAs, and ControlNets."""
+    base = f"http://127.0.0.1:{port}"
+    result: dict[str, list[str]] = {"checkpoints": [], "loras": [], "controlnet": []}
+    if kind == "forge":
+        for key, path, field in (
+            ("checkpoints", "/sdapi/v1/sd-models", "title"),
+            ("loras", "/sdapi/v1/loras", "name"),
+        ):
+            try:
+                with urllib.request.urlopen(f"{base}{path}", timeout=4) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                if isinstance(payload, list):
+                    names = [str(item.get(field) or item.get("model_name") or "").strip() for item in payload if isinstance(item, dict)]
+                    result[key] = [n for n in names if n][:200]
+            except (OSError, HTTPException, ValueError, TypeError):
+                pass
+        try:
+            with urllib.request.urlopen(f"{base}/controlnet/model_list", timeout=4) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("model_list"), list):
+                result["controlnet"] = [str(x).strip() for x in payload["model_list"] if str(x).strip()][:200]
+        except (OSError, HTTPException, ValueError, TypeError):
+            pass
+        return result
+
+    for key, node_name, field_name in (
+        ("checkpoints", "CheckpointLoaderSimple", "ckpt_name"),
+        ("loras", "LoraLoader", "lora_name"),
+        ("controlnet", "ControlNetLoader", "control_net_name"),
+    ):
+        try:
+            with urllib.request.urlopen(f"{base}/object_info/{node_name}", timeout=4) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            if isinstance(payload, dict):
+                result[key] = _extract_comfy_combo(payload, node_name, field_name)
+        except (OSError, HTTPException, ValueError, TypeError):
+            pass
+    return result
 
 
 def query_gpu_info() -> tuple[str, int, int]:
@@ -124,7 +254,7 @@ class ApiClient:
             headers={
                 "Content-Type": "application/json",
                 "X-SD-Worker-Token": self.token,
-                "User-Agent": "web-cenj-kaggle-worker/1.1",
+                "User-Agent": USER_AGENT,
             },
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -161,7 +291,7 @@ class ApiClient:
                 "X-SD-Seed": str(seed),
                 "X-SD-Model": urllib.parse.quote(model_name, safe=""),
                 "X-SD-Duration-Ms": str(duration_ms),
-                "User-Agent": "web-cenj-kaggle-worker/1.1",
+                "User-Agent": USER_AGENT,
             },
         )
         with urllib.request.urlopen(req, timeout=90) as resp:
@@ -250,7 +380,7 @@ class GDriveClient:
         if not upload_url:
             return
 
-        chunk_size = 32 * 1024 * 1024  # 32 MB (multiple of 256 KB)
+        chunk_size = 32 * 1024 * 1024
         offset = 0
         with open(src, "rb") as f:
             while offset < total_size:
@@ -289,11 +419,13 @@ class WorkerState:
         self.loaded_model = ""
         self.tunnel_url = ""
         self.secondary_url = ""
-        self.status_message = "Kaggle GPU 实例已启动，正在初始化…"
+        self.status_message = "云端 GPU 连接器已启动，正在初始化…"
         self.current_job_id = ""
         self.stop_requested = False
         self.tunnel_requested = False
         self.idle_timeout_min = 15
+        self.idle_action = "keep"
+        self.remote_models: dict[str, list[str]] = {}
         self.config: dict[str, Any] = {}
         self.model_spec: dict[str, str] = {}
 
@@ -316,6 +448,8 @@ class WorkerState:
                 "stop_requested": self.stop_requested,
                 "tunnel_requested": self.tunnel_requested,
                 "idle_timeout_min": self.idle_timeout_min,
+                "idle_action": self.idle_action,
+                "remote_models": self.remote_models,
             }
 
 
@@ -784,25 +918,10 @@ class TunnelManager:
         self.state.set(**{self.field: ""})
 
 
-def find_local_kaggle_model(preferred_filename: str) -> Path | None:
-    input_root = Path("/kaggle/input")
-    if not input_root.exists():
-        return None
-    candidates: list[Path] = []
-    for path in input_root.rglob("*.safetensors"):
-        if path.is_file():
-            if preferred_filename and path.name.lower() == preferred_filename.lower():
-                return path
-            candidates.append(path)
-    if not preferred_filename and candidates:
-        return candidates[0]
-    return None
-
-
 def download_with_progress(url: str, dest: Path, state: WorkerState, label: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "web-cenj-kaggle-worker/1.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     log(f"Downloading model {label} from {url}")
     with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
         total = int(resp.headers.get("Content-Length") or 0)
@@ -836,17 +955,19 @@ def ensure_checkpoint(
     model_spec: dict[str, str],
     gdrive: GDriveClient,
     state: WorkerState,
+    allow_empty: bool = False,
 ) -> Path:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     filename = (model_spec.get("filename") or "sd_xl_turbo_1.0_fp16.safetensors").strip()
     url = (model_spec.get("url") or "").strip()
 
-    # 1. 本地挂载 Kaggle Dataset（0 秒软链）
     if Path(filename).name != filename or not filename.lower().endswith(".safetensors"):
+        if allow_empty:
+            return Path(filename or "attached")
         raise ValueError("无效模型文件名")
 
-    def cache_checkpoint(path):
-        def cache_bg():
+    def cache_checkpoint(path: Path) -> None:
+        def cache_bg() -> None:
             try:
                 if not gdrive.refresh() or gdrive.list_files("checkpoints"):
                     return
@@ -856,17 +977,7 @@ def ensure_checkpoint(
 
         threading.Thread(target=cache_bg, daemon=True).start()
 
-    local_hit = find_local_kaggle_model(filename)
-    if local_hit is not None:
-        target = MODELS_DIR / filename
-        if not target.exists():
-            os.symlink(local_hit, target)
-        log(f"Found local Kaggle Dataset model (0s load): {local_hit}")
-        state.set(loaded_model=local_hit.name, status_message=f"已挂载本地模型 {local_hit.name}")
-        cache_checkpoint(target)
-        return target
-
-    # 2. 本地工作目录缓存
+    # 1. 本地持久化工作目录缓存
     dest = MODELS_DIR / filename
     if dest.exists() and dest.stat().st_size > 100 * 1024 * 1024:
         log(f"Reusing cached model: {dest}")
@@ -874,7 +985,7 @@ def ensure_checkpoint(
         cache_checkpoint(dest)
         return dest
 
-    # 3. Google Drive (web-cenj-studio/models/checkpoints) 高速拉取
+    # 2. Google Drive (web-cenj-studio/models/checkpoints) 高速拉取
     ckpt_folder = gdrive.folders.get("checkpoints", "") if gdrive.refresh() else ""
     if ckpt_folder:
         try:
@@ -896,6 +1007,10 @@ def ensure_checkpoint(
                 return target_path
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             log(f"Google Drive checkpoint lookup/download failed, falling back to URL: {exc}")
+
+    # 3. 已接管本机引擎时可跳过下载
+    if allow_empty:
+        return Path(filename)
 
     # 4. 直链下载（HuggingFace 等），并在 Google Drive 已启用时自动异步回传缓存
     if not url:
@@ -976,7 +1091,7 @@ def wait_http_ready(url: str, timeout_sec: int, proc: subprocess.Popen[Any]) -> 
 
 def engine_env(slot: int) -> dict[str, str]:
     env = os.environ.copy()
-    for key in ("WEB_CENJ_WORKER_TOKEN", "SD_WORKER_SECRET", "KAGGLE_KEY", "KAGGLE_API_TOKEN"):
+    for key in ("WEB_CENJ_WORKER_TOKEN", "SD_WORKER_SECRET"):
         env.pop(key, None)
     env["CUDA_VISIBLE_DEVICES"] = str(slot)
     return env
@@ -999,7 +1114,7 @@ def ensure_aiohttp() -> None:
 
 
 def ensure_forge_python(state: WorkerState) -> str:
-    """Kaggle 2026 镜像已升级 Python 3.13，SD WebUI Forge 需 Python 3.10 独立环境以兼容 CLIP/Gradio。"""
+    """在 Python 3.12+ 镜像上为 SD WebUI Forge 准备 Python 3.10 独立环境以兼容 CLIP/Gradio。"""
     if sys.version_info < (3, 12):
         return sys.executable
 
@@ -1009,7 +1124,7 @@ def ensure_forge_python(state: WorkerState) -> str:
     if venv_py.exists() and ready_flag.exists():
         return str(venv_py)
 
-    state.set(status_message="检测到 Python 3.13，正在为 SD Forge 准备 Python 3.10 兼容环境…")
+    state.set(status_message="检测到 Python 3.12+，正在为 SD Forge 准备 Python 3.10 兼容环境…")
     run_cmd([sys.executable, "-m", "pip", "install", "-q", "--prefer-binary", "uv"])
     uv_cmd = [sys.executable, "-m", "uv"]
     run_cmd([*uv_cmd, "venv", "--python", "3.10", "--seed", str(venv_dir)])
@@ -1081,7 +1196,7 @@ def start_comfyui(
 
     req_file = COMFY_DIR / "requirements.txt"
     if (slot == 0 or device is not None) and req_file.exists():
-        state.set(status_message="正在安装 ComfyUI 轻量依赖（复用 Kaggle CUDA PyTorch）…")
+        state.set(status_message="正在安装 ComfyUI 轻量依赖（复用镜像 CUDA PyTorch）…")
         filtered_lines = []
         skip_prefixes = ("torch", "torchvision", "torchaudio", "xformers")
         for raw_line in req_file.read_text(encoding="utf-8").splitlines():
@@ -1107,6 +1222,7 @@ def start_comfyui(
     for p in controlnets or []:
         symlink_force(p, COMFY_DIR / "models" / "controlnet" / p.name)
 
+    port = COMFY_PORT + slot
     state.set(status_message="正在启动 ComfyUI 并初始化显卡…")
     proc = subprocess.Popen(
         [
@@ -1115,7 +1231,7 @@ def start_comfyui(
             "--listen",
             "127.0.0.1",
             "--port",
-            str(COMFY_PORT + slot),
+            str(port),
             "--output-directory",
             str(WORK_DIR / f"output-{slot}"),
             "--temp-directory",
@@ -1130,8 +1246,9 @@ def start_comfyui(
         cwd=str(COMFY_DIR),
         env=engine_env(slot if device is None else device),
     )
-    wait_engine(f"http://127.0.0.1:{COMFY_PORT + slot}/system_stats", timeout_sec=240, proc=proc)
-    log(f"ComfyUI ready on GPU {slot}, port {COMFY_PORT + slot}")
+    wait_engine(f"http://127.0.0.1:{port}/system_stats", timeout_sec=240, proc=proc)
+    ACTIVE_PORTS[slot] = port
+    log(f"ComfyUI ready on GPU {slot}, port {port}")
     return proc
 
 
@@ -1166,12 +1283,13 @@ def start_forge(
     for p in controlnets or []:
         symlink_force(p, FORGE_DIR / "models" / "ControlNet" / p.name)
 
+    port = FORGE_PORT + slot
     state.set(status_message="正在启动 SD WebUI Forge（首次冷启动约 2–4 分钟）…")
     env = engine_env(slot if device is None else device)
     env["PIP_NO_BUILD_ISOLATION"] = "1"
     skip_install = " --skip-install" if slot > 0 and device is None else ""
     env["COMMANDLINE_ARGS"] = (
-        f"--port {FORGE_PORT + slot} --api --no-gradio-queue --vae-in-fp32 --skip-torch-cuda-test --skip-python-version-check "
+        f"--port {port} --api --no-gradio-queue --vae-in-fp32 --skip-torch-cuda-test --skip-python-version-check "
         f"--data-dir {WORK_DIR}/forge-{slot} --models-dir {FORGE_DIR}/models "
         f"--skip-version-check --no-download-sd-model{skip_install}"
     )
@@ -1180,8 +1298,9 @@ def start_forge(
         cwd=str(FORGE_DIR),
         env=env,
     )
-    wait_engine(f"http://127.0.0.1:{FORGE_PORT + slot}/sdapi/v1/sd-models", timeout_sec=600, proc=proc)
-    log(f"Forge ready on GPU {slot}, port {FORGE_PORT + slot}")
+    wait_engine(f"http://127.0.0.1:{port}/sdapi/v1/sd-models", timeout_sec=600, proc=proc)
+    ACTIVE_PORTS[slot] = port
+    log(f"Forge ready on GPU {slot}, port {port}")
     return proc
 
 
@@ -1282,13 +1401,14 @@ def execute_comfy_job(
 ) -> tuple[bytes, str, int, int, int]:
     raw_seed = int(job.get("seed") if job.get("seed") is not None else -1)
     actual_seed = raw_seed if raw_seed >= 0 else random.randint(1, 2_147_483_647)
-    base = f"http://127.0.0.1:{COMFY_PORT + api.slot}"
+    base = f"http://127.0.0.1:{get_engine_port('comfyui', api.slot)}"
+    selected_ckpt = str(job.get("checkpoint") or "").strip() or ckpt_name
 
     if job.get("mode") == "workflow" and job.get("workflow_json"):
-        workflow_raw = str(job["workflow_json"]).replace("__MODEL__", ckpt_name)
+        workflow_raw = str(job["workflow_json"]).replace("__MODEL__", selected_ckpt)
         workflow = json.loads(workflow_raw)
     else:
-        workflow = build_comfy_txt2img_workflow(job, ckpt_name, actual_seed)
+        workflow = build_comfy_txt2img_workflow(job, selected_ckpt, actual_seed)
 
     if job.get("mode") != "workflow":
         if job.get("lora"):
@@ -1351,7 +1471,7 @@ def execute_comfy_job(
     for node in workflow.values():
         if node.get("class_type") == "SaveImage":
             node["inputs"]["filename_prefix"] = "_studio_queue/web_cenj"
-    req_data = json.dumps({"prompt": workflow, "client_id": "web-cenj-worker"}).encode("utf-8")
+    req_data = json.dumps({"prompt": workflow, "client_id": "web-cenj-agent"}).encode("utf-8")
     req = urllib.request.Request(
         f"{base}/prompt",
         data=req_data,
@@ -1435,7 +1555,7 @@ def execute_forge_job(
     if job.get("mode") == "workflow":
         raise RuntimeError("当前运行引擎为 SD WebUI Forge，请切换为 ComfyUI 后再运行工作流 JSON")
 
-    base = f"http://127.0.0.1:{FORGE_PORT + api.slot}"
+    base = f"http://127.0.0.1:{get_engine_port('forge', api.slot)}"
     steps = int(job.get("steps") or 4)
     cfg = float(job.get("cfg") if job.get("cfg") is not None else 1.0)
     width = int(job.get("width") or 768)
@@ -1491,6 +1611,10 @@ def execute_forge_job(
             "batch_size": 1,
             "save_images": False,
         }
+        selected_ckpt = str(job.get("checkpoint") or "").strip()
+        if selected_ckpt:
+            payload["override_settings"] = {"sd_model_checkpoint": selected_ckpt}
+            payload["override_settings_restore_afterwards"] = True
         if job.get("lora"):
             payload["prompt"] += f" <lora:{Path(job['lora']).stem}:1>"
         if is_img2img:
@@ -1546,23 +1670,23 @@ def send_heartbeat(api: ApiClient, state: WorkerState) -> dict[str, Any] | None:
     snap = state.snapshot()
     gpu_name, vram_used, vram_total = query_gpu_info()
     try:
-        resp = api.post_sd(
-            {
-                "action": "worker_heartbeat",
-                "status": snap["status"],
-                "active_engine": snap["active_engine"],
-                "gpu_count": snap["gpu_count"],
-                "gpu_name": gpu_name,
-                "vram_used_mb": vram_used,
-                "vram_total_mb": vram_total,
-                "loaded_model": snap["loaded_model"],
-                "tunnel_url": snap["tunnel_url"],
-                "secondary_url": snap["secondary_url"],
-                "status_message": snap["status_message"],
-                "current_job_id": snap["current_job_id"],
-            },
-            timeout=20,
-        )
+        payload: dict[str, Any] = {
+            "action": "worker_heartbeat",
+            "status": snap["status"],
+            "active_engine": snap["active_engine"],
+            "gpu_count": snap["gpu_count"],
+            "gpu_name": gpu_name,
+            "vram_used_mb": vram_used,
+            "vram_total_mb": vram_total,
+            "loaded_model": snap["loaded_model"],
+            "tunnel_url": snap["tunnel_url"],
+            "secondary_url": snap["secondary_url"],
+            "status_message": snap["status_message"],
+            "current_job_id": snap["current_job_id"],
+        }
+        if snap["remote_models"]:
+            payload["remote_models"] = snap["remote_models"]
+        resp = api.post_sd(payload, timeout=20)
         if resp.get("status") == "ok":
             cfg = resp.get("config") or {}
             state.set(
@@ -1571,6 +1695,7 @@ def send_heartbeat(api: ApiClient, state: WorkerState) -> dict[str, Any] | None:
                 stop_requested=bool(resp.get("stop_requested")),
                 tunnel_requested=bool(resp.get("tunnel_requested")),
                 idle_timeout_min=int(cfg.get("idle_timeout_min") or 15),
+                idle_action=str(cfg.get("idle_action") or "keep"),
             )
             return resp
     except urllib.error.HTTPError as exc:
@@ -1593,9 +1718,10 @@ def gpu_count(config: dict) -> int:
 
 
 def interrupt(engine: str, slot: int) -> None:
-    port, path = (FORGE_PORT, "/sdapi/v1/interrupt") if engine == "forge" else (COMFY_PORT, "/interrupt")
+    port = get_engine_port(engine, slot)
+    path = "/sdapi/v1/interrupt" if engine == "forge" else "/interrupt"
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port + slot}{path}", data=b"{}", timeout=5):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", data=b"{}", timeout=5):
             pass
     except (OSError, HTTPException) as exc:
         log(f"Interrupt failed: {exc}")
@@ -1603,6 +1729,7 @@ def interrupt(engine: str, slot: int) -> None:
 
 def render(engine: str, model: Path, api: ApiClient, job: dict) -> None:
     start = time.monotonic()
+    model_name = str(job.get("checkpoint") or "").strip() or model.name
     try:
         if engine == "forge":
             result = execute_forge_job(job, api)
@@ -1612,7 +1739,7 @@ def render(engine: str, model: Path, api: ApiClient, job: dict) -> None:
         duration = int((time.monotonic() - start) * 1000)
         for attempt in range(3):
             try:
-                api.upload_image(job["id"], *result, model.name, duration)
+                api.upload_image(job["id"], *result, model_name, duration)
                 break
             except urllib.error.HTTPError as exc:
                 if exc.code in (404, 409):
@@ -1774,16 +1901,17 @@ def main() -> None:
     if not token:
         raise SystemExit(
             "Missing WEB_CENJ_WORKER_TOKEN / SD_WORKER_SECRET. "
-            "Use one-click wake from Web-Cenj or add SD_WORKER_SECRET in Kaggle Secrets."
+            "Mint an agent launch command from Web-Cenj Studio settings."
         )
 
+    ACTIVE_PORTS.clear()
     api = ApiClient(site_url, token)
     gdrive = GDriveClient(api)
     state = WorkerState()
     tunnels = [NativeConnection(api, state, "tunnel_url"), NativeConnection(api, state, "secondary_url")]
     backups = []
     backup_thread = None
-    processes: list[subprocess.Popen[Any]] = []
+    processes: list[Any] = []
     shutdown_event = threading.Event()
 
     def handle_signal(_sig: int, _frame: Any) -> None:
@@ -1793,7 +1921,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, handle_signal)
 
     # 1. 首次心跳拉取最新配置
-    log(f"Connecting to {site_url} ...")
+    log(f"Connecting to {site_url} (work_dir={WORK_DIR}) ...")
     init_resp = send_heartbeat(api, state)
     if not init_resp:
         raise SystemExit("Unable to reach Web-Cenj /api/sd or invalid worker token.")
@@ -1807,7 +1935,7 @@ def main() -> None:
     state.set(
         config=cfg,
         active_engine=engine,
-        status_message=f"正在准备 {engine.upper()} 引擎与 Google Drive 模型…",
+        status_message=f"正在检测或准备 {engine.upper()} 引擎…",
     )
 
     # 2. 后台持续心跳线程
@@ -1820,14 +1948,32 @@ def main() -> None:
     hb_thread.start()
 
     try:
-        model_path = ensure_checkpoint(model_spec, gdrive, state)
-        loras, vaes, controlnets = sync_gdrive_aux_models(gdrive, state)
         plan = engine_plan(cfg, gpu_count(cfg))
         split = len(plan) == 2 and plan[0][0] != plan[1][0]
+        detected_ports: dict[int, int | None] = {
+            slot: detect_running_engine(kind, slot) for slot, (kind, _dev) in enumerate(plan)
+        }
+        any_spawn_needed = any(port is None for port in detected_ports.values())
+        model_path = ensure_checkpoint(
+            model_spec, gdrive, state, allow_empty=not any_spawn_needed
+        )
+        loras, vaes, controlnets = (
+            sync_gdrive_aux_models(gdrive, state) if any_spawn_needed else ([], [], [])
+        )
+
+        attached_count = 0
         for slot, (kind, device) in enumerate(plan):
-            start = start_forge if kind == "forge" else start_comfyui
             if shutdown_event.is_set() or state.snapshot()["stop_requested"]:
                 return
+            existing_port = detected_ports.get(slot)
+            if existing_port is not None:
+                ACTIVE_PORTS[slot] = existing_port
+                log(f"Attached to running {kind.upper()} on 127.0.0.1:{existing_port} (slot {slot})")
+                processes.append(AttachedProcess(kind, existing_port))
+                attached_count += 1
+                continue
+
+            start = start_forge if kind == "forge" else start_comfyui
             try:
                 (WORK_DIR / f"user-{slot}").mkdir(exist_ok=True)
                 backup = None
@@ -1847,6 +1993,15 @@ def main() -> None:
 
         split = split and len(processes) == 2
 
+        primary_port = get_engine_port(plan[0][0], 0)
+        discovered = discover_local_models(plan[0][0], primary_port)
+        loaded_name = (
+            discovered["checkpoints"][0]
+            if attached_count > 0 and discovered.get("checkpoints")
+            else model_path.name
+        )
+        state.set(remote_models=discovered, loaded_model=loaded_name)
+
         def sync_loop():
             while not shutdown_event.wait(15):
                 for backup in backups:
@@ -1855,15 +2010,21 @@ def main() -> None:
         if backups:
             backup_thread = threading.Thread(target=sync_loop, daemon=True)
             backup_thread.start()
-        label = "Forge · GPU 0 / ComfyUI · GPU 1" if split else f"{len(processes)} 路 GPU"
+
+        label = (
+            "Forge · GPU 0 / ComfyUI · GPU 1"
+            if split
+            else f"{'已接管 ' if attached_count else ''}{len(processes)} 路 GPU"
+        )
         state.set(
             status="ready",
-            loaded_model=model_path.name,
+            loaded_model=loaded_name,
             gpu_count=len(processes),
             status_message=f"{label} 已就绪",
         )
         send_heartbeat(api, state)
         last_activity = time.monotonic()
+        tunnel_idle_closed = False
         tasks = {}
         with ThreadPoolExecutor(max_workers=len(processes)) as executor:
             while not shutdown_event.is_set():
@@ -1873,6 +2034,7 @@ def main() -> None:
                         task.result()
                         tasks.pop(slot)
                         last_activity = time.monotonic()
+                        tunnel_idle_closed = False
                 if snap["stop_requested"] and not tasks:
                     break
                 if split and processes[1].poll() is not None:
@@ -1885,12 +2047,15 @@ def main() -> None:
                     raise RuntimeError("推理引擎意外退出")
                 # With two GPUs, drain card 0 before handing it to the native UI.
                 reserved = bool(snap["tunnel_requested"]) and len(processes) > 1 and not split
+                tunnel_enabled = (
+                    bool(snap["tunnel_requested"])
+                    and not snap["stop_requested"]
+                    and not tunnel_idle_closed
+                )
                 for index in range(2 if split else 1):
-                    port = (FORGE_PORT if plan[index][0] == "forge" else COMFY_PORT) + index
+                    port = get_engine_port(plan[index][0], index)
                     tunnels[index].sync(
-                        bool(snap["tunnel_requested"])
-                        and not snap["stop_requested"]
-                        and (not reserved or 0 not in tasks),
+                        tunnel_enabled and (not reserved or 0 not in tasks),
                         plan[index][0],
                         port,
                         state.config.get("relay_mode", "auto"),
@@ -1921,14 +2086,24 @@ def main() -> None:
                     if job:
                         client = ApiClient(site_url, token)
                         client.slot, client.lease = slot, job["lease"]
-                        future = executor.submit(render, engine, model_path, client, job)
+                        future = executor.submit(render, engine, Path(loaded_name), client, job)
                         tasks[slot] = (future, job["id"])
                 timeout = max(30 if snap["tunnel_requested"] else 5, int(snap["idle_timeout_min"])) * 60
                 for tunnel in tunnels:
                     if snap["tunnel_requested"]:
                         last_activity = max(last_activity, tunnel.last_activity[0])
-                if not tasks and time.monotonic() - last_activity >= timeout:
-                    break
+                if not tasks:
+                    idle_decision = should_handle_idle(
+                        snap["idle_action"], time.monotonic() - last_activity, timeout
+                    )
+                    if idle_decision == "stop":
+                        log("Idle timeout reached (idle_action=stop_agent); exiting cleanly.")
+                        break
+                    if idle_decision == "close_tunnel" and not tunnel_idle_closed:
+                        log("Idle timeout reached (idle_action=close_tunnel); closing native tunnels.")
+                        for tunnel in tunnels:
+                            tunnel.stop()
+                        tunnel_idle_closed = True
                 state.set(
                     status="busy" if tasks else "ready",
                     current_job_id=next((entry[1] for entry in tasks.values()), ""),
@@ -1951,6 +2126,8 @@ def main() -> None:
                 backup.sync(final=True)
         hb_thread.join(timeout=26)
         for proc in processes:
+            if getattr(proc, "attached", False):
+                continue
             if proc.poll() is None:
                 proc.terminate()
                 try:
@@ -1962,10 +2139,10 @@ def main() -> None:
                 status="offline",
                 current_job_id="",
                 tunnel_url="",
-                status_message="Kaggle GPU 已安全休眠",
+                status_message="云端 GPU 连接器已断开（计费实例请在控制台销毁）",
             )
             send_heartbeat(api, state)
-        log("Worker exited cleanly.")
+        log("Agent exited cleanly.")
 
 
 if __name__ == "__main__":

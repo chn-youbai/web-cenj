@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#faf9f5">
-  <title>AI 画室 · Kaggle GPU 生图工坊</title>
+  <title>AI 画室 · 云端 GPU 生图工坊</title>
   <link rel="icon" href="./OIP-C.jpg" type="image/jpeg">
   <script>
     (function(){try{var t=localStorage.getItem("cenj_theme_v1");var d=t==="dark"||(t!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#262624":"#faf9f5";}catch(e){}})();
@@ -18,9 +18,9 @@
     <!-- 顶部出版物页头 -->
     <header class="sd-header">
       <div class="sd-header-title">
-        <div class="sd-eyebrow">KAGGLE GPU · COMFYUI &amp; SD FORGE</div>
+        <div class="sd-eyebrow">CLOUD GPU · COMFYUI &amp; SD FORGE</div>
         <h1>AI 画室</h1>
-        <p class="sd-subtitle" id="sdStatusSummary">正在同步 Kaggle GPU 算力状态与渲染队列…</p>
+        <p class="sd-subtitle" id="sdStatusSummary">正在同步云端 GPU 算力状态与渲染队列…</p>
       </div>
 
       <div class="sd-header-actions">
@@ -53,18 +53,29 @@
     </header>
 
     <!-- 实时算力状态条 -->
-    <section class="sd-worker-bar" aria-label="Kaggle GPU 算力状态">
+    <section class="sd-worker-bar" aria-label="云端 GPU 算力状态">
       <div class="sd-worker-left">
         <span class="sd-status-pill" id="workerStatusPill" data-state="offline">
           <span class="sd-dot"></span>
-          <span id="workerStatusLabel">休眠中</span>
+          <span id="workerStatusLabel">未连接</span>
         </span>
         <span class="sd-meta-chip" id="workerEngineChip">引擎：ComfyUI</span>
         <span class="sd-meta-chip" id="workerModelChip">模型：SDXL Turbo</span>
         <span class="sd-meta-chip" id="workerStorageChip">存储：Google Drive</span>
         <span class="sd-meta-chip" id="workerGpuChip" hidden>GPU</span>
       </div>
-      <div class="sd-worker-msg" id="workerStatusMsg">提交任务后可自动唤醒 Kaggle GPU，或由管理员手动启停</div>
+      <div class="sd-worker-msg" id="workerStatusMsg">等待管理员接入云端 GPU 节点（支持直连地址或安全连接器）</div>
+    </section>
+
+    <!-- 管理员专属：计费提醒条 -->
+    <section class="sd-billing-bar" id="adminBillingBar" aria-label="计费提醒" hidden>
+      <div class="sd-billing-info">
+        <span class="sd-meta-chip" id="billingModeChip">模式：安全连接器</span>
+        <span class="sd-meta-chip sd-mono" id="billingTimerChip">本次在线 00:00</span>
+        <span class="sd-meta-chip sd-mono" id="billingCostChip" hidden>预估 $0.00</span>
+        <span class="sd-billing-warn">按量计费实例停机仍收存储费，用完请及时在控制台销毁</span>
+      </div>
+      <a class="sd-btn sd-btn-ghost sd-billing-link" id="billingConsoleLink" href="https://console.nexgpu.net/" target="_blank" rel="noopener noreferrer">前往算力控制台 ↗</a>
     </section>
 
     <!-- 主工作台：左创作面板 + 右队列与作品墙 -->
@@ -77,6 +88,10 @@
       <span class="sd-form-note" id="nativeHint"></span>
     </section>
     <section id="nativePanel" aria-label="原生工作台" hidden>
+      <div id="nativeMixedNotice" class="sd-mixed-notice" hidden>
+        <p>当前直连地址使用 HTTP 协议，受浏览器安全策略限制无法内嵌到 HTTPS 画室页面。</p>
+        <a id="nativeMixedLink" class="sd-btn sd-btn-accent" href="#" target="_blank" rel="noopener noreferrer">在新窗口打开原生界面 ↗</a>
+      </div>
       <iframe title="SD WebUI Forge" id="frame-forge" referrerpolicy="no-referrer" allowfullscreen hidden></iframe>
       <iframe title="ComfyUI" id="frame-comfyui" referrerpolicy="no-referrer" allowfullscreen hidden></iframe>
     </section>
@@ -232,6 +247,11 @@
             <input id="nicknameInput" type="text" class="sd-input" maxlength="24" placeholder="访客">
           </div>
 
+          <div class="sd-field" id="checkpointField" hidden>
+            <label for="sdCheckpoint">切换底模（Checkpoint）</label>
+            <select id="sdCheckpoint" class="sd-select"><option value="">使用默认底模</option></select>
+          </div>
+
           <div class="sd-field" id="loraField" hidden>
             <label for="sdLora">LoRA 风格</label>
             <select id="sdLora" class="sd-select"><option value="">不使用</option></select>
@@ -272,7 +292,7 @@
             </svg>
             <span id="btnSubmitJobText">立即生成图像</span>
           </button>
-          <p class="sd-form-note">文生图 / 图生图免密开放。首次启动需要等待 GPU 分配和模型加载。</p>
+          <p class="sd-form-note">文生图 / 图生图免密开放。云端 GPU 在线时可即时渲染。</p>
         </form>
       </aside>
 
@@ -301,7 +321,7 @@
 
           <div class="sd-empty" id="sdEmptyState" hidden>
             <p class="sd-empty-title">画室还没有作品</p>
-            <p class="sd-empty-sub">在左侧输入一段画面描述，或选择一个灵感标签，立即调用 Kaggle GPU 生成第一张作品。</p>
+            <p class="sd-empty-sub">在左侧输入一段画面描述，或选择一个灵感标签，调用云端 GPU 生成第一张作品。</p>
           </div>
         </section>
       </main>
@@ -315,7 +335,7 @@
         <h3 id="adminAuthTitle">管理员身份验证</h3>
         <button type="button" class="sd-icon-close" id="btnCloseAuthModal" aria-label="关闭">✕</button>
       </div>
-      <p class="sd-modal-desc">生图功能全员开放，无需密码。切换 ComfyUI / SD Forge 引擎、更换模型、开关原生 UI Tunnel 或手动启停 Kaggle GPU 需要管理员密码。</p>
+      <p class="sd-modal-desc">生图功能全员开放，无需密码。配置 NexGPU 直连地址、签发安全连接器命令、切换 ComfyUI / SD Forge 引擎或管理模型白名单需要管理员密码。</p>
       <form id="adminAuthForm" class="sd-form">
         <div class="sd-field">
           <label for="adminPwdInput">管理员密码（ADMIN_PASSWORD）</label>
@@ -334,21 +354,41 @@
     <div class="sd-modal sd-modal-lg" role="dialog" aria-modal="true" aria-labelledby="configModalTitle">
       <div class="sd-modal-head">
         <div>
-          <h3 id="configModalTitle">Kaggle 算力与引擎控制台</h3>
-          <p class="sd-modal-sub" id="kaggleConfigStatus">检测 Cloudflare Secrets 状态中…</p>
+          <h3 id="configModalTitle">云端 GPU 算力与引擎控制台</h3>
+          <p class="sd-modal-sub" id="providerConfigStatus">检测接入状态中…</p>
         </div>
         <button type="button" class="sd-icon-close" id="btnCloseConfigModal" aria-label="关闭">✕</button>
       </div>
 
       <!-- 快捷算力控制面板 -->
       <div class="sd-control-strip">
-        <button type="button" class="sd-btn sd-btn-accent" id="btnWakeWorker">唤醒 / 重启 GPU</button>
-        <button type="button" class="sd-btn sd-btn-ghost" id="btnToggleTunnel">开启原生 UI Tunnel</button>
-        <button type="button" class="sd-btn sd-btn-danger" id="btnStopWorker">休眠停机</button>
+        <button type="button" class="sd-btn sd-btn-ghost" id="btnToggleTunnel">开启原生 UI 入口</button>
+        <button type="button" class="sd-btn sd-btn-danger" id="btnStopWorker">断开 / 重置会话</button>
         <button type="button" class="sd-btn sd-btn-ghost" id="btnAdminLogout">退出管理</button>
       </div>
 
       <form id="configForm" class="sd-form sd-config-scroll">
+        <!-- 接入模式切换 -->
+        <div class="sd-field">
+          <label>算力接入模式</label>
+          <div class="sd-provider-switch" id="providerModeSwitch" role="radiogroup" aria-label="算力接入模式">
+            <label class="sd-provider-option">
+              <input type="radio" name="providerMode" value="direct">
+              <span>
+                <strong>直连地址模式</strong>
+                <small>填写公网 IP:端口或 HTTPS 域名，后端直接调用 ComfyUI / Forge</small>
+              </span>
+            </label>
+            <label class="sd-provider-option">
+              <input type="radio" name="providerMode" value="agent">
+              <span>
+                <strong>安全连接器模式</strong>
+                <small>在 NexGPU 网页终端运行一行命令，自动接管已有引擎并支持内网穿透</small>
+              </span>
+            </label>
+          </div>
+        </div>
+
         <div class="sd-grid-2">
           <div class="sd-field">
             <label for="cfgEngineSelect">底层生图引擎</label>
@@ -364,42 +404,138 @@
           </div>
         </div>
 
+        <!-- 直连模式配置 -->
+        <div id="directModePanel" class="sd-switches" hidden>
+          <div class="sd-label-row">
+            <strong>直连引擎配置（支持 ComfyUI 与 SD WebUI Forge）</strong>
+            <button type="button" class="sd-chip" id="btnProbeDirect">一键测速并读取模型</button>
+          </div>
+          <div class="sd-field">
+            <label for="cfgDirectUrl">远端引擎地址（http://IP:端口 或 https://...）</label>
+            <input id="cfgDirectUrl" type="url" class="sd-input sd-mono" placeholder="http://123.45.67.89:9000">
+          </div>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="cfgDirectAuth">可选认证凭据（Basic `user:pass` 或 Bearer Token）</label>
+              <input id="cfgDirectAuth" type="password" class="sd-input sd-mono" placeholder="留空则保持已存凭据">
+            </div>
+            <div class="sd-field sd-field-end">
+              <button type="button" class="sd-btn sd-btn-ghost" id="btnClearDirectAuth" hidden>清除已存凭据</button>
+            </div>
+          </div>
+          <p class="sd-form-note">NexGPU 映射端口需绑定 0.0.0.0（可使用备用端口 9000–9009）。若地址为 HTTP，原生 UI 请用新窗口打开。</p>
+        </div>
+
+        <!-- 安全连接器模式配置 -->
+        <div id="agentModePanel" class="sd-switches">
+          <div class="sd-label-row">
+            <strong>安全连接器配置（自动接管本机 ComfyUI / Forge）</strong>
+            <button type="button" class="sd-btn sd-btn-accent" id="btnMintAgentCmd">签发令牌并生成启动命令</button>
+          </div>
+          <div id="agentCmdBox" class="sd-cmd-box" hidden>
+            <pre id="agentCmdText" class="sd-mono"></pre>
+            <button type="button" class="sd-chip" id="btnCopyAgentCmd">复制命令</button>
+          </div>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="cfgIdleAction">空闲超时动作</label>
+              <select id="cfgIdleAction" class="sd-select">
+                <option value="keep">保持连接（推荐 · 不主动退出）</option>
+                <option value="close_tunnel">仅关闭原生 UI 隧道</option>
+                <option value="stop_agent">自动退出连接器</option>
+              </select>
+            </div>
+            <div class="sd-field">
+              <label for="cfgIdleTimeout">空闲超时阈值（分钟）</label>
+              <input id="cfgIdleTimeout" type="number" class="sd-input sd-mono" min="5" max="180" value="30">
+            </div>
+          </div>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="cfgGPU">并行显卡上限（连接器重启生效）</label>
+              <select class="sd-select" id="cfgGPU">
+                <option value="1" selected>单卡（排队更快）</option>
+                <option value="2">双卡 · 同一引擎</option>
+                <option value="split">双引擎 · Forge + ComfyUI</option>
+              </select>
+            </div>
+            <div class="sd-field">
+              <label for="cfgRelay">原生界面通信线路</label>
+              <select class="sd-select" id="cfgRelay">
+                <option value="auto">自动 · 优先专用中转，失败后尝试临时隧道</option>
+                <option value="relay">仅专用中转</option>
+                <option value="quick">仅 Quick Tunnel</option>
+              </select>
+            </div>
+          </div>
+          <p class="sd-form-note">连接器会先自动检测本机 8188/7860/9000（及环境变量指定端口）并无损接管；若未运行则在持久化目录自动部署启动。退出时不会关闭被接管的原生进程。</p>
+        </div>
+
+        <!-- 远端/本地已发现模型面板 -->
+        <div id="remoteModelsPanel" class="sd-switches" hidden>
+          <div class="sd-label-row">
+            <strong>节点已发现模型（点击底模设为默认，或勾选加入公开下拉）</strong>
+          </div>
+          <div class="sd-field">
+            <span class="sd-hint">Checkpoints（点选加入/移出公开白名单，Shift/右键无须，直接点按钮切换）：</span>
+            <div class="sd-presets-row" id="remoteCkptChips"></div>
+          </div>
+          <div class="sd-field" id="remoteAuxWrap" hidden>
+            <span class="sd-hint">LoRA / ControlNet（点击追加到加载列表）：</span>
+            <div class="sd-presets-row" id="remoteAuxChips"></div>
+          </div>
+        </div>
+
+        <!-- 计费提醒设置 -->
+        <div class="sd-switches">
+          <strong>计费与控制台提醒（仅管理员可见）</strong>
+          <div class="sd-grid-3">
+            <div class="sd-field">
+              <label for="cfgHourlyRate">每小时单价（0 为隐藏估算）</label>
+              <input id="cfgHourlyRate" type="number" step="0.01" min="0" max="1000" class="sd-input sd-mono" value="0">
+            </div>
+            <div class="sd-field">
+              <label for="cfgBillingCurrency">计费币种</label>
+              <select id="cfgBillingCurrency" class="sd-select">
+                <option value="USD">USD ($)</option>
+                <option value="CNY">CNY (¥)</option>
+              </select>
+            </div>
+            <div class="sd-field">
+              <label for="cfgConsoleUrl">算力控制台链接</label>
+              <input id="cfgConsoleUrl" type="url" class="sd-input sd-mono" placeholder="https://console.nexgpu.net/">
+            </div>
+          </div>
+          <p class="sd-form-note">NexGPU 按小时计费，停止实例仍会收取数据盘存储费；不用时请前往控制台销毁实例。</p>
+        </div>
+
         <div id="customModelFields" class="sd-grid-2">
           <div class="sd-field">
-            <label for="cfgModelUrl">模型下载直链（可选覆盖）</label>
+            <label for="cfgModelUrl">模型下载直链（连接器自动下载时使用）</label>
             <input id="cfgModelUrl" type="url" class="sd-input sd-mono" placeholder="https://huggingface.co/.../model.safetensors">
           </div>
           <div class="sd-field">
-            <label for="cfgModelFilename">模型文件名（.safetensors）</label>
+            <label for="cfgModelFilename">默认模型文件名（.safetensors / .ckpt）</label>
             <input id="cfgModelFilename" type="text" class="sd-input sd-mono" placeholder="sd_xl_turbo_1.0_fp16.safetensors">
           </div>
         </div>
 
-        <div class="sd-grid-2">
-          <div class="sd-field">
-            <label for="cfgKaggleSlug">Kaggle Kernel Slug</label>
-            <input id="cfgKaggleSlug" type="text" class="sd-input sd-mono" placeholder="web-cenj-sd-worker">
-          </div>
-          <div class="sd-field">
-            <label for="cfgIdleTimeout">空闲自动休眠（分钟）</label>
-            <input id="cfgIdleTimeout" type="number" class="sd-input sd-mono" min="5" max="120" value="30">
-          </div>
-        </div>
-
         <div class="sd-field">
-          <label for="cfgGPU">并行显卡上限（重启算力生效）</label>
-          <select class="sd-select" id="cfgGPU"><option value="1" selected>单卡（排队更快）</option><option value="2">双卡 · 同一引擎</option><option value="split">双引擎 · Forge + ComfyUI</option></select>
-          <p class="sd-form-note">双引擎使用 GPU 0 运行 Forge，GPU 1 运行 ComfyUI。简易任务与主引擎共享显卡。只有单卡时保留主引擎。开启混合模式后可在画室切换原生界面。</p>
-          <p class="sd-form-note">开启 Drive 后，原生输出图、设置及已保存的工作流同步至 native/，不进作品墙。请保持目录私密，避免在工作流内填写密钥。</p>
-          <label for="cfgAux">启动时加载的模型，每行一个，仅支持 safetensors</label>
-          <textarea id="cfgAux" class="sd-input" rows="3" placeholder="loras/style.safetensors&#10;vae/example.safetensors&#10;controlnet/canny.safetensors"></textarea>
-          <label for="cfgUserLimit">每个浏览器最多排队（含运行中）</label>
-          <input class="sd-input" id="cfgUserLimit" type="number" min="1" max="20" value="5">
-          <label for="cfgQueueLimit">全站队列上限</label>
-          <input class="sd-input" id="cfgQueueLimit" type="number" min="1" max="80" value="20">
-          <label><input type="checkbox" id="cfgPaused"> 暂停访客提交新任务</label>
-          <label for="cfgKaggleDatasets">挂载 Kaggle Datasets（可选，多条用逗号分隔，实现 0 秒加载本地底模）</label>
-          <input id="cfgKaggleDatasets" type="text" class="sd-input sd-mono" placeholder="例如：youbai443/sdxl-turbo-ckpt">
+          <label for="cfgPublicModels">开放给访客切换的底模白名单（每行一个）</label>
+          <textarea id="cfgPublicModels" class="sd-input sd-mono" rows="3" placeholder="sd_xl_turbo_1.0_fp16.safetensors&#10;realvisxl.safetensors"></textarea>
+          <label for="cfgAux">辅助模型列表（LoRA / VAE / ControlNet，每行一个）</label>
+          <textarea id="cfgAux" class="sd-input sd-mono" rows="3" placeholder="loras/style.safetensors&#10;vae/example.safetensors&#10;controlnet/canny.safetensors"></textarea>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="cfgUserLimit">每个浏览器最多排队（含运行中）</label>
+              <input class="sd-input" id="cfgUserLimit" type="number" min="1" max="20" value="5">
+            </div>
+            <div class="sd-field">
+              <label for="cfgQueueLimit">全站队列上限</label>
+              <input class="sd-input" id="cfgQueueLimit" type="number" min="1" max="80" value="20">
+            </div>
+          </div>
+          <label class="sd-switch"><input type="checkbox" id="cfgPaused"> <span>暂停访客提交新任务（仅管理员可提交）</span></label>
         </div>
 
         <div class="sd-field">
@@ -413,7 +549,7 @@
 
         <div class="sd-switches">
           <div class="sd-label-row">
-            <strong>手机免进 Cloudflare 后台 · 凭据配置（存 D1，留空保留原值）</strong>
+            <strong>Google Drive 令牌桥配置（存 D1，留空保留原值）</strong>
             <button type="button" class="sd-chip" id="btnCopyBridgeScript">生成密钥并复制 POST 脚本</button>
           </div>
           <div class="sd-grid-2">
@@ -424,16 +560,6 @@
             <div class="sd-field">
               <label for="cfgGDriveBridgeSecret">Apps Script 桥接密钥 (BRIDGE_SECRET)</label>
               <input id="cfgGDriveBridgeSecret" type="password" class="sd-input sd-mono" placeholder="留空则保持已存密钥">
-            </div>
-          </div>
-          <div class="sd-grid-2">
-            <div class="sd-field">
-              <label for="cfgKaggleUser">Kaggle Username（来自 kaggle.json）</label>
-              <input id="cfgKaggleUser" type="text" class="sd-input sd-mono" placeholder="例如：youbai443">
-            </div>
-            <div class="sd-field">
-              <label for="cfgKaggleKey">Kaggle API Key（来自 kaggle.json）</label>
-              <input id="cfgKaggleKey" type="password" class="sd-input sd-mono" placeholder="留空则保持已存 Key">
             </div>
           </div>
         </div>
@@ -463,19 +589,9 @@
             <span>使用 Google Drive 存储成品图、元数据与模型/LoRA（推荐，不占 D1 空间）</span>
           </label>
           <label class="sd-switch">
-            <input type="checkbox" id="cfgAutoWake">
-            <span>访客提交任务且算力休眠时自动唤醒 Kaggle GPU</span>
-          </label>
-          <label class="sd-switch">
             <input type="checkbox" id="cfgEnableTunnel">
             <span>启用原生界面（仅管理员）</span>
           </label>
-          <label for="cfgRelay">原生界面通信线路</label>
-          <select class="sd-select" id="cfgRelay">
-            <option value="auto">自动 · 优先专用中转，失败后尝试临时隧道</option>
-            <option value="relay">仅专用中转</option>
-            <option value="quick">仅 Quick Tunnel</option>
-          </select>
           <p class="sd-form-note">切换线路会刷新原生界面，请先保存工作流。简易模式始终使用独立队列。</p>
         </div>
 

@@ -1,12 +1,10 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **当前状态** · main 接入两套独立 Cloudflare Workers 与 SQLite Durable Objects，默认自动切换，旧 Kaggle 进程须重新启动。实际 T4 生成待验证。
-> **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。需在 Kaggle 实测。
-> **上次更新** · 2026-12-19，将 AI 画室默认 `max_gpus` 调整为 `1`（单卡更快启动）、默认 `idle_timeout_min` 调整为 `30` 分钟（减少频繁重新排队）；并已修复 `stop_worker` 在 `waking/queued` 时的死锁。
-> **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；修复 Kaggle Python 3.13 镜像下 SD WebUI Forge 安装 `openai/CLIP` 崩退（`uv` Python 3.10 隔离环境 + Tunnel `aiohttp` 自动安装）及 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
-> **上次更新** · `main` 已合并 `studio/dual-gpu-privacy`（`3b973fd`），管理员私密作品、双 GPU 任务调度和 Drive 恢复机制已实现。
-> **上次更新** · 2026-12-20，新增外卖店铺「1991 韩式炸鸡」（65 道菜品）、5 类导出文案自定义模板系统与首页 USD/CNY 汇率胶囊及双向换算器；并在 `AGENTS.md` 固化「完成后自动提交推送」规范。
-> **本地验证** · `npm run format && npm run check`（30 个测试文件、163 个用例）+ `tests/studio_worker_test.py`（11 个 Python 用例）。
+> **当前状态** · AI 画室已完全移除 Kaggle GPU 唤醒/配额逻辑，重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式）。实际 NexGPU 实例端到端生图待用户实测。
+> **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
+> **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；保留 Python 3.12+ 下 SD WebUI Forge `uv` Python 3.10 隔离环境与 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
+> **上次更新** · 2026-12-20，完成 AI 画室迁移至 NexGPU / 通用云端 GPU 双模式架构（删除 `functions/_lib/kaggle.ts`、`scripts/kaggle_push.py` 与 `public/kaggle/worker.py`，新增 `functions/_lib/studio.ts`、`functions/_lib/sd-direct.ts` 与 `public/studio/agent.py`）；此前同日已完成外卖店铺「1991 韩式炸鸡」、5 类导出文案自定义模板系统与首页 USD/CNY 汇率胶囊。
+> **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（14 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。**通过 `npm run format && npm run check` 后必须直接 `git commit` 并推送到远端 `main`（除非用户明确要求暂不提交或另开分支）。**
@@ -15,12 +13,12 @@
 
 ## 1. 项目一句话定位与核心架构
 
-`web-cenj` 是一个部署在 **Cloudflare Pages 全球边缘网络** 上的个人数字空间与工具集（17 个 HTML 入口，含 1 个兼容跳转页与 1 个独立车展页、暖纸感/暖炭黑双色设计），集成了 **英语词典与高亮速记卡、航拍图库与流媒体点播、Kaggle GPU AI 画室、资源网盘与代理订阅中心、休闲游乐场，以及导航中隐藏的记账/留言/Clash 云控工具**。
+`web-cenj` 是一个部署在 **Cloudflare Pages 全球边缘网络** 上的个人数字空间与工具集（17 个 HTML 入口，含 1 个兼容跳转页与 1 个独立车展页、暖纸感/暖炭黑双色设计），集成了 **英语词典与高亮速记卡、航拍图库与流媒体点播、云端 GPU（NexGPU）AI 画室、资源网盘与代理订阅中心、休闲游乐场，以及导航中隐藏的记账/留言/Clash 云控工具**。
 
 ### 核心技术栈
 - **前端多页应用（Vite 6 MPA）**：纯原生 TypeScript（`strict: true` + `noUncheckedIndexedAccess: true`）+ 模块化 CSS + `@fontsource` 本地打包字体（`Newsreader`、`Noto Serif SC Variable`、`Plus Jakarta Sans`、`IBM Plex Mono`，已移除外部 `fonts.loli.net` CDN 依赖）。无 React/Vue 运行时框架。
 - **全站统一外壳（App Shell & Quick Pick）**：除 `upload.html` 兼容跳转与 `car-viewer.html` 独立展台外，15 个页面均通过 `initAppShell({ activePage })` 注入左侧导航栏、移动端顶栏/抽屉、明暗主题自动同步、以及 **VS Code 风格 Quick Pick 全局命令面板（`⌘K` / `⌘⇧P`）**。
-- **边缘后端（Cloudflare Pages Functions）**：位于 [`functions/`](./functions/)，包含全局中间件 `_middleware.ts`、公共库 `_lib/*`（含 `kaggle.ts`）和 30 个 `/api/*` 路由文件（含 `[[catchall]].ts` 兜底），另有独立的 `/dav/*` WebDAV 路由。
+- **边缘后端（Cloudflare Pages Functions）**：位于 [`functions/`](./functions/)，包含全局中间件 `_middleware.ts`、公共库 `_lib/*`（含 `studio.ts`、`sd-direct.ts`）和 30 个 `/api/*` 路由文件（含 `[[catchall]].ts` 兜底），另有独立的 `/dav/*` WebDAV 路由。
 - **EdgeOne Pages**：第二个站点入口，`edge-functions/` 将同源 `/api/*` 转发到 `web-cenj.pages.dev`，两个入口共用 Cloudflare 的鉴权、D1 和 KV。浏览器缓存和离线数据仍按域名隔离。
 - **前后端共享契约**：[`shared/types.ts`](./shared/types.ts) 定义前后端共用数据结构，前后端分别使用 [`tsconfig.json`](./tsconfig.json) 与 [`tsconfig.functions.json`](./tsconfig.functions.json) 校验。
 - **持久化与离线缓存**：
@@ -46,7 +44,7 @@ web-cenj/
 ├── vocab.html                    # 2. 英语查词与词根词族系统（11,160+ 词）
 ├── recite.html                   # 3. 高考 2050 核心词速记卡（云同步 + 测验）
 ├── gallery.html                  # 4. 统一视界画廊（航拍默认相册 + 照片/视频分级直传 + 缩略图/封面 + 缩放灯箱）
-├── studio.html                   # 5. AI 画室（Kaggle GPU · ComfyUI / SD WebUI Forge 混合生图工坊，全员免密生图 + 管理锁配）
+├── studio.html                   # 5. AI 画室（云端 GPU · 直连地址 / 安全连接器双模式 · ComfyUI / SD Forge 生图工坊）
 ├── upload.html                   # 6. 兼容重定向页（自动跳转 ./gallery.html?upload=1）
 ├── pan.html                      # 7. 云端文件库网盘（分级上传/下载、公开私密双模式、在线预览）
 ├── games.html                    # 8. 独立摸鱼游乐场（2048 / 航拍拼图 / 记忆翻卡，支持 ?tab=）
@@ -62,7 +60,7 @@ web-cenj/
 │
 ├── public/
 │   ├── _headers                  # Cloudflare Pages 静态资源强缓存规则
-│   ├── kaggle/worker.py          # Kaggle GPU Worker 运行时脚本（ComfyUI + SD WebUI Forge 双引擎 + cloudflared 动态隧道 + 空闲自动休眠）
+│   ├── studio/agent.py           # 通用云端 GPU 安全连接器脚本（优先无损接管本机 ComfyUI/Forge、模型自动发现、中继/隧道、idle_action）
 │   ├── voxel/                    # Fusion Pixel 12px 中文像素字体及 SIL OFL 1.1 许可
 │   ├── horizon/                  # 地平线车模本地资产（ferrari.glb 1.7M、cape_gt.glb 788K、gravel_rs.glb 797K、ASSETS.md 许可清单、draco/ WASM 解码器）
 │   └── models/                   # 3D 展厅静态模型子目录（原样拷贝，保留 .html / .glb / 贴图相对路径，cars/ 保存 Khronos 展品及授权）
@@ -94,7 +92,7 @@ web-cenj/
 │   │   ├── vocab/                # main.ts, search.ts, derivatives.ts, word-knowledge.ts, idb.ts, csv.ts, render.ts
 │   │   ├── recite/               # main.ts, engine.ts, raw-words.ts, phrases-dict.ts, idb.ts, sync.ts, render.ts
 │   │   ├── gallery/              # main.ts, utils.ts（双上传/缩略图/封面）, photos.ts（121 张图库清单）, lightbox.ts（缩放灯箱）
-│   │   ├── studio/               # main.ts（AI 画室：原生界面切换、全屏、文生图/ComfyUI JSON 提交、实时队列、作品灯箱与管理员算力控制台）
+│   │   ├── studio/               # main.ts（AI 画室：双模式控制台、计费提醒条、底模白名单切换、HTTP Mixed Content 保护、实时队列、作品灯箱）
 │   │   ├── upload/               # main.ts（重定向 ./gallery.html?upload=1）
 │   │   ├── pan/                  # main.ts, utils.ts, zip.ts（云端文件库分级上传/预览/公开私密控制/批量管理与ZIP打包）
 │   │   ├── takeout/              # main.ts, migrate.ts, settlement.ts, cloud-sync.ts, menu-data.ts, modals.ts, export-templates.ts, export-template-modal.ts, store.ts, render.ts
@@ -107,7 +105,7 @@ web-cenj/
 ├── edge-functions/api/[[path]].ts # EdgeOne 同源 API 转发入口
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
-│   ├── _lib/                     # auth.ts, db.ts, env.ts, gdrive.ts, http.ts, kaggle.ts, sd-session.ts, pan-auth.ts, pan-storage.ts
+│   ├── _lib/                     # auth.ts, db.ts, env.ts, gdrive.ts, http.ts, studio.ts, sd-direct.ts, sd-session.ts, pan-auth.ts, pan-storage.ts
 │   ├── dav/                      # [[path]].ts（标准 WebDAV 服务端 /dav/public/ & /dav/private/）
 │   └── api/                      # auth, board, clash, click, derivatives, download, game-records, horizon, media, media-file,
 │                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sd, sd-image,
@@ -124,7 +122,7 @@ web-cenj/
 │
 ├── workers/studio/               # index.js 中转实现，forge.jsonc 和 comfyui.jsonc 分别部署
 ├── scripts/relay-lab/            # 通信实验与测试脚本，未接入生产
-├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；gdrive_bridge.gs / kaggle_push.py / gdrive_oauth_helper.py；build_horizon_cars.py（Blender 生成地平线新车模）
+├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具；gdrive_bridge.gs / gdrive_oauth_helper.py；build_horizon_cars.py（Blender 生成地平线新车模）
 ├── tests/                        # studio_worker_test.py 和 Vitest 单元测试（含 functions-sd.test.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── public/                       # 静态资源与 _headers（/assets/* immutable 强缓存配置）
 ├── vite.config.ts                # 17 入口 MPA 配置 + data/*.json 静态注入 + /api & /dav 代理(8788)
@@ -178,8 +176,7 @@ npm run format && npm run check
 | `VPN07_EMAIL` / `VPN07_PASSWORD` | Secret | VPN07 登录凭据（优先环境变量，否则回退读取 D1 `vpn07_credentials`） |
 | `APPLE_ID_EMAIL` / `APPLE_ID_PASSWORD` | Secret | 订阅模块使用的共享美区 Apple ID 账号密码 |
 | `GITHUB_MEDIA_TOKEN` | Secret（可选） | 网盘与画廊等服务端访问 GitHub Releases 使用 |
-| `KAGGLE_USERNAME` / `KAGGLE_KEY` | Secret（可选） | Kaggle REST API 凭据（来自 `kaggle.json`），用于 AI 画室一键拉起/查询 Kaggle GPU Worker |
-| `SD_WORKER_SECRET` | Secret（可选） | 手动在 Kaggle 运行 `worker.py` 时的固定通信密钥（一键唤醒默认自动签发一次性会话令牌） |
+| `SD_WORKER_SECRET` | Secret（可选） | 手动运行 `public/studio/agent.py` 时的固定通信密钥（默认由控制台一键签发一次性 `sdw_...` 会话令牌） |
 | `GDRIVE_BRIDGE_URL` / `GDRIVE_BRIDGE_SECRET` | Secret（可选，支持网页 D1 保存） | Google Apps Script 15 行令牌桥 URL 与密钥（通过 POST 请求换取短期令牌，可在 `studio.html` 管理员后台直接填入 `sd_secrets`） |
 | `GDRIVE_CLIENT_ID` / `GDRIVE_CLIENT_SECRET` / `GDRIVE_REFRESH_TOKEN` | Secret（可选） | Google Drive API v3 标准 OAuth 凭据（未配置令牌桥时作为备用） |
 | `GDRIVE_ROOT_FOLDER_ID` | 变量（可选） | Google Drive 根目录 ID（默认 `18oXBRnjmOtS7Tf3LISlf0vsFBIVFHwkk`，对应 `web-cenj-studio`） |
@@ -214,7 +211,7 @@ npm run format && npm run check
 | `/api/game-records` | `GET`, `POST` | 公开（匿名静默刷新） | 游乐场小游戏（`2048` 最高分、`puzzle` / `memory` 最少步数）全站共享 D1 云端纪录读写 |
 | `/api/sign` | `GET`, `POST`, `PATCH` | 全站浏览/书写/擦除公开；锁定/清空需 `ADMIN_PASSWORD` | 签名展板共享无限矢量画布 D1 增量同步（单次 ≤ 50 笔 `put/delete`、墓碑 `deletedIds` 同步、只读锁定与 `epoch` 清空重置） |
 | `/api/horizon` | `GET`, `POST` | 公开（匿名提交与查询） | 地平线全站 D1 竞速排行榜（`?track=twilight_lake|tidal_coast` 分赛道；`speed_trap` 测速、`drift_score` 漂移连击、`lap_time` 环道单圈前 10 榜，每（赛道，类别）自动前 50 裁剪；提交可带 `trackId`/`modelId`，无效赛道返回 400） |
-| `/api/sd` | `GET`, `POST` | 访客可文生图、查看公开作品，按浏览器标识取消和删除自己的公开作品。私密查看、工作流、画廊收录、配置与算力管控需管理员验证 | 双卡独立领取任务、会话心跳、按许可读取模型、控制原生界面 |
+| `/api/sd` | `GET`, `POST` | 访客可免密文生图/图生图、切换白名单底模、查看公开作品；私密查看、工作流、画廊收录、配置/直连测速/签发连接器命令需管理员验证 | 双模式云端 GPU（`direct` 直连 ComfyUI/Forge、`agent` 安全连接器队列与中继）；对访客自动脱敏 `direct_url`/`console_url`/`hourly_rate`/`remote_models`/`tunnel_url` |
 | `/api/sd-image` | `GET`, `HEAD`, `POST` | 私密图片只允许管理员访问，上传需 Worker 身份和有效的 `X-SD-Lease` | Drive 优先，D1 分块回退，读取禁止缓存 |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
@@ -233,7 +230,7 @@ python scripts/verify_vocab.py
 
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
-- **AI 画室** · [前端](./src/pages/studio/main.ts)、[任务接口](./functions/api/sd.ts)、[存储接口](./functions/api/sd-image.ts)、[会话](./functions/_lib/sd-session.ts)、[Worker](./public/kaggle/worker.py)。默认单卡。同引擎双卡可双路跑队列，开隧道后第一卡留给原生 UI。双引擎模式用 GPU 0 跑 Forge，GPU 1 跑 ComfyUI，站内队列和主引擎共享显卡。只分到一张卡时仅启动主引擎。按 UTC 周一累计心跳在线时间，不能当作 Kaggle 官方配额。
+- **AI 画室（NexGPU 双模式重构完成）** · [前端](./src/pages/studio/main.ts)、[任务接口](./functions/api/sd.ts)、[直连引擎](./functions/_lib/sd-direct.ts)、[工具库](./functions/_lib/studio.ts)、[存储接口](./functions/api/sd-image.ts)、[会话](./functions/_lib/sd-session.ts)、[连接器](./public/studio/agent.py)。已完全移除 Kaggle 唤醒/配额逻辑，支持 `direct` 直连地址（SSRF 防护 + ComfyUI 异步 / Forge 直出 + 可选 Basic/Bearer + 一键测速读取模型）与 `agent` 安全连接器（签发一次性 `sdw_...` 启动命令、自动无损接管本机 ComfyUI/Forge、模型自动发现、保留 Cloudflare Workers 中继与 Quick Tunnel 回退）；管理员专属计费提醒条显示当前模式、在线计时与单价预估。待用户在真实 NexGPU 实例端到端实测。
 - **地平线已修复**：最后一次选车生效，首次下载失败可重试，按每条赛道的最佳圈车型加载幽灵。Chromium 模拟了 458 首次请求失败、GT 请求延迟、458 玩家与 RS 幽灵、暂停切车及回到默认车型后的 URL 更新。
 - **车模返工（第 1 阶段，已完成未经浏览器验证）**：`scripts/build_horizon_cars.py` v3 重建两车——真镂空车窗（`window_trim`/`glass`）、独立轮拱衬筒 `wheel_liners`、三件式后视镜 `mirror_caps/stalks/glass`、四层灯具（`lights_red` 位置灯 / `lights_brake` 刹车灯 / `lamp_lenses` 烟熏灯罩 / 前灯）、分叉锻造与拉力 12 辐轮毂；`scene.ts` 新增 `brakeLightMaterial`、感知抽屉的车库镜头（`garageStageTime`）；`tests/horizon-models.test.ts` 增加 GLB 体积（350KB–1.8MB）、节点与材质校验。**未验证**：游戏内车库/港口截图、手机 390×844 视觉、真实 FPS、连续切车内存、跨车型幽灵/重试回归（沙箱浏览器对 glb 返回 403、软件 WebGL 超时，仅 DOM 测量与单测）。第 2 阶段（潮汐海岸地图返工）未开始，下一步需在真实 GPU 浏览器验证。
 - **待 Carbon 返工（地图部分仍待办）**：[车模与潮汐海岸美术任务书](./docs/Gemini-Carbon-Horizon.md)附首版截图，以暮光湖环线为参照验收整圈路线节奏、场景衔接、地标与光照，并检查车模的座舱、车身和尾部。
@@ -285,19 +282,22 @@ python scripts/verify_vocab.py
 
 ## 5. 核心逻辑与高风险避坑指南
 
-### 画室上线与回归
+### 画室上线与回归（NexGPU / 通用云端 GPU 双模式）
 
-- 正式 Worker 与 Pages 分开部署。仓库根目录分别执行 `npx wrangler deploy -c workers/studio/forge.jsonc` 和 `npx wrangler deploy -c workers/studio/comfyui.jsonc`。绑定名 HUB，分别使用 cenj-forge 和 cenj-comfyui，域名后缀 cenjing.workers.dev。变更域名时同步更新 worker.py 和 sd.ts 白名单。部署前检查账户与脚本名称。
-- D1 自动补齐 sd_config.relay_mode。原生开关开启时，auto 优先中转，首次等待 15 秒后可回退 Quick Tunnel。relay、quick 强制指定线路。原生 UI 与 D1 简易任务独立，切换不会重放请求。Worker 通过 Pages 的 worker_relay 验证当前算力凭据，浏览器用管理员获取的片段密钥换取 1 小时 Cookie。上传上限 32 MiB，普通请求超时 10 分钟。停止或重启算力后需重新进入。禁止公开分享原生链接。Kaggle 服务条款限制第三方用途。
+- **双模式接入**：
+  - **`direct` 直连地址模式**：管理员在控制台填写远端公网地址（如 `http://IP:9000` 或 `https://...`，支持可选 Basic `user:pass` / Bearer Token 存入 `sd_secrets.direct_auth`）。后端 `sd-direct.ts` 内置 SSRF 校验（禁止 localhost、内网 IP 与元数据地址），直接调用 ComfyUI（异步 `/prompt` + `/history` + `/view`）或 SD WebUI Forge（`/sdapi/v1/{txt2img|img2img}`）。HTTP 直连地址在 HTTPS 画室页面中**禁止内嵌 `<iframe>`**（Mixed Content 保护），仅提供新窗口打开。
+  - **`agent` 安全连接器模式**：管理员点击「签发令牌并生成启动命令」，在 NexGPU 网页终端运行一行命令拉取 [`public/studio/agent.py`](./public/studio/agent.py)。连接器优先自动检测并无损接管本机已运行的 ComfyUI/Forge（退出时不终止被接管进程），否则在持久化目录自动部署启动；同时自动发现本地模型并上报 `remote_models`。
+- **计费与销毁提醒**：NexGPU 等按小时计费 GPU **停机仍收取数据盘存储费**，只有销毁实例才完全停止计费。管理员专属 `#adminBillingBar` 展示本次会话在线计时、按 `hourly_rate` / `billing_currency` 的费用估算以及 `console_url` 快捷入口；默认 `idle_action` 为 `"keep"`（也支持 `"close_tunnel"` 与 `"stop_agent"`）。
+- **正式 Worker 中转**：与 Pages 分开部署。仓库根目录分别执行 `npx wrangler deploy -c workers/studio/forge.jsonc` 和 `npx wrangler deploy -c workers/studio/comfyui.jsonc`。绑定名 `HUB`，分别使用 `cenj-forge` 和 `cenj-comfyui`，域名后缀 `cenjing.workers.dev`。变更域名时同步更新 [`public/studio/agent.py`](./public/studio/agent.py) 和 [`functions/api/sd.ts`](./functions/api/sd.ts) 白名单。
+- D1 自动补齐 `sd_config`（`provider_mode`、`direct_url`、`hourly_rate`、`billing_currency`、`console_url`、`public_models`、`idle_action`、`relay_mode` 等）、`sd_worker.remote_models_json` 与 `sd_jobs`（`checkpoint`、`remote_id`）。原生开关开启时，`auto` 优先中转，首次等待 15 秒后可回退 Quick Tunnel；`relay`、`quick` 强制指定线路。Worker 通过 Pages 的 `worker_relay` 验证当前会话凭据（24h 有效期），浏览器用管理员获取的片段密钥换取 1 小时 Cookie。上传上限 32 MiB，普通请求超时 10 分钟。禁止公开分享原生链接。
 
-
-1. 暂停旧 Worker 并等待任务结束。使用 Apps Script 桥的站点需保留现有密钥，将原脚本的 `doGet(e)` 改为 `doPost(e)`，在管理部署中选择原部署并发布新版本以保留 URL。参考 [gdrive_bridge.gs](./scripts/gdrive_bridge.gs)。使用标准 OAuth 的站点跳过这一步。建议使用独立的 Drive 账号和不对外共享的目录，禁止把密钥提交到 Git。D1 网页配置仍属敏感数据，请限制数据库访问。
+1. 暂停旧连接器并等待任务结束。使用 Apps Script 桥的站点需保留现有密钥，将原脚本的 `doGet(e)` 改为 `doPost(e)`，在管理部署中选择原部署并发布新版本以保留 URL。参考 [gdrive_bridge.gs](./scripts/gdrive_bridge.gs)。建议使用独立的 Drive 账号和不对外共享的目录，禁止把密钥提交到 Git。
 2. 部署站点后，首次请求自动补齐 D1 字段。历史作品默认为公开，改私密无法收回外部已有副本。管理员密码换取 1 小时 HttpOnly 会话，EdgeOne 只对画室路由转发该 Cookie。私密作品连提交者也需管理员会话才能看。旧版画廊副本独立存在，新收录引用画室原图，改私密前先移除画廊引用。
-3. 配置算力中检测 Drive，选择模型，按行填写允许加载的 `loras/文件名.safetensors` 或 `vae/文件名.safetensors`。重启后生效。Worker 通过后端读取这些模型，不接收 Google 令牌。隧道需 aiohttp，管理面板返回的临时入口含登录授权，勿分享。
-4. 初始上限为每浏览器 5 个、全站 20 个任务，均含运行中。新站默认 30 分钟空闲休眠，旧配置保留。Worker 心跳过期 95 秒或任务进度超时 150 秒后在后续轮询中恢复，失败最多重试 1 次。Drive 写入失败先重试并暂存 D1，后续状态查询触发补传。没有访问时不会定时补传。
-5. 管理员选择「双引擎」并开启混合模式，保存后重新唤醒。D1 新增 sd_config.split_engines 和 sd_worker.secondary_url。只有管理员能取两个授权地址，站内嵌入只允许 https://web-cenj.pages.dev，通过分区 Cookie 验证。独立窗口使用 Strict Cookie，认证有效期 1 小时。Quick Tunnel 不支持 SSE，Forge 使用 --no-gradio-queue 后仍报告 sse_v3，真实心跳已在独立中转实验通过。Kaggle 新建 Forge 环境补装 joblib。详见 scripts/relay-lab/RESULTS.md。
-6. worker_native 仅允许 Worker 调用。Drive 的 native/ 保存默认输出目录图片（PNG、JPEG、WebP，每张最多 12 MiB，按内容去重）和每引擎最多 4 MiB 的 JSON 设置快照（Forge config、ui-config，ComfyUI default 下设置及已保存工作流）。约每 15 秒检查，正常退出前再同步。请勿把密钥写进工作流，不要共享目录。网络中断、强制关机可能丢失未同步文件。简易模式纯黑图会报错，原生界面跳过黑图备份。
-7. 在 Kaggle 实机核对两张 T4 的分配、同时提交两项任务、取消一项、重启恢复、私密图片隔离及画廊读取。发生兼容性问题时，先把显卡上限调至 1，再重启算力。旧版 Worker 与新任务凭据协议不兼容。
+3. 配置算力中可检测 Drive 或一键测速远端节点读取模型列表；管理员勾选 `public_models` 后，访客创作台将显示「切换底模」下拉框，服务端严格校验仅允许使用白名单内底模。`loras/` / `vae/` / `controlnet/` 辅助模型仍由 `aux_models` 控制。
+4. 初始上限为每浏览器 5 个、全站 20 个任务，均含运行中。`agent` 模式下连接器心跳过期 95 秒或任务进度超时 150 秒后恢复；`direct` 模式下 `lease LIKE 'direct%'` 仅在 `last_progress < now - 180000` 或 `started_at < now - 900000` 时超时回收。Drive 写入失败先重试并暂存 D1，后续状态查询触发补传。
+5. `agent` 模式双引擎使用 GPU 0 跑 Forge、GPU 1 跑 ComfyUI；站内队列和主引擎共享显卡。只有管理员能取两个授权地址，站内嵌入只允许 `https://web-cenj.pages.dev`，通过分区 Cookie 验证。独立窗口使用 Strict Cookie，认证有效期 1 小时。Python 3.12+ 环境下 Forge 自动使用 `uv` 创建 Python 3.10 隔离环境。
+6. `worker_native` 仅允许连接器调用。Drive 的 `native/` 保存默认输出目录图片（PNG、JPEG、WebP，每张最多 12 MiB，按内容去重）和每引擎最多 4 MiB 的 JSON 设置快照。约每 15 秒检查，正常退出前再同步。请勿把密钥写进工作流，不要共享目录。
+7. 在 NexGPU 实机验证：`direct` 模式（绑定 `0.0.0.0` 备用端口 `9000–9009`）ComfyUI / Forge 测速、生图与远程取消；`agent` 模式自动接管已有进程与模型自动发现、退出时不杀原进程；测试完毕后在控制台**销毁实例**以停止存储计费。
 
 **双站部署**：保持 EdgeOne 上游固定为 Cloudflare 源站，避免转回自身。变更请求头时同步检查 CORS 白名单与代理。不要自动重试写操作。
 
@@ -355,7 +355,7 @@ python scripts/verify_vocab.py
 
 ## 6. 给下一个 Agent 的首步行动指令
 
-原生工作台与正式中转已合并 main。按第 5 节「画室上线与回归」核对部署版本、POST 令牌桥和 Kaggle Worker，再验证真实双卡并行出图。
+AI 画室已重构为 NexGPU / 通用云端 GPU 双模式架构（`direct` 直连地址 + `agent` 安全连接器）。按第 5 节「画室上线与回归」部署站点后，在真实 NexGPU 实例上验证两种模式，测试结束后记得销毁实例停止存储计费。
 
 更换展厅源 GLB 时，先确认概念车的轮组节点和玩具车的网格划分仍匹配，再检查朝向、四轮着地与车库、赛道显示。
 
@@ -374,5 +374,5 @@ python scripts/verify_vocab.py
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 29 文件 154 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 30 文件 166 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

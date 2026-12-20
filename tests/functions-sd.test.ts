@@ -3,19 +3,17 @@ import type { SdActionResponse, SdStatusResponse } from "@shared/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../functions/_lib/env";
 import { clearGDriveCaches, getGDriveAccessToken } from "../functions/_lib/gdrive";
-import {
-  buildKaggleBootstrapScript,
-  normalizeKaggleSlug,
-  parseKaggleDatasets,
-} from "../functions/_lib/kaggle";
+import { buildDirectAuthHeaders, validateDirectEngineUrl } from "../functions/_lib/sd-direct";
+import { buildAgentLaunchCommand } from "../functions/_lib/studio";
 // @vitest-environment node
 import { onRequestDelete as deleteMedia } from "../functions/api/media";
 import { onRequestGet as getMedia } from "../functions/api/media-file";
 import { onRequestGet as getSd, onRequestPost as postSd } from "../functions/api/sd";
-import { onRequestHead as headSdImage, retryDrive } from "../functions/api/sd-image";
 import {
   onRequestGet as getSdImage,
+  onRequestHead as headSdImage,
   onRequestPost as postSdImage,
+  retryDrive,
 } from "../functions/api/sd-image";
 
 function createMockSdEnv(extraEnv: Partial<Env> = {}) {
@@ -56,8 +54,6 @@ function createMockSdEnv(extraEnv: Partial<Env> = {}) {
     DB: db,
     ADMIN_PASSWORD: "secret-admin-pass",
     SD_WORKER_SECRET: "static-worker-secret",
-    KAGGLE_USERNAME: "youbai443",
-    KAGGLE_KEY: "fake-kaggle-api-key",
     ...extraEnv,
   };
 
@@ -89,40 +85,62 @@ async function send(env: Env, body: Record<string, unknown>, headers: Record<str
   return (await resp.json()) as {
     status: string;
     message: string;
-    job: { id: string; lease: string; slot: number; visibility: string };
+    agent_token?: string;
+    launch_command?: string;
+    remote_models?: { checkpoints: string[]; loras: string[]; controlnet: string[] };
+    job: { id: string; lease: string; slot: number; visibility: string; checkpoint?: string };
   };
 }
-describe("Kaggle helpers", () => {
-  it("normalizes slugs and dataset lists cleanly", () => {
-    expect(normalizeKaggleSlug("my-sd-worker", "YouBai443")).toEqual({
-      owner: "youbai443",
-      slug: "my-sd-worker",
-      fullSlug: "youbai443/my-sd-worker",
-    });
-    expect(normalizeKaggleSlug("Alice/Custom_Worker!", "youbai443").fullSlug).toBe(
-      "alice/custom-worker",
-    );
-    expect(parseKaggleDatasets("a/ds1, b/ds2; invalid, a/ds1")).toEqual(["a/ds1", "b/ds2"]);
 
-    const script = buildKaggleBootstrapScript("https://web-cenj.pages.dev/", "sdw_test123");
-    expect(script).toContain("https://web-cenj.pages.dev");
-    expect(script).toContain("/kaggle/worker.py");
-    expect(script).toContain("sdw_test123");
+describe("Studio helpers & direct URL guard", () => {
+  it("validates public direct engine URLs and blocks private/SSRF targets", () => {
+    expect(validateDirectEngineUrl("http://203.0.113.10:9000/")).toEqual({
+      ok: true,
+      url: "http://203.0.113.10:9000",
+    });
+    expect(validateDirectEngineUrl("https://gpu.example.com/comfy/")).toEqual({
+      ok: true,
+      url: "https://gpu.example.com/comfy",
+    });
+    expect(validateDirectEngineUrl("http://127.0.0.1:8188").ok).toBe(false);
+    expect(validateDirectEngineUrl("http://localhost:7860").ok).toBe(false);
+    expect(validateDirectEngineUrl("http://10.0.0.5:8188").ok).toBe(false);
+    expect(validateDirectEngineUrl("http://169.254.169.254/latest/meta-data").ok).toBe(false);
+    expect(validateDirectEngineUrl("http://192.168.1.2:8188").ok).toBe(false);
+    expect(validateDirectEngineUrl("ftp://203.0.113.10:9000").ok).toBe(false);
+    expect(validateDirectEngineUrl("https://user:pass@gpu.example.com").ok).toBe(false);
+  });
+
+  it("builds Basic/Bearer auth headers and agent launch commands", () => {
+    expect(buildDirectAuthHeaders("")).toEqual({});
+    expect(buildDirectAuthHeaders("alice:secret").Authorization).toMatch(/^Basic /);
+    expect(buildDirectAuthHeaders("my-bearer-token")).toEqual({
+      Authorization: "Bearer my-bearer-token",
+    });
+    expect(buildDirectAuthHeaders("Bearer custom-token")).toEqual({
+      Authorization: "Bearer custom-token",
+    });
+
+    const cmd = buildAgentLaunchCommand("https://web-cenj.pages.dev/", "sdw_test123");
+    expect(cmd).toContain("https://web-cenj.pages.dev/studio/agent.py");
+    expect(cmd).toContain('WEB_CENJ_WORKER_TOKEN="sdw_test123"');
+    expect(cmd).toContain("python3 /tmp/cenj_agent.py");
   });
 });
 
 describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearGDriveCaches();
   });
 
   it("allows open guest job submission and blocks unauthenticated config updates", async () => {
-    const { env } = createMockSdEnv({ KAGGLE_USERNAME: "", KAGGLE_KEY: "" });
+    const { env } = createMockSdEnv();
 
-    // 1. 访客免密提交生图任务成功
     const createResp = await postSd(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
+        new Request(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -144,10 +162,9 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(created.job?.status).toBe("queued");
     expect(created.job?.nickname).toBe("旅人");
 
-    // 2. 访客尝试修改引擎配置被 401 拦截
     const deniedResp = await postSd(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
+        new Request(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "update_config", engine: "forge" }),
@@ -161,10 +178,10 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
       "error",
     );
     await send(env, { action: "cancel_job", job_id: created.job?.id }, admin);
-    // 3. 管理员携带 ADMIN_PASSWORD 成功切换至 SD Forge 并开启混合 Tunnel
+
     const adminResp = await postSd(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
+        new Request(url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -173,11 +190,17 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
           body: JSON.stringify({
             action: "update_config",
             engine: "forge",
+            provider_mode: "agent",
             model_preset: "sdxl_lightning",
             enable_tunnel: true,
             max_gpus: 2,
             split_engines: true,
             idle_timeout_min: 20,
+            idle_action: "close_tunnel",
+            hourly_rate: 1.68,
+            billing_currency: "CNY",
+            console_url: "https://console.nexgpu.net/",
+            public_models: "a.safetensors\nb.safetensors",
           }),
         }),
         env,
@@ -186,54 +209,47 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(adminResp.status).toBe(200);
     const adminBody = (await adminResp.json()) as SdActionResponse;
     expect(adminBody.config?.engine).toBe("forge");
+    expect(adminBody.config?.provider_mode).toBe("agent");
     expect(adminBody.config?.enable_tunnel).toBe(true);
     expect(adminBody.config?.split_engines).toBe(true);
     expect(adminBody.config?.idle_timeout_min).toBe(20);
+    expect(adminBody.config?.idle_action).toBe("close_tunnel");
+    expect(adminBody.config?.hourly_rate).toBe(1.68);
+    expect(adminBody.config?.billing_currency).toBe("CNY");
+    expect(adminBody.config?.public_models).toBe("a.safetensors\nb.safetensors");
   });
 
-  it("hides native Tunnel URL from guests while exposing it to admin, and completes worker image roundtrip", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          ref: "youbai443/web-cenj-sd-worker",
-          url: "https://www.kaggle.com/code/youbai443/web-cenj-sd-worker",
-          versionNumber: 3,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
+  it("mints one-time agent tokens, redacts admin fields from guests, and completes image roundtrip", async () => {
     const { env } = createMockSdEnv();
 
-    // 1. 访客提交任务触发自动唤醒 Kaggle GPU
-    const submitResp = await postSd(
-      makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "create_job",
-            prompt: "alpine lake sunrise",
-          }),
-        }),
-        env,
-      ),
+    const minted = await send(env, { action: "mint_agent_token" }, admin);
+    expect(minted.status).toBe("ok");
+    expect(minted.agent_token).toMatch(/^sdw_/);
+    expect(minted.launch_command).toContain("/studio/agent.py");
+    const token = minted.agent_token || "";
+
+    await send(
+      env,
+      {
+        action: "update_config",
+        provider_mode: "agent",
+        direct_url: "http://203.0.113.20:9000",
+        hourly_rate: 0.45,
+        billing_currency: "USD",
+        console_url: "https://console.nexgpu.net/",
+      },
+      admin,
     );
-    const submitData = (await submitResp.json()) as SdActionResponse;
-    expect(submitData.auto_woke).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await send(env, { action: "toggle_tunnel", enable_tunnel: true }, admin);
+
+    const submitData = await send(env, { action: "create_job", prompt: "alpine lake sunrise" });
     const jobId = submitData.job?.id ?? "";
     expect(jobId).toBeTruthy();
 
-    const token = JSON.parse(fetchMock.mock.calls[0]?.[1].body).text.match(
-      /SESSION_TOKEN = "([^"]+)"/,
-    )[1];
-    await send(env, { action: "toggle_tunnel", enable_tunnel: true }, admin);
-    // 2. Worker 上报心跳（含 Tunnel URL）
+    // Agent heartbeat reports remote_models and tunnel URL
     const hbResp = await postSd(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
+        new Request(url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -243,20 +259,26 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
             action: "worker_heartbeat",
             status: "ready",
             active_engine: "comfyui",
-            gpu_name: "Tesla T4 ×2",
+            gpu_name: "RTX 4090 ×2",
             vram_used_mb: 5120,
-            vram_total_mb: 15360,
+            vram_total_mb: 24576,
             loaded_model: "sd_xl_turbo_1.0_fp16.safetensors",
             gpu_count: 2,
+            remote_models: {
+              checkpoints: ["sd_xl_turbo_1.0_fp16.safetensors"],
+              loras: ["film.safetensors"],
+              controlnet: ["canny.safetensors"],
+            },
             secondary_url: `https://cenj-forge.cenjing.workers.dev/_studio#${"a".repeat(64)}`,
             tunnel_url: "https://demo-abc.trycloudflare.com",
-            status_message: "待命中",
+            status_message: "已接管 2 路 GPU 已就绪",
           }),
         }),
         env,
       ),
     );
     expect(hbResp.status).toBe(200);
+
     const relay = { action: "worker_relay", engine: "comfyui" };
     expect((await send(env, relay)).status).toBe("error");
     expect((await send(env, relay, { "X-SD-Worker-Token": token })).status).toBe("ok");
@@ -264,38 +286,36 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
       (await send(env, { ...relay, engine: "forge" }, { "X-SD-Worker-Token": token })).status,
     ).toBe("error");
 
-    // 3. 访客 GET /api/sd 不应看到 tunnel_url，管理员应看到 tunnel_url
     const guestGet = (await (
-      await getSd(makeCtx(new Request("https://web-cenj.pages.dev/api/sd"), env))
+      await getSd(makeCtx(new Request(url), env))
     ).json()) as SdStatusResponse;
     expect(guestGet.worker.status).toBe("ready");
     expect(guestGet.worker.tunnel_available).toBe(true);
     expect(guestGet.worker.tunnel_url).toBeUndefined();
     expect(guestGet.worker.secondary_url).toBeUndefined();
+    expect(guestGet.worker.remote_models).toBeUndefined();
+    expect(guestGet.config.direct_url).toBe("");
+    expect(guestGet.config.console_url).toBe("");
+    expect(guestGet.config.hourly_rate).toBe(0);
 
     const adminGet = (await (
-      await getSd(
-        makeCtx(
-          new Request("https://web-cenj.pages.dev/api/sd", {
-            headers: { "X-Admin-Password": "secret-admin-pass" },
-          }),
-          env,
-        ),
-      )
+      await getSd(makeCtx(new Request(url, { headers: admin }), env))
     ).json()) as SdStatusResponse;
     expect(adminGet.is_admin).toBe(true);
+    expect(adminGet.config.direct_url).toBe("http://203.0.113.20:9000");
+    expect(adminGet.config.hourly_rate).toBe(0.45);
+    expect(adminGet.worker.session_online_ms).toBeGreaterThanOrEqual(0);
+    expect(adminGet.worker.remote_models?.checkpoints).toEqual([
+      "sd_xl_turbo_1.0_fp16.safetensors",
+    ]);
     expect(adminGet.worker.secondary_url).toContain("cenj-forge.cenjing.workers.dev");
     expect(adminGet.worker.tunnel_url).toBe("https://demo-abc.trycloudflare.com");
 
-    // 4. Worker 认领任务并上传成图二进制到 /api/sd-image
     const claimResp = await postSd(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
+        new Request(url, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-SD-Worker-Token": token,
-          },
+          headers: { "Content-Type": "application/json", "X-SD-Worker-Token": token },
           body: JSON.stringify({ action: "worker_claim" }),
         }),
         env,
@@ -307,7 +327,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
     const uploadResp = await postSdImage(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd-image", {
+        new Request(`${url}-image`, {
           method: "POST",
           headers: {
             "Content-Type": "image/png",
@@ -325,14 +345,204 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     );
     expect(uploadResp.status).toBe(200);
 
-    // 5. 公开流式读取成图
-    const imgResp = await getSdImage(
-      makeCtx(new Request(`https://web-cenj.pages.dev/api/sd-image?id=${jobId}`), env),
-    );
+    const imgResp = await getSdImage(makeCtx(new Request(`${url}-image?id=${jobId}`), env));
     expect(imgResp.status).toBe(200);
     expect(imgResp.headers.get("Content-Type")).toBe("image/png");
-    const received = new Uint8Array(await imgResp.arrayBuffer());
-    expect(Array.from(received)).toEqual(Array.from(pngHeader));
+    expect(Array.from(new Uint8Array(await imgResp.arrayBuffer()))).toEqual(Array.from(pngHeader));
+  });
+
+  it("supports direct mode ComfyUI probe, async submit/poll/archive, and remote cancel", async () => {
+    const fakePng = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
+    let interrupted = false;
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const target = String(input);
+      if (target.endsWith("/system_stats")) {
+        return Response.json({
+          devices: [{ name: "RTX 4090", vram_total: 24 * 1024 ** 3, vram_free: 20 * 1024 ** 3 }],
+        });
+      }
+      if (target.endsWith("/object_info/CheckpointLoaderSimple")) {
+        return Response.json({
+          CheckpointLoaderSimple: {
+            input: { required: { ckpt_name: [["sdxl_base.safetensors", "turbo.safetensors"]] } },
+          },
+        });
+      }
+      if (target.endsWith("/object_info/LoraLoader")) {
+        return Response.json({
+          LoraLoader: { input: { required: { lora_name: [["style.safetensors"]] } } },
+        });
+      }
+      if (target.endsWith("/object_info/ControlNetLoader")) {
+        return Response.json({
+          ControlNetLoader: { input: { required: { control_net_name: [["canny.safetensors"]] } } },
+        });
+      }
+      if (target.endsWith("/prompt") && init?.method === "POST") {
+        expect(new Headers(init.headers).get("Authorization")).toBe("Bearer top-secret");
+        return Response.json({ prompt_id: "prompt-123" });
+      }
+      if (target.includes("/history/prompt-123")) {
+        return Response.json({
+          "prompt-123": {
+            status: { status_str: "success" },
+            outputs: {
+              "9": {
+                images: [{ filename: "out.png", subfolder: "_studio_queue", type: "output" }],
+              },
+            },
+          },
+        });
+      }
+      if (target.includes("/view?")) {
+        return new Response(fakePng, { status: 200, headers: { "Content-Type": "image/png" } });
+      }
+      if (target.endsWith("/queue") && init?.method === "POST") {
+        interrupted = true;
+        return Response.json({ ok: true });
+      }
+      if (target.endsWith("/interrupt")) {
+        interrupted = true;
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected direct fetch: ${target}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { env, sqlite } = createMockSdEnv();
+    await send(
+      env,
+      {
+        action: "update_config",
+        provider_mode: "direct",
+        engine: "comfyui",
+        direct_url: "http://203.0.113.55:9000",
+        direct_auth: "top-secret",
+        public_models: "turbo.safetensors",
+      },
+      admin,
+    );
+
+    const probe = await send(env, { action: "probe_direct" }, admin);
+    expect(probe.status).toBe("ok");
+    expect(probe.remote_models?.checkpoints).toEqual([
+      "sdxl_base.safetensors",
+      "turbo.safetensors",
+    ]);
+
+    // Reject checkpoint outside public_models whitelist for guest
+    const deniedCkpt = await send(env, {
+      action: "create_job",
+      prompt: "test",
+      checkpoint: "sdxl_base.safetensors",
+    });
+    expect(deniedCkpt.status).toBe("error");
+
+    // Submit with whitelisted checkpoint -> immediately dispatched to ComfyUI
+    const created = await send(env, {
+      action: "create_job",
+      prompt: "sunset harbor",
+      checkpoint: "turbo.safetensors",
+    });
+    expect(created.status).toBe("ok");
+    expect(created.job?.checkpoint).toBe("turbo.safetensors");
+
+    // Next GET poll fetches /history + /view and finalizes image
+    const afterPoll = (await (
+      await getSd(makeCtx(new Request(url), env))
+    ).json()) as SdStatusResponse;
+    const finished = afterPoll.jobs.find((j) => j.id === created.job?.id);
+    expect(finished?.status).toBe("done");
+    expect(finished?.image_url).toBeTruthy();
+
+    // Cancel running direct job hits remote /queue & /interrupt
+    sqlite.exec(
+      `INSERT INTO sd_jobs (id, prompt, engine, mode, status, created_at, remote_id, lease) VALUES ('sd_cancel', 'x', 'comfyui', 'txt2img', 'running', ${Date.now()}, 'prompt-999', 'direct-comfy:prompt-999')`,
+    );
+    const pending: Promise<unknown>[] = [];
+    await postSd({
+      request: new Request(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...admin },
+        body: JSON.stringify({ action: "cancel_job", job_id: "sd_cancel" }),
+      }),
+      env,
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    } as unknown as Parameters<typeof postSd>[0]);
+    await Promise.all(pending);
+    expect(interrupted).toBe(true);
+  });
+
+  it("supports direct mode Forge probe and direct render with checkpoint override", async () => {
+    const fakePng = new Uint8Array([137, 80, 78, 71, 5, 6, 7, 8]);
+    let seenOverride = "";
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const target = String(input);
+      if (target.endsWith("/sdapi/v1/sd-models")) {
+        return Response.json([
+          {
+            title: "realvisxl.safetensors [abc123]",
+            filename: "/workspace/models/realvisxl.safetensors",
+            model_name: "realvisxl",
+          },
+        ]);
+      }
+      if (target.endsWith("/sdapi/v1/loras")) return Response.json([]);
+      if (target.endsWith("/controlnet/model_list")) return Response.json({ model_list: [] });
+      if (target.endsWith("/sdapi/v1/txt2img")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        seenOverride = body.override_settings?.sd_model_checkpoint || "";
+        return Response.json({
+          images: [btoa(String.fromCharCode(...fakePng))],
+          info: JSON.stringify({ seed: 777 }),
+        });
+      }
+      if (target.includes("/sdapi/v1/progress")) return Response.json({ progress: 0.5 });
+      throw new Error(`Unexpected Forge fetch: ${target}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { env } = createMockSdEnv();
+    await send(
+      env,
+      {
+        action: "update_config",
+        provider_mode: "direct",
+        engine: "forge",
+        direct_url: "http://203.0.113.88:7860",
+        public_models: "realvisxl.safetensors",
+      },
+      admin,
+    );
+
+    const probe = await send(env, { action: "probe_direct" }, admin);
+    expect(probe.status).toBe("ok");
+    expect(probe.remote_models?.checkpoints).toEqual(["realvisxl.safetensors"]);
+
+    const pending: Promise<unknown>[] = [];
+    const resp = await postSd({
+      request: new Request(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create_job",
+          prompt: "warm tea on desk",
+          checkpoint: "realvisxl.safetensors",
+        }),
+      }),
+      env,
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    } as unknown as Parameters<typeof postSd>[0]);
+    const created = (await resp.json()) as SdActionResponse;
+    await Promise.all(pending);
+
+    expect(seenOverride).toBe("realvisxl.safetensors");
+    const statusJson = (await (
+      await getSd(makeCtx(new Request(url), env))
+    ).json()) as SdStatusResponse;
+    const job = statusJson.jobs.find((j) => j.id === created.job?.id);
+    expect(job?.status).toBe("done");
+    expect(job?.actual_seed).toBe(777);
   });
 
   it("keeps native backups worker-only and in the dedicated Drive folder", async () => {
@@ -397,20 +607,20 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     let uploadCalls = 0;
 
     const fetchMock = vi.fn().mockImplementation(async (input: string | URL) => {
-      const url = String(input);
-      if (url.includes("oauth2.googleapis.com/token")) {
+      const target = String(input);
+      if (target.includes("oauth2.googleapis.com/token")) {
         return new Response(JSON.stringify({ access_token: "ya29.mock-token", expires_in: 3600 }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.includes("www.googleapis.com/drive/v3/files?q=")) {
+      if (target.includes("www.googleapis.com/drive/v3/files?q=")) {
         return new Response(JSON.stringify({ files: [{ id: "folder_mock_id", name: "mock" }] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.includes("www.googleapis.com/upload/drive/v3/files?uploadType=multipart")) {
+      if (target.includes("www.googleapis.com/upload/drive/v3/files?uploadType=multipart")) {
         uploadCalls += 1;
         return new Response(
           JSON.stringify({
@@ -421,7 +631,7 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.includes("www.googleapis.com/drive/v3/files/gd_img_001?alt=media")) {
+      if (target.includes("www.googleapis.com/drive/v3/files/gd_img_001?alt=media")) {
         return new Response(fakePng, {
           status: 200,
           headers: { "Content-Type": "image/png" },
@@ -432,22 +642,16 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { env, sqlite } = createMockSdEnv({
-      KAGGLE_USERNAME: "",
-      KAGGLE_KEY: "",
       GDRIVE_CLIENT_ID: "mock-client-id",
       GDRIVE_CLIENT_SECRET: "mock-client-secret",
       GDRIVE_REFRESH_TOKEN: "mock-refresh-token",
     });
 
-    // 1. Worker 请求模型列表，不返回令牌
     const tokResp = await postSd(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
+        new Request(url, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-SD-Worker-Token": "static-worker-secret",
-          },
+          headers: { "Content-Type": "application/json", ...worker },
           body: JSON.stringify({ action: "worker_models" }),
         }),
         env,
@@ -458,29 +662,19 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(tokData.enabled).toBe(true);
     expect(tokData.access_token).toBeUndefined();
 
-    // 2. 创建任务并上传成图 -> 应走 Google Drive 且不占用 D1 sd_image_blobs
-    const createResp = await postSd(
-      makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "create_job", prompt: "drive test" }),
-        }),
-        env,
-      ),
-    );
-    const jobId = ((await createResp.json()) as SdActionResponse).job?.id ?? "";
+    const created = await send(env, { action: "create_job", prompt: "drive test" });
+    const jobId = created.job?.id ?? "";
     expect(jobId).toBeTruthy();
     await send(env, { action: "worker_heartbeat", status: "ready" }, worker);
     const claimed = await send(env, { action: "worker_claim" }, worker);
 
     const uploadResp = await postSdImage(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd-image", {
+        new Request(`${url}-image`, {
           method: "POST",
           headers: {
             "Content-Type": "image/png",
-            "X-SD-Worker-Token": "static-worker-secret",
+            ...worker,
             "X-SD-Job-Id": jobId,
             "X-SD-Lease": claimed.job.lease,
           },
@@ -495,27 +689,24 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     expect(uploadJson.gdrive_file_id).toBe("gd_img_001");
     expect(sqlite.prepare("SELECT * FROM sd_image_blobs").all()).toHaveLength(0);
 
-    // 3. 浏览器读取成图 -> 从 Google Drive 零拷贝流式返回
-    const getResp = await getSdImage(
-      makeCtx(new Request(`https://web-cenj.pages.dev/api/sd-image?id=${jobId}`), env),
-    );
+    const getResp = await getSdImage(makeCtx(new Request(`${url}-image?id=${jobId}`), env));
     expect(getResp.status).toBe(200);
     expect(getResp.headers.get("X-SD-Storage")).toBe("gdrive");
     expect(Array.from(new Uint8Array(await getResp.arrayBuffer()))).toEqual(Array.from(fakePng));
   });
 
-  it("saves Kaggle and Apps Script Bridge secrets in D1 via admin config and mints Drive tokens via bridge", async () => {
+  it("saves direct auth and Apps Script Bridge secrets in D1 without leaking them", async () => {
     clearGDriveCaches();
     const fetchMock = vi.fn().mockImplementation(async (input: string | URL) => {
-      const url = String(input);
-      if (url.startsWith("https://script.google.com/macros/s/demo-bridge/exec")) {
-        expect(url).not.toContain("secret=");
+      const target = String(input);
+      if (target.startsWith("https://script.google.com/macros/s/demo-bridge/exec")) {
+        expect(target).not.toContain("secret=");
         return new Response(
           JSON.stringify({ ok: true, access_token: "ya29.bridge-token", expires_in: 3300 }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.includes("www.googleapis.com/drive/v3/files?q=")) {
+      if (target.includes("www.googleapis.com/drive/v3/files?q=")) {
         return new Response(JSON.stringify({ files: [{ id: "folder_bridge_id", name: "mock" }] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -525,24 +716,16 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const { env } = createMockSdEnv({
-      KAGGLE_USERNAME: "",
-      KAGGLE_KEY: "",
-    });
+    const { env } = createMockSdEnv();
 
-    // 1. 管理员通过网页配置台保存 Apps Script 桥与 Kaggle 凭据至 D1
     const saveResp = await postSd(
       makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
+        new Request(url, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Admin-Password": "secret-admin-pass",
-          },
+          headers: { "Content-Type": "application/json", ...admin },
           body: JSON.stringify({
             action: "update_config",
-            kaggle_username: "youbai443",
-            kaggle_key: "d1-saved-kaggle-key",
+            direct_auth: "d1-direct-secret",
             gdrive_bridge_url: "https://script.google.com/macros/s/demo-bridge/exec",
             gdrive_bridge_secret: "gd_secret_test",
           }),
@@ -552,46 +735,25 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     );
     expect(saveResp.status).toBe(200);
 
-    // 2. GET /api/sd 返回 bridge 模式，且绝不泄露 secret 明文
     const statusData = (await (
-      await getSd(
-        makeCtx(
-          new Request("https://web-cenj.pages.dev/api/sd", {
-            headers: { "X-Admin-Password": "secret-admin-pass" },
-          }),
-          env,
-        ),
-      )
+      await getSd(makeCtx(new Request(url, { headers: admin }), env))
     ).json()) as SdStatusResponse;
-    expect(statusData.kaggle_configured).toBe(true);
-    expect(statusData.kaggle_username_hint).toBe("youbai443");
+    expect(statusData.has_direct_auth).toBe(true);
     expect(statusData.gdrive_configured).toBe(true);
     expect(statusData.gdrive_mode).toBe("bridge");
     expect(JSON.stringify(statusData)).not.toContain("gd_secret_test");
-    expect(JSON.stringify(statusData)).not.toContain("d1-saved-kaggle-key");
+    expect(JSON.stringify(statusData)).not.toContain("d1-direct-secret");
 
-    // 3. 桥接令牌保留在服务端
-    const tokResp = await postSd(
-      makeCtx(
-        new Request("https://web-cenj.pages.dev/api/sd", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-SD-Worker-Token": "static-worker-secret",
-          },
-          body: JSON.stringify({ action: "worker_models" }),
-        }),
-        env,
-      ),
-    );
-    const tokData = (await tokResp.json()) as { enabled: boolean; access_token?: string };
-    expect(tokData.enabled).toBe(true);
-    expect(tokData.access_token).toBeUndefined();
+    await send(env, { action: "update_config", clear_direct_auth: true }, admin);
+    const cleared = (await (
+      await getSd(makeCtx(new Request(url, { headers: admin }), env))
+    ).json()) as SdStatusResponse;
+    expect(cleared.has_direct_auth).toBe(false);
   });
 });
 
 describe("Studio queue and access", () => {
-  const local = () => createMockSdEnv({ KAGGLE_KEY: "" });
+  const local = () => createMockSdEnv();
   const owner = { "X-SD-Owner": crypto.randomUUID() };
   const create = { action: "create_job", prompt: "湖面" };
   const heartbeat = {
@@ -618,14 +780,16 @@ describe("Studio queue and access", () => {
     vi.unstubAllGlobals();
     clearGDriveCaches();
   });
-  it("deduplicates concurrent wakeups and lists more than one job", async () => {
-    const { env } = createMockSdEnv();
-    const push = vi.fn(async () => new Response(JSON.stringify({ ref: "demo/test" })));
-    vi.stubGlobal("fetch", push);
+
+  it("queues concurrent agent-mode jobs cleanly without external wakeup calls", async () => {
+    const { env } = local();
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
     await Promise.all([send(env, create), send(env, create)]);
-    expect(push).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect((await status(env)).jobs).toHaveLength(2);
   });
+
   it("isolates slots, refuses late results and protects other users' jobs", async () => {
     const { env } = local();
     await send(env, heartbeat, worker);
@@ -644,6 +808,7 @@ describe("Studio queue and access", () => {
     expect((await upload(env, jobs[1]!)).ok).toBe(true);
     expect((await status(env)).jobs.map((j) => j.status).sort()).toEqual(["cancelled", "done"]);
   });
+
   it("reclaims a stale job only once and rejects the previous lease", async () => {
     const { env, sqlite } = local();
     await send(env, heartbeat, worker);
@@ -658,6 +823,7 @@ describe("Studio queue and access", () => {
     sqlite.exec("UPDATE sd_jobs SET last_progress=1");
     expect((await status(env)).jobs[0]?.status).toBe("failed");
   });
+
   it("requires an admin session for private lists, downloads and HEAD even for the creator", async () => {
     const { env } = local();
     await send(env, heartbeat, worker);
@@ -688,6 +854,7 @@ describe("Studio queue and access", () => {
     await send(env, { action: "logout" }, session);
     expect((await read(session)).status).toBe(404);
   });
+
   it("shares gallery storage and preserves a referenced image after studio removal", async () => {
     const { env, sqlite } = local();
     await send(env, heartbeat, worker);
@@ -718,6 +885,7 @@ describe("Studio queue and access", () => {
     expect(deleted.status).toBe(200);
     expect(sqlite.prepare("SELECT * FROM sd_image_blobs").all()).toHaveLength(0);
   });
+
   it("enforces queue limits, pause, workflow permissions and single GPU fallback", async () => {
     const { env } = local();
     await send(
@@ -736,9 +904,9 @@ describe("Studio queue and access", () => {
     expect((await send(env, create, owner)).status).toBe("error");
     expect((await send(env, { ...claim, slot: 1 }, worker)).job).toBeNull();
   });
+
   it("keeps a rendered image when Drive fails and migrates it when Drive recovers", async () => {
     const { env, sqlite } = createMockSdEnv({
-      KAGGLE_KEY: "",
       GDRIVE_CLIENT_ID: "client",
       GDRIVE_CLIENT_SECRET: "example",
       GDRIVE_REFRESH_TOKEN: "refresh",
@@ -767,6 +935,7 @@ describe("Studio queue and access", () => {
     expect((await status(env)).jobs[0]?.storage_backend).toBe("gdrive");
     expect(sqlite.prepare("SELECT * FROM sd_image_blobs").all()).toHaveLength(0);
   });
+
   it("falls back to GET when a legacy Apps Script bridge only implements doGet", async () => {
     clearGDriveCaches();
     const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -795,7 +964,6 @@ describe("Studio queue and access", () => {
     const { env } = local();
     const tinyJpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
 
-    // Reject img2img without init image
     const missingImg = await send(env, {
       action: "create_job",
       mode: "img2img",
@@ -803,7 +971,6 @@ describe("Studio queue and access", () => {
     });
     expect(missingImg.status).toBe("error");
 
-    // Reject unauthorized controlnet model
     const unauthCn = await send(env, {
       action: "create_job",
       mode: "txt2img",
@@ -813,7 +980,6 @@ describe("Studio queue and access", () => {
     });
     expect(unauthCn.status).toBe("error");
 
-    // Authorize controlnet model via admin config
     const cfgRes = await send(
       env,
       {
@@ -824,7 +990,6 @@ describe("Studio queue and access", () => {
     );
     expect(cfgRes.status).toBe("ok");
 
-    // Create valid img2img + controlnet job
     const okRes = await send(env, {
       action: "create_job",
       mode: "img2img",
@@ -840,7 +1005,6 @@ describe("Studio queue and access", () => {
     expect(created.mode).toBe("img2img");
     expect(created.denoise).toBe(0.65);
 
-    // List API returns boolean flags without base64 payloads
     const listJson = await status(env);
     const listed = listJson.jobs.find((j) => j.id === created.id) as
       | Record<string, unknown>
@@ -851,25 +1015,22 @@ describe("Studio queue and access", () => {
     expect(listed?.init_image_data).toBeUndefined();
     expect(listed?.control_image_data).toBeUndefined();
 
-    // Worker claim receives full base64 payloads
     await send(env, heartbeat, worker);
     const claimed = (await send(env, claim, worker)).job as unknown as Record<string, unknown>;
     expect(claimed?.init_image_data).toBe(tinyJpeg);
     expect(claimed?.control_image_data).toBe(tinyJpeg);
   });
 
-  it("resets waking worker immediately on stop_worker and force-stops on second click", async () => {
+  it("resets starting agent immediately on stop_worker and force-stops live agent on second click", async () => {
     const { env, sqlite } = local();
-    // Simulate worker stuck in waking (queued on Kaggle, never sent heartbeat)
     await status(env);
     sqlite.exec(
-      `UPDATE sd_worker SET status='waking', kaggle_status='queued', session_token_hash='abc', session_started_at=${Date.now()}, last_heartbeat_at=0 WHERE id='main'`,
+      `UPDATE sd_worker SET status='starting', session_token_hash='abc', session_started_at=${Date.now()}, last_heartbeat_at=0 WHERE id='main'`,
     );
-    const stoppedWaking = await send(env, { action: "stop_worker" }, admin);
-    expect(stoppedWaking.status).toBe("ok");
+    const stoppedStarting = await send(env, { action: "stop_worker" }, admin);
+    expect(stoppedStarting.status).toBe("ok");
     expect((await status(env)).worker.status).toBe("offline");
 
-    // Live worker: first stop requests graceful shutdown, second stop force-resets to offline
     await send(env, heartbeat, worker);
     expect((await status(env)).worker.status).toBe("ready");
     const firstStop = await send(env, { action: "stop_worker" }, admin);

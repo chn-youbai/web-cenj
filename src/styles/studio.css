@@ -1,5 +1,5 @@
 /* ==========================================================================
-   AI 画室 · Kaggle GPU 生图工坊 (Claude Editorial 暖纸 / 暖炭黑双模式)
+   AI 画室 · 云端 GPU 生图工坊 (Claude Editorial 暖纸 / 暖炭黑双模式)
    ========================================================================== */
 
 .studio-stage {
@@ -955,4 +955,145 @@
   height: 100%;
   border: none;
   display: block;
+}
+
+/* ---------- 管理员计费提醒条 ---------- */
+.sd-billing-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.sd-billing-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sd-billing-warn {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--c-accent);
+}
+
+.sd-billing-link {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+/* ---------- HTTP 直连 Mixed Content 提示 ---------- */
+.sd-mixed-notice {
+  height: 100%;
+  min-height: 260px;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  color: var(--c-label-2);
+  font-size: 14px;
+  box-sizing: border-box;
+}
+
+.sd-mixed-notice p {
+  margin: 0;
+  max-width: 440px;
+  line-height: 1.6;
+}
+
+/* ---------- 接入模式选择卡片 ---------- */
+.sd-provider-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sd-provider-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-separator);
+  background: var(--c-surface-2);
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+
+.sd-provider-option:has(input:checked) {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.sd-provider-option input {
+  margin-top: 3px;
+  accent-color: var(--c-accent);
+  flex-shrink: 0;
+}
+
+.sd-provider-option strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--c-label);
+}
+
+.sd-provider-option small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-label-2);
+  font-weight: 400;
+}
+
+/* ---------- 连接器启动命令框 ---------- */
+.sd-cmd-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--c-separator);
+  background: var(--c-surface-2);
+}
+
+.sd-cmd-box pre {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--c-label);
+}
+
+.sd-cmd-box .sd-chip {
+  align-self: flex-end;
+}
+
+.sd-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sd-field-end {
+  justify-content: flex-end;
+}
+
+@media (max-width: 600px) {
+  .sd-provider-switch,
+  .sd-grid-3 {
+    grid-template-columns: 1fr;
+  }
 }

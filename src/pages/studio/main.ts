@@ -7,11 +7,15 @@ import { getStorageItem, removeStorageItem, setStorageItem } from "@/core/storag
 import { showToast } from "@/core/toast";
 import type {
   SdActionResponse,
+  SdBillingCurrency,
   SdConfig,
   SdEngine,
+  SdIdleAction,
   SdJobItem,
   SdJobMode,
   SdModelPreset,
+  SdProviderMode,
+  SdRemoteModels,
   SdStatusResponse,
   SdWorkerState,
   SdWorkerStatus,
@@ -20,12 +24,11 @@ import type {
 const ADMIN_PWD_KEY = "cenj_studio_admin_pwd";
 const NICKNAME_KEY = "cenj_studio_nickname";
 const DRAFT_BRIDGE_SECRET_KEY = "cenj_studio_draft_bridge_secret";
+const DEFAULT_CONSOLE_URL = "https://console.nexgpu.net/";
 
 interface StudioState {
   isAdmin: boolean;
-  kaggleConfigured: boolean;
-  kaggleUsernameHint: string;
-  hasKaggleKey: boolean;
+  hasDirectAuth: boolean;
   gdriveConfigured: boolean;
   gdriveBridgeUrlHint: string;
   hasBridgeSecret: boolean;
@@ -41,6 +44,9 @@ interface StudioState {
   selectedJobId: string | null;
   appliedDefaults: boolean;
   pollTimer: number | null;
+  billingTimer: number | null;
+  lastLaunchCommand: string;
+  latestRemoteModels: SdRemoteModels | null;
 }
 
 removeStorageItem(ADMIN_PWD_KEY);
@@ -50,9 +56,7 @@ const owner = getStorageItem("sd_owner") || crypto.randomUUID();
 setStorageItem("sd_owner", owner);
 const state: StudioState = {
   isAdmin: false,
-  kaggleConfigured: false,
-  kaggleUsernameHint: "",
-  hasKaggleKey: false,
+  hasDirectAuth: false,
   gdriveConfigured: false,
   gdriveBridgeUrlHint: "",
   hasBridgeSecret: false,
@@ -68,6 +72,9 @@ const state: StudioState = {
   selectedJobId: null,
   appliedDefaults: false,
   pollTimer: null,
+  billingTimer: null,
+  lastLaunchCommand: "",
+  latestRemoteModels: null,
 };
 
 function authHeaders(): Record<string, string> {
@@ -80,6 +87,10 @@ function formatEngineName(engine: SdEngine | "" | undefined): string {
   return "ComfyUI";
 }
 
+function formatProviderMode(mode: SdProviderMode | undefined): string {
+  return mode === "direct" ? "直连地址" : "安全连接器";
+}
+
 function formatWorkerStatusLabel(status: SdWorkerStatus): string {
   switch (status) {
     case "ready":
@@ -87,15 +98,14 @@ function formatWorkerStatusLabel(status: SdWorkerStatus): string {
     case "busy":
       return "正在渲染";
     case "waking":
-      return "正在唤醒 Kaggle";
     case "starting":
-      return "引擎启动中";
+      return "正在连接节点";
     case "stopping":
-      return "正在休眠";
+      return "正在断开";
     case "error":
-      return "算力异常";
+      return "连接异常";
     default:
-      return "休眠中";
+      return "未连接";
   }
 }
 
@@ -105,12 +115,29 @@ function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function formatSessionTimer(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hours > 0 ? `${pad(hours)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
 function formatTimeAgo(ts: number): string {
   const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diff < 60) return "刚刚";
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
   return new Date(ts).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+function parseLines(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\n,]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
 }
 
 function setMode(mode: SdJobMode): void {
@@ -126,6 +153,18 @@ function setMode(mode: SdJobMode): void {
   for (const btn of buttons) {
     btn.classList.toggle("active", btn.dataset.mode === mode);
   }
+}
+
+function syncProviderModePanels(mode: SdProviderMode): void {
+  const directPanel = byId("directModePanel");
+  const agentPanel = byId("agentModePanel");
+  if (directPanel) directPanel.hidden = mode !== "direct";
+  if (agentPanel) agentPanel.hidden = mode !== "agent";
+}
+
+function getSelectedProviderMode(): SdProviderMode {
+  const checked = document.querySelector<HTMLInputElement>('input[name="providerMode"]:checked');
+  return checked?.value === "direct" ? "direct" : "agent";
 }
 
 async function compressImageToDataUrl(file: File, maxEdge = 1024): Promise<string> {
@@ -166,59 +205,145 @@ function setSize(width: number, height: number): void {
   }
 }
 
+function renderAdminBillingBar(): void {
+  const bar = byId("adminBillingBar");
+  const modeChip = byId("billingModeChip");
+  const timerChip = byId("billingTimerChip");
+  const costChip = byId("billingCostChip");
+  const consoleLink = byId<HTMLAnchorElement>("billingConsoleLink");
+  if (!bar || !modeChip || !timerChip || !costChip || !consoleLink) return;
+
+  const cfg = state.config;
+  const worker = state.worker;
+  if (!state.isAdmin || !cfg || !worker) {
+    bar.hidden = true;
+    return;
+  }
+
+  bar.hidden = false;
+  modeChip.textContent = `模式：${formatProviderMode(cfg.provider_mode)}`;
+  const activeMs =
+    worker.status !== "offline" && worker.session_started_at > 0
+      ? Math.max(worker.session_online_ms || 0, Date.now() - worker.session_started_at)
+      : worker.session_online_ms || 0;
+  timerChip.textContent = `本次在线 ${formatSessionTimer(activeMs)}`;
+
+  const rate = Number(cfg.hourly_rate || 0);
+  if (rate > 0 && activeMs > 0) {
+    const symbol = cfg.billing_currency === "CNY" ? "¥" : "$";
+    const cost = (activeMs / 3600000) * rate;
+    costChip.textContent = `预估 ${symbol}${cost.toFixed(2)}`;
+    costChip.hidden = false;
+  } else {
+    costChip.hidden = true;
+  }
+
+  consoleLink.href = cfg.console_url || DEFAULT_CONSOLE_URL;
+}
+
+function ensureBillingTimer(): void {
+  if (state.billingTimer !== null) return;
+  state.billingTimer = window.setInterval(() => {
+    if (state.isAdmin && state.worker && state.worker.status !== "offline") {
+      renderAdminBillingBar();
+    }
+  }, 1000);
+}
+
 let nativeMode: SdEngine | "simple" = "simple";
-function renderNative() {
+function renderNative(): void {
   const bar = byId("nativeBar");
   const workspace = byId("simpleWorkspace");
   const panel = byId("nativePanel");
   const link = byId<HTMLAnchorElement>("nativeWindow");
   const hint = byId("nativeHint");
+  const mixedNotice = byId("nativeMixedNotice");
+  const mixedLink = byId<HTMLAnchorElement>("nativeMixedLink");
   if (!bar || !workspace || !panel || !link || !hint) return;
   const w = state.worker;
+  const cfg = state.config;
   const enabled = Boolean(state.isAdmin && w?.tunnel_requested);
   bar.hidden = !enabled;
   if (!enabled) nativeMode = "simple";
-  const primary = w?.active_engine || state.config?.engine;
+  const primary = w?.active_engine || cfg?.engine;
   let url = "";
+  let isMixedHttp = false;
+
   for (const kind of ["forge", "comfyui"] as const) {
-    const endpoint = enabled && w ? (primary === kind ? w.tunnel_url : w.secondary_url) : "";
+    const endpoint =
+      (enabled && w ? (primary === kind ? w.tunnel_url : w.secondary_url) : "") || "";
     const btn = byId<HTMLButtonElement>(`native-${kind}`);
     const frame = byId<HTMLIFrameElement>(`frame-${kind}`);
     if (!btn || !frame) continue;
     btn.disabled = !endpoint;
     btn.setAttribute("aria-pressed", String(nativeMode === kind));
-    frame.hidden = nativeMode !== kind || !endpoint;
-    if (!endpoint) frame.removeAttribute("src");
-    else if (nativeMode === kind) {
+
+    const httpBlocked =
+      Boolean(endpoint) &&
+      cfg?.provider_mode === "direct" &&
+      endpoint.toLowerCase().startsWith("http://");
+
+    if (!endpoint || httpBlocked) {
+      frame.hidden = true;
+      frame.removeAttribute("src");
+    } else if (nativeMode === kind) {
       url = endpoint;
+      frame.hidden = false;
       if (frame.getAttribute("src") !== url) frame.src = url;
+    } else {
+      frame.hidden = true;
+    }
+
+    if (nativeMode === kind && endpoint) {
+      url = endpoint;
+      isMixedHttp = httpBlocked;
     }
   }
+
   byId("native-simple")?.setAttribute("aria-pressed", String(nativeMode === "simple"));
   panel.hidden = nativeMode === "simple";
   workspace.hidden = !panel.hidden;
+
+  if (mixedNotice && mixedLink) {
+    mixedNotice.hidden = panel.hidden || !isMixedHttp;
+    if (isMixedHttp && url) mixedLink.href = url;
+    else mixedLink.removeAttribute("href");
+  }
+
   if (url) link.href = url;
   else link.removeAttribute("href");
   link.hidden = !url || panel.hidden;
   const full = byId("nativeFull");
-  if (full) full.hidden = link.hidden;
+  if (full) full.hidden = link.hidden || isMixedHttp;
+
   hint.textContent =
     !w?.tunnel_available || (!panel.hidden && !url)
-      ? "等待原生界面连接，隧道就绪后自动更新。"
+      ? "等待原生界面连接，地址就绪后自动更新。"
       : panel.hidden
-        ? state.config?.split_engines && w.gpu_count < 2
+        ? cfg?.split_engines && w.gpu_count < 2
           ? "当前只有主引擎可用。"
-          : "切换界面会保留当前会话，请在休眠前保存工作流。"
-        : "若浏览器限制内嵌登录，请用独立窗口。临时隧道可能影响实时进度。";
-  if (url)
-    hint.textContent = new URL(url).hostname.endsWith(".workers.dev")
-      ? "专用中转已连接 · 登录受限时请用独立窗口。"
-      : "Quick Tunnel 已连接 · 实时进度可能受限。";
+          : "切换界面会保留当前会话，销毁实例前请先保存工作流。"
+        : isMixedHttp
+          ? "HTTP 直连地址无法内嵌，请使用新窗口打开。"
+          : "若浏览器限制内嵌登录，请用独立窗口打开。";
+  if (url && !isMixedHttp) {
+    try {
+      const host = new URL(url).hostname;
+      if (host.endsWith(".workers.dev")) {
+        hint.textContent = "专用中转已连接 · 登录受限时请用独立窗口。";
+      } else if (host.endsWith(".trycloudflare.com")) {
+        hint.textContent = "Quick Tunnel 已连接 · 实时进度可能受限。";
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
   if (!enabled && document.fullscreenElement === panel) void document.exitFullscreen();
 }
 
 function renderWorkerStatus(): void {
   renderNative();
+  renderAdminBillingBar();
   const worker = state.worker;
   const cfg = state.config;
   if (!worker || !cfg) return;
@@ -272,9 +397,9 @@ function renderWorkerStatus(): void {
     msgEl.textContent =
       (cfg.paused ? "已暂停访客提交" : worker.status_message) ||
       (worker.status !== "offline" ? formatWorkerStatusLabel(worker.status) : "") ||
-      (cfg.auto_wake
-        ? "当前休眠中，提交生图任务将自动唤醒 Kaggle GPU"
-        : "当前休眠中，等待管理员手动唤醒 Kaggle GPU");
+      (cfg.provider_mode === "direct"
+        ? "直连模式未配置或离线，请管理员在控制台测速接入"
+        : "等待安全连接器接入，请管理员在控制台生成启动命令");
   }
 
   const doneCount = state.jobs.filter((j) => j.status === "done").length;
@@ -282,7 +407,8 @@ function renderWorkerStatus(): void {
     (j) => j.status === "queued" || j.status === "running",
   ).length;
   if (summaryEl) {
-    summaryEl.textContent = `${displayEngine} · 已有 ${doneCount} 幅作品${activeCount > 0 ? ` · ${activeCount} 项排队/渲染中` : ""} · 空闲 ${cfg.idle_timeout_min} 分钟自动休眠 · 本周在线约 ${(worker.online_ms / 3600000).toFixed(1)} 小时`;
+    const modeLabel = formatProviderMode(cfg.provider_mode);
+    summaryEl.textContent = `${displayEngine} · ${modeLabel} · 已有 ${doneCount} 幅作品${activeCount > 0 ? ` · ${activeCount} 项排队/渲染中` : ""}`;
   }
 
   if (tunnelBtn) {
@@ -305,7 +431,7 @@ function renderWorkerStatus(): void {
   const toggleTunnelBtn = byId("btnToggleTunnel");
   if (toggleTunnelBtn) {
     const enabled = worker.tunnel_requested || cfg.enable_tunnel;
-    toggleTunnelBtn.textContent = enabled ? "关闭原生 UI Tunnel" : "开启原生 UI Tunnel";
+    toggleTunnelBtn.textContent = enabled ? "关闭原生 UI 入口" : "开启原生 UI 入口";
   }
 }
 
@@ -418,19 +544,62 @@ function applyInitialComposerDefaults(cfg: SdConfig): void {
   if (cfgVal) cfgVal.textContent = cfg.default_cfg.toFixed(1);
 }
 
+function renderRemoteModelsPanel(): void {
+  const panel = byId("remoteModelsPanel");
+  const ckptWrap = byId("remoteCkptChips");
+  const auxWrap = byId("remoteAuxWrap");
+  const auxChips = byId("remoteAuxChips");
+  if (!panel || !ckptWrap || !auxWrap || !auxChips) return;
+
+  const models = state.latestRemoteModels || state.worker?.remote_models;
+  const ckpts = models?.checkpoints || [];
+  const loras = models?.loras || [];
+  const cns = models?.controlnet || [];
+  if (ckpts.length === 0 && loras.length === 0 && cns.length === 0) {
+    panel.hidden = true;
+    return;
+  }
+
+  panel.hidden = false;
+  const publicSet = new Set(parseLines(byId<HTMLTextAreaElement>("cfgPublicModels")?.value));
+  ckptWrap.innerHTML = ckpts
+    .map((name) => {
+      const active = publicSet.has(name);
+      return `<button type="button" class="sd-chip${active ? " active" : ""}" data-remote-ckpt="${escapeHtml(name)}" title="点击加入/移出公开白名单">${escapeHtml(name)}</button>`;
+    })
+    .join("");
+
+  const auxItems = [
+    ...loras.map((name) => `loras/${name}`),
+    ...cns.map((name) => `controlnet/${name}`),
+  ];
+  auxWrap.hidden = auxItems.length === 0;
+  auxChips.innerHTML = auxItems
+    .map(
+      (entry) =>
+        `<button type="button" class="sd-chip" data-remote-aux="${escapeHtml(entry)}" title="点击追加到辅助模型列表">${escapeHtml(entry)}</button>`,
+    )
+    .join("");
+}
+
 function populateConfigModal(): void {
   const cfg = state.config;
   if (!cfg) return;
 
-  const statusEl = byId("kaggleConfigStatus");
+  const statusEl = byId("providerConfigStatus");
   if (statusEl) {
-    const kagglePart = state.kaggleConfigured
-      ? `Kaggle 已就绪（${state.kaggleUsernameHint || "已配置"}）`
-      : "Kaggle Secrets 未配置";
+    const modeText =
+      cfg.provider_mode === "direct"
+        ? cfg.direct_url
+          ? `直连地址：${cfg.direct_url}`
+          : "直连模式（尚未填写地址）"
+        : state.worker?.status !== "offline"
+          ? `安全连接器已接入（${state.worker?.gpu_name || "在线"}）`
+          : "安全连接器（尚未运行启动命令）";
     const gdrivePart = state.gdriveConfigured
       ? "Google Drive 已连接"
-      : "Google Drive Secrets 未配置（暂回退 D1）";
-    statusEl.textContent = `${kagglePart} · ${gdrivePart}`;
+      : "Google Drive 未配置（暂回退 D1）";
+    statusEl.textContent = `${modeText} · ${gdrivePart}`;
   }
 
   const presetSelect = byId<HTMLSelectElement>("cfgPresetSelect");
@@ -445,18 +614,34 @@ function populateConfigModal(): void {
   }
 
   const setVal = (id: string, val: string | number) => {
-    const el = byId<HTMLInputElement | HTMLSelectElement>(id);
+    const el = byId<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id);
     if (el) el.value = String(val);
   };
 
+  const modeRadio = document.querySelector<HTMLInputElement>(
+    `input[name="providerMode"][value="${cfg.provider_mode}"]`,
+  );
+  if (modeRadio) modeRadio.checked = true;
+  syncProviderModePanels(cfg.provider_mode);
+
   setVal("cfgEngineSelect", cfg.engine);
+  setVal("cfgDirectUrl", cfg.direct_url);
+  const directAuthEl = byId<HTMLInputElement>("cfgDirectAuth");
+  if (directAuthEl) {
+    directAuthEl.value = "";
+    directAuthEl.placeholder = state.hasDirectAuth
+      ? "✅ 已保存认证凭据（留空保留不变）"
+      : "可选：user:pass 或 Bearer Token";
+  }
+  const clearAuthBtn = byId("btnClearDirectAuth");
+  if (clearAuthBtn) clearAuthBtn.hidden = !state.hasDirectAuth;
+
   setVal("cfgModelUrl", cfg.model_url);
   setVal("cfgModelFilename", cfg.model_filename);
-  setVal("cfgKaggleSlug", cfg.kaggle_slug);
-  setVal("cfgKaggleDatasets", cfg.kaggle_datasets);
+  setVal("cfgPublicModels", cfg.public_models);
+  setVal("cfgAux", cfg.aux_models);
   setVal("cfgGDriveRootId", cfg.gdrive_root_folder_id);
   setVal("cfgGDriveBridgeUrl", state.gdriveBridgeUrlHint);
-  setVal("cfgKaggleUser", state.kaggleUsernameHint);
 
   const bridgeSecretEl = byId<HTMLInputElement>("cfgGDriveBridgeSecret");
   if (bridgeSecretEl) {
@@ -468,21 +653,17 @@ function populateConfigModal(): void {
       : "粘贴脚本中的 BRIDGE_SECRET";
   }
 
-  const kaggleKeyEl = byId<HTMLInputElement>("cfgKaggleKey");
-  if (kaggleKeyEl) {
-    kaggleKeyEl.value = "";
-    kaggleKeyEl.placeholder = state.hasKaggleKey
-      ? "✅ 已保存 Key（留空保留不变，填新值覆盖）"
-      : "粘贴 kaggle.json 中的 key";
-  }
+  setVal("cfgIdleAction", cfg.idle_action || "keep");
+  setVal("cfgIdleTimeout", cfg.idle_timeout_min);
+  setVal("cfgHourlyRate", cfg.hourly_rate || 0);
+  setVal("cfgBillingCurrency", cfg.billing_currency || "USD");
+  setVal("cfgConsoleUrl", cfg.console_url || DEFAULT_CONSOLE_URL);
   setVal("cfgRelay", cfg.relay_mode || "auto");
   setVal("cfgGPU", cfg.split_engines ? "split" : cfg.max_gpus);
   setVal("cfgUserLimit", cfg.user_limit);
   setVal("cfgQueueLimit", cfg.queue_limit);
-  setVal("cfgAux", cfg.aux_models);
   const paused = byId<HTMLInputElement>("cfgPaused");
   if (paused) paused.checked = cfg.paused;
-  setVal("cfgIdleTimeout", cfg.idle_timeout_min);
   setVal("cfgDefaultWidth", cfg.default_width);
   setVal("cfgDefaultHeight", cfg.default_height);
   setVal("cfgDefaultSteps", cfg.default_steps);
@@ -490,10 +671,17 @@ function populateConfigModal(): void {
 
   const useGDriveEl = byId<HTMLInputElement>("cfgUseGDrive");
   if (useGDriveEl) useGDriveEl.checked = cfg.use_gdrive;
-  const autoWakeEl = byId<HTMLInputElement>("cfgAutoWake");
-  if (autoWakeEl) autoWakeEl.checked = cfg.auto_wake;
   const tunnelEl = byId<HTMLInputElement>("cfgEnableTunnel");
   if (tunnelEl) tunnelEl.checked = cfg.enable_tunnel;
+
+  const cmdBox = byId("agentCmdBox");
+  const cmdText = byId("agentCmdText");
+  if (cmdBox && cmdText) {
+    cmdBox.hidden = !state.lastLaunchCommand;
+    cmdText.textContent = state.lastLaunchCommand;
+  }
+
+  renderRemoteModelsPanel();
 }
 
 function openLightbox(jobId: string): void {
@@ -529,7 +717,7 @@ function openLightbox(jobId: string): void {
   if (metaEl) {
     const items = [
       ["引擎", formatEngineName(job.engine)],
-      ["模型", job.model_used || "SDXL"],
+      ["模型", job.model_used || job.checkpoint || "SDXL"],
       ["尺寸", `${job.width} × ${job.height}`],
       ["步数 / CFG", `${job.steps} 步 / ${job.cfg}`],
       ["Seed", String(job.actual_seed ?? job.seed)],
@@ -562,19 +750,19 @@ function scheduleNextPoll(): void {
     window.clearTimeout(state.pollTimer);
   }
   const hasActive = state.jobs.some((j) => j.status === "queued" || j.status === "running");
-  const waking =
+  const busy =
     state.worker?.status === "waking" ||
     state.worker?.status === "starting" ||
     state.worker?.status === "busy";
-  const delay = hasActive || waking ? 3500 : 12000;
+  const delay = hasActive || busy ? 3500 : 12000;
   state.pollTimer = window.setTimeout(() => {
-    void fetchStatus(waking && state.worker?.status === "waking");
+    void fetchStatus(false);
   }, delay);
 }
 
-async function fetchStatus(refreshKaggle = false): Promise<void> {
+async function fetchStatus(probeDirect = false): Promise<void> {
   try {
-    const url = refreshKaggle ? "/api/sd?refresh_kaggle=1" : "/api/sd";
+    const url = probeDirect ? "/api/sd?probe=1" : "/api/sd";
     const resp = await requestJson<SdStatusResponse>(url, {
       headers: authHeaders(),
       timeoutMs: 15000,
@@ -584,6 +772,7 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     }
     if (state.isAdmin && !resp.is_admin) {
       bridgeDraft = "";
+      state.lastLaunchCommand = "";
       closeLightbox();
       const config = byId("configModal");
       if (config) config.hidden = true;
@@ -591,9 +780,7 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
       byId("btnOpenTunnel")?.removeAttribute("href");
     }
     state.isAdmin = resp.is_admin;
-    state.kaggleConfigured = resp.kaggle_configured;
-    state.kaggleUsernameHint = resp.kaggle_username_hint || "";
-    state.hasKaggleKey = Boolean(resp.has_kaggle_key);
+    state.hasDirectAuth = Boolean(resp.has_direct_auth);
     state.gdriveConfigured = Boolean(resp.gdrive_configured);
     state.gdriveBridgeUrlHint = resp.gdrive_bridge_url_hint || "";
     state.hasBridgeSecret = Boolean(resp.has_gdrive_bridge_secret);
@@ -601,14 +788,31 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     state.worker = resp.worker;
     state.jobs = resp.jobs || [];
     state.presets = resp.presets || [];
+    if (resp.worker?.remote_models) {
+      state.latestRemoteModels = resp.worker.remote_models;
+    }
 
-    if (state.selectedJobId && !state.jobs.some((j) => j.id === state.selectedJobId))
+    if (state.selectedJobId && !state.jobs.some((j) => j.id === state.selectedJobId)) {
       closeLightbox();
+    }
     const workflow = document.querySelector<HTMLButtonElement>('[data-mode="workflow"]');
     if (workflow) {
       workflow.hidden = !state.isAdmin || resp.config.engine !== "comfyui";
       if (workflow.hidden && state.mode === "workflow") setMode("txt2img");
     }
+
+    const ckptSelect = byId<HTMLSelectElement>("sdCheckpoint");
+    const ckptField = byId("checkpointField");
+    if (ckptSelect && ckptField && ckptSelect.dataset.models !== resp.config.public_models) {
+      ckptSelect.dataset.models = resp.config.public_models;
+      const models = parseLines(resp.config.public_models);
+      ckptField.hidden = models.length === 0;
+      ckptSelect.replaceChildren(
+        new Option("使用默认底模", ""),
+        ...models.map((name) => new Option(name, name)),
+      );
+    }
+
     const select = byId<HTMLSelectElement>("sdLora");
     const field = byId("loraField");
     if (select && field && select.dataset.models !== resp.config.aux_models) {
@@ -643,6 +847,7 @@ async function fetchStatus(refreshKaggle = false): Promise<void> {
     applyInitialComposerDefaults(resp.config);
     renderWorkerStatus();
     renderJobs();
+    if (state.isAdmin) ensureBillingTimer();
   } catch (err) {
     const msg = err instanceof Error ? err.message : "加载 AI 画室状态失败";
     const summaryEl = byId("sdStatusSummary");
@@ -674,6 +879,7 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
 
   const isImgOrTxt = state.mode === "txt2img" || state.mode === "img2img";
   const cnModel = isImgOrTxt ? byId<HTMLSelectElement>("sdControlnet")?.value || "" : "";
+  const checkpoint = isImgOrTxt ? byId<HTMLSelectElement>("sdCheckpoint")?.value || "" : "";
 
   const payload: Record<string, unknown> = {
     action: "create_job",
@@ -681,6 +887,7 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
       document.querySelector<HTMLInputElement>('input[name="visibility"]:checked')?.value ||
       "public",
     lora: isImgOrTxt ? byId<HTMLSelectElement>("sdLora")?.value : "",
+    ...(checkpoint ? { checkpoint } : {}),
     controlnet_model: cnModel,
     mode: state.mode,
     nickname,
@@ -743,10 +950,7 @@ async function handleCreateJob(e: SubmitEvent): Promise<void> {
         : resp.message || "任务已提交",
       3400,
     );
-    if (resp.wake_error) {
-      showToast(`自动唤醒提示：${resp.wake_error}`, 4200);
-    }
-    await fetchStatus(Boolean(resp.auto_woke));
+    await fetchStatus(false);
   } catch (err) {
     const msg = err instanceof ApiRequestError ? err.message : "提交失败，请重试";
     showToast(msg, 3600);
@@ -785,7 +989,8 @@ async function handleAdminAuth(e: SubmitEvent): Promise<void> {
 
 async function handleSaveConfig(e: SubmitEvent): Promise<void> {
   e.preventDefault();
-  const getVal = (id: string) => byId<HTMLInputElement | HTMLSelectElement>(id)?.value ?? "";
+  const getVal = (id: string) =>
+    byId<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id)?.value ?? "";
   const isChecked = (id: string) => Boolean(byId<HTMLInputElement>(id)?.checked);
 
   try {
@@ -793,6 +998,14 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
       "/api/sd",
       {
         action: "update_config",
+        provider_mode: getSelectedProviderMode(),
+        direct_url: getVal("cfgDirectUrl").trim(),
+        direct_auth: getVal("cfgDirectAuth").trim(),
+        hourly_rate: Number(getVal("cfgHourlyRate") || 0),
+        billing_currency: (getVal("cfgBillingCurrency") || "USD") as SdBillingCurrency,
+        console_url: getVal("cfgConsoleUrl").trim(),
+        idle_action: (getVal("cfgIdleAction") || "keep") as SdIdleAction,
+        public_models: getVal("cfgPublicModels"),
         paused: isChecked("cfgPaused"),
         user_limit: Number(getVal("cfgUserLimit")),
         queue_limit: Number(getVal("cfgQueueLimit")),
@@ -804,20 +1017,15 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
         model_preset: getVal("cfgPresetSelect"),
         model_url: getVal("cfgModelUrl"),
         model_filename: getVal("cfgModelFilename"),
-        kaggle_slug: getVal("cfgKaggleSlug"),
-        kaggle_datasets: getVal("cfgKaggleDatasets"),
         use_gdrive: isChecked("cfgUseGDrive"),
         gdrive_root_folder_id: getVal("cfgGDriveRootId"),
         gdrive_bridge_url: getVal("cfgGDriveBridgeUrl").trim(),
         gdrive_bridge_secret: getVal("cfgGDriveBridgeSecret").trim(),
-        kaggle_username: getVal("cfgKaggleUser").trim(),
-        kaggle_key: getVal("cfgKaggleKey").trim(),
         idle_timeout_min: Number(getVal("cfgIdleTimeout") || 15),
         default_width: Number(getVal("cfgDefaultWidth") || 768),
         default_height: Number(getVal("cfgDefaultHeight") || 768),
         default_steps: Number(getVal("cfgDefaultSteps") || 4),
         default_cfg: Number(getVal("cfgDefaultCfg") || 1.0),
-        auto_wake: isChecked("cfgAutoWake"),
         enable_tunnel: isChecked("cfgEnableTunnel"),
       },
       { headers: authHeaders() },
@@ -832,6 +1040,84 @@ async function handleSaveConfig(e: SubmitEvent): Promise<void> {
   } catch (err) {
     const msg = err instanceof ApiRequestError ? err.message : "保存配置失败";
     showToast(msg, 3400);
+  }
+}
+
+async function handleProbeDirect(): Promise<void> {
+  const url = byId<HTMLInputElement>("cfgDirectUrl")?.value.trim() || "";
+  const auth = byId<HTMLInputElement>("cfgDirectAuth")?.value.trim() || "";
+  const engine = byId<HTMLSelectElement>("cfgEngineSelect")?.value || "comfyui";
+  if (!url) {
+    showToast("请先填写远端引擎地址");
+    byId<HTMLInputElement>("cfgDirectUrl")?.focus();
+    return;
+  }
+  const btn = byId<HTMLButtonElement>("btnProbeDirect");
+  if (btn) btn.disabled = true;
+  showToast("正在测试连接并读取远端模型…", 2000);
+  try {
+    const resp = await postJson<SdActionResponse>(
+      "/api/sd",
+      {
+        action: "probe_direct",
+        direct_url: url,
+        ...(auth ? { direct_auth: auth } : {}),
+        engine,
+      },
+      { headers: authHeaders(), timeoutMs: 25000 },
+    );
+    if (resp.remote_models) {
+      state.latestRemoteModels = resp.remote_models;
+    }
+    showToast(resp.message || "直连测速成功", 4000);
+    await fetchStatus(false);
+    renderRemoteModelsPanel();
+  } catch (err) {
+    const msg = err instanceof ApiRequestError ? err.message : "测速失败";
+    showToast(msg, 4200);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleClearDirectAuth(): Promise<void> {
+  try {
+    await postJson<SdActionResponse>(
+      "/api/sd",
+      { action: "update_config", clear_direct_auth: true },
+      { headers: authHeaders() },
+    );
+    state.hasDirectAuth = false;
+    populateConfigModal();
+    showToast("已清除保存的直连认证凭据");
+  } catch (err) {
+    showToast(err instanceof ApiRequestError ? err.message : "清除失败");
+  }
+}
+
+async function handleMintAgentCommand(): Promise<void> {
+  const btn = byId<HTMLButtonElement>("btnMintAgentCmd");
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await postJson<SdActionResponse>(
+      "/api/sd",
+      { action: "mint_agent_token" },
+      { headers: authHeaders(), timeoutMs: 20000 },
+    );
+    state.lastLaunchCommand = resp.launch_command || "";
+    const cmdBox = byId("agentCmdBox");
+    const cmdText = byId("agentCmdText");
+    if (cmdBox && cmdText) {
+      cmdText.textContent = state.lastLaunchCommand;
+      cmdBox.hidden = !state.lastLaunchCommand;
+    }
+    showToast(resp.message || "已生成一次性启动命令", 4000);
+    await fetchStatus(false);
+  } catch (err) {
+    const msg = err instanceof ApiRequestError ? err.message : "签发启动命令失败";
+    showToast(msg, 3600);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -928,17 +1214,14 @@ async function handleCheckGDrive(): Promise<void> {
   }
 }
 
-async function runAdminAction(
-  payload: Record<string, unknown>,
-  refreshKaggle = false,
-): Promise<void> {
+async function runAdminAction(payload: Record<string, unknown>): Promise<void> {
   try {
     const resp = await postJson<SdActionResponse>("/api/sd", payload, {
       headers: authHeaders(),
       timeoutMs: 30000,
     });
     showToast(resp.message || "操作成功", 3600);
-    await fetchStatus(refreshKaggle);
+    await fetchStatus(false);
     populateConfigModal();
   } catch (err) {
     const msg = err instanceof ApiRequestError ? err.message : "操作失败";
@@ -951,6 +1234,11 @@ function bindEvents(): void {
     byId(`native-${mode}`)?.addEventListener("click", () => {
       nativeMode = mode;
       renderNative();
+    });
+  }
+  for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="providerMode"]')) {
+    radio.addEventListener("change", () => {
+      syncProviderModePanels(getSelectedProviderMode());
     });
   }
   byId("cfgGPU")?.addEventListener("change", () => {
@@ -1108,6 +1396,60 @@ function bindEvents(): void {
     void handleSaveConfig(e);
   });
 
+  // 直连测速、清除凭据与连接器命令签发
+  byId("btnProbeDirect")?.addEventListener("click", () => {
+    void handleProbeDirect();
+  });
+  byId("btnClearDirectAuth")?.addEventListener("click", () => {
+    void handleClearDirectAuth();
+  });
+  byId("btnMintAgentCmd")?.addEventListener("click", () => {
+    void handleMintAgentCommand();
+  });
+  byId("btnCopyAgentCmd")?.addEventListener("click", async () => {
+    if (!state.lastLaunchCommand) return;
+    try {
+      await navigator.clipboard.writeText(state.lastLaunchCommand);
+      showToast("已复制连接器启动命令，请粘贴到 NexGPU 网页终端运行", 3600);
+    } catch {
+      showToast("请长按/选中文本框手动复制命令", 3000);
+    }
+  });
+
+  // 已发现模型快捷勾选
+  byId("remoteCkptChips")?.addEventListener("click", (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-remote-ckpt]");
+    const name = chip?.dataset.remoteCkpt;
+    if (!name) return;
+    const area = byId<HTMLTextAreaElement>("cfgPublicModels");
+    if (area) {
+      const current = parseLines(area.value);
+      const next = current.includes(name) ? current.filter((x) => x !== name) : [...current, name];
+      area.value = next.join("\n");
+    }
+    const fileInput = byId<HTMLInputElement>("cfgModelFilename");
+    if (fileInput && !fileInput.value.trim()) fileInput.value = name;
+    renderRemoteModelsPanel();
+  });
+  byId("remoteAuxChips")?.addEventListener("click", (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-remote-aux]");
+    const entry = chip?.dataset.remoteAux;
+    if (!entry) return;
+    const area = byId<HTMLTextAreaElement>("cfgAux");
+    if (area) {
+      const current = parseLines(area.value);
+      if (!current.includes(entry)) {
+        area.value = [...current, entry].join("\n");
+        showToast(`已追加 ${entry}`);
+      } else {
+        showToast(`${entry} 已在列表中`);
+      }
+    }
+  });
+  byId("cfgPublicModels")?.addEventListener("input", () => {
+    renderRemoteModelsPanel();
+  });
+
   // Google Drive 检测、一键复制脚本与一键选模型
   byId("btnCopyBridgeScript")?.addEventListener("click", () => {
     void handleCopyBridgeScript();
@@ -1127,8 +1469,8 @@ function bindEvents(): void {
 
   // 刷新状态
   byId("btnRefreshStatus")?.addEventListener("click", () => {
-    showToast("正在刷新 Kaggle 算力状态…", 1600);
-    void fetchStatus(true);
+    showToast("正在刷新算力状态…", 1600);
+    void fetchStatus(state.isAdmin && state.config?.provider_mode === "direct");
   });
 
   // 打开配置 / 解锁弹窗
@@ -1145,12 +1487,6 @@ function bindEvents(): void {
   });
 
   // 管理员控制条
-  byId("btnWakeWorker")?.addEventListener("click", () => {
-    const engine = byId<HTMLSelectElement>("cfgEngineSelect")?.value || state.config?.engine;
-    const enableTunnel = Boolean(byId<HTMLInputElement>("cfgEnableTunnel")?.checked);
-    void runAdminAction({ action: "wake_worker", engine, enable_tunnel: enableTunnel }, true);
-  });
-
   byId("btnStopWorker")?.addEventListener("click", () => {
     void runAdminAction({ action: "stop_worker" });
   });
@@ -1168,6 +1504,7 @@ function bindEvents(): void {
       return;
     }
     bridgeDraft = "";
+    state.lastLaunchCommand = "";
     closeLightbox();
     state.jobs = [];
     renderJobs();
@@ -1230,6 +1567,8 @@ function bindEvents(): void {
     if (seedEl) seedEl.value = String(job.actual_seed ?? job.seed);
     const lora = byId<HTMLSelectElement>("sdLora");
     if (lora) lora.value = job.lora;
+    const ckpt = byId<HTMLSelectElement>("sdCheckpoint");
+    if (ckpt && job.checkpoint) ckpt.value = job.checkpoint;
     const vis = document.querySelector<HTMLInputElement>(
       `input[name="visibility"][value="${job.visibility}"]`,
     );
