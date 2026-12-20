@@ -12,5 +12,6 @@
 
 ## 2. 工程与安全硬性约束
 - **提交前质量门禁**：任何代码修改后必须运行 `npm run format && npm run check`（Biome + 前后端 TypeScript 双校验 + Vitest + Vite MPA 构建）且全部通过。
+- **完成后自动提交推送**：每次功能改动或修复通过 `npm run format && npm run check` 且已同步更新 `HANDOFF.md` 后，**直接执行 `git commit` 并推送到远端当前分支（默认 `main`）**，无需停在未提交状态等待二次确认（除非用户明确要求暂不提交或另开分支）。
 - **隐藏工具严格静默**：`takeout.html`（`/bill`）、`board.html`（`/msg`）、`clash.html`（`/clash`）不得出现在可见导航、占位符、提示文案、命令面板 `>` 列表或最近使用记录中；`matchSlashCommands` 必须保持精确全等匹配。
 - **零密钥硬编码**：严禁将任何密码、PAT、Token 或 `.env` 实际值写入仓库文件。

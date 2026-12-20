@@ -5,10 +5,11 @@
 > **上次更新** · 2026-12-19，将 AI 画室默认 `max_gpus` 调整为 `1`（单卡更快启动）、默认 `idle_timeout_min` 调整为 `30` 分钟（减少频繁重新排队）；并已修复 `stop_worker` 在 `waking/queued` 时的死锁。
 > **上次修复** · AI 画室新增 Google Drive `models/controlnet/` 自动同步及站内 **图生图（img2img）+ ControlNet** 全链路；修复 Kaggle Python 3.13 镜像下 SD WebUI Forge 安装 `openai/CLIP` 崩退（`uv` Python 3.10 隔离环境 + Tunnel `aiohttp` 自动安装）及 Apps Script 令牌桥 `POST` → `GET` 自动回退兼容。
 > **上次更新** · `main` 已合并 `studio/dual-gpu-privacy`（`3b973fd`），管理员私密作品、双 GPU 任务调度和 Drive 恢复机制已实现。
-> **本地验证** · `npm run format && npm run check`（29 个测试文件、158 个用例）+ `tests/studio_worker_test.py`（11 个 Python 用例）。
+> **上次更新** · 2026-12-20，新增外卖店铺「1991 韩式炸鸡」（65 道菜品）、5 类导出文案自定义模板系统与首页 USD/CNY 汇率胶囊及双向换算器；并在 `AGENTS.md` 固化「完成后自动提交推送」规范。
+> **本地验证** · `npm run format && npm run check`（30 个测试文件、163 个用例）+ `tests/studio_worker_test.py`（11 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
-> **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。
+> **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。**通过 `npm run format && npm run check` 后必须直接 `git commit` 并推送到远端 `main`（除非用户明确要求暂不提交或另开分支）。**
 
 ---
 
@@ -84,7 +85,7 @@ web-cenj/
 │   │   └── toast.ts              # 全局提示条
 │   │
 │   ├── pages/                    # 各页面独立状态机与交互模块（每页均有 main.ts）
-│   │   ├── index/                # main.ts, omnibox.ts（6 时段日出日落问候+即时查词）, likes.ts
+│   │   ├── index/                # main.ts, omnibox.ts（6 时段日出日落问候+即时查词）, likes.ts, fx.ts（USD/CNY 汇率胶囊与双向换算）
 │   │   ├── games/                # main.ts, games.ts（Tab 与侧栏同步）, records.ts（本地+云端纪录）, game-2048.ts, game-puzzle.ts, game-memory.ts
 │   │   ├── models/               # main.ts, manifest.ts, car-viewer.ts（展厅清单、切换与赛车模型展台）
 │   │   ├── voxel/                # main.ts, blocks.ts, noise.ts, atlas.ts, world.ts, mesher.ts, raycast.ts, physics.ts, sky.ts, particles.ts, hand.ts, builder.ts, controls.ts, renderer.ts, sync.ts
@@ -96,7 +97,7 @@ web-cenj/
 │   │   ├── studio/               # main.ts（AI 画室：原生界面切换、全屏、文生图/ComfyUI JSON 提交、实时队列、作品灯箱与管理员算力控制台）
 │   │   ├── upload/               # main.ts（重定向 ./gallery.html?upload=1）
 │   │   ├── pan/                  # main.ts, utils.ts, zip.ts（云端文件库分级上传/预览/公开私密控制/批量管理与ZIP打包）
-│   │   ├── takeout/              # main.ts, migrate.ts, settlement.ts, cloud-sync.ts, menu-data.ts, modals.ts, store.ts, render.ts
+│   │   ├── takeout/              # main.ts, migrate.ts, settlement.ts, cloud-sync.ts, menu-data.ts, modals.ts, export-templates.ts, export-template-modal.ts, store.ts, render.ts
 │   │   ├── board/                # main.ts, identity.ts, messages.ts
 │   │   ├── key/                  # main.ts（订阅管理与二维码）
 │   │   └── clash/                # main.ts, api.ts, auth.ts, renderers.ts
@@ -244,7 +245,7 @@ python scripts/verify_vocab.py
   - 八戒可通过独立密钥访问私人订阅中继，两站共用 D1 配置。
   - 增加 EdgeOne API 代理和上传直连，沿用原有数据库与文件存储，无需迁移或重新初始化。
   - 全站 15 个 MPA 入口迁移与全栈 TypeScript 强类型改造。
-  - 首页 Claude 纸感布局：6 时段日出日落精细问候（无个人姓名）、Omnibox 即输即查（支持 `/api/vocab` 失败时降级读 `./data/vocab.json`）、心形点赞胶囊、桌面与手机顶部主题切换按钮。
+  - 首页 Claude 纸感布局：6 时段日出日落精细问候（无个人姓名）、Omnibox 即输即查（支持 `/api/vocab` 失败时降级读 `./data/vocab.json`）、心形点赞胶囊、桌面与手机顶部主题切换按钮，以及 Omnibox 下方的 **USD/CNY 汇率胶囊**（[`fx.ts`](./src/pages/index/fx.ts)，直连免密双源 `open.er-api.com` / `api.frankfurter.app` + `localStorage` 30 分钟缓存，展示 2 位小数，点击展开双向换算器、快捷金额 `10/100/1000` 与手动刷新）。
   - **首页专属可折叠细长图标窄栏** + 非首页保留标准桌面可折叠侧边栏与手机端顶栏抽屉（已移除侧边栏与手机抽屉内搜索触发框，替换为横线分割 `.app-sidebar-divider`；打开手机抽屉时通过 `drawer-open` 类与遮罩 `touchmove` 拦截锁定背景页面滚动）。
   - **VS Code 风格 Quick Pick 全局命令面板**（`⌘K` 搜索页面/单词/主题、最近使用置顶、`⌘⇧P` 或输入 `>` 进入命令模式并高亮模糊匹配）。
   - **系统主题自动同步修复**：手切回到与系统一致的主题时自动清除 `localStorage` 覆盖，并监听 `pageshow` / `focus` / `visibilitychange` / `storage`。
@@ -264,7 +265,7 @@ python scripts/verify_vocab.py
   - **网盘批量管理与 ZIP 打包下载（[`src/pages/pan/zip.ts`](./src/pages/pan/zip.ts) / [`functions/api/pan.ts`](./functions/api/pan.ts) `?action=batch`）**：面包屑栏新增「批量管理」开关与「全选当前页」，支持同时勾选文件与文件夹并在底部浮出 `#panBatchBar` 操作栏；访客可使用零依赖纯 TS ZIP 打包下载（`≤ 50 MB`，自动保留子目录结构）与批量复制直链，管理员解锁后额外支持批量移动到指定目录（`#batchMoveModal`）、批量切换公开/私密与批量递归删除。
   - **3D 展厅独立展示页（[`models.html`](./models.html) / [`src/pages/models/manifest.ts`](./src/pages/models/manifest.ts) / `public/models/`）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增「3D 展厅」入口，支持将多文件 HTML + Three.js + `.glb`/`.gltf` 模型原样放入 `public/models/<slug>/` 并在 `MODELS` 清单注册，提供模型切换栏（`?model=` 路由）、重新加载、新窗口打开与一键全屏查看；已接入赛车模型 `ferrari-458`、`cape-gt`、`gravel-rs`（直接引用 `public/horizon/` GLB，复用本地 Draco 解码器）及展品 `signature-pen`（零伍 · 直液式精密签字笔）。
   - **Khronos 车模**：`car-concept` 和 `toy-car` 按需加载 `public/models/cars/` 的原始 GLB。查看器提供室内环境反射，授权与署名见 [资产清单](./public/models/cars/ASSETS.md)。
-  - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式），点餐台支持页头一键切换「**纸感清单**（默认无卡片 1px 细线双列清单）」与「**平台点餐**（店铺门头 + 左竖排分类滚动联动 + 右分组餐品卡片 + 原地 `−/+` 步进器与选规格角标 + 移动端黑金/赤陶悬浮购物车胶囊与上拉抽屉）」两套 UI；内置「沙县小吃」「馍到 · 脆皮肉夹馍」与「1991 韩式炸鸡」（5 分类 65 道菜品，含单点/套餐/每日特价/饮品，`migrate.ts` 自动补齐，11 种酱粉口味写入店铺备注）完整菜单并支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、双微信文案（给店家合并下单 vs 给群友分账）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 快照同步（`revision` 记录版本），支持旧 KV 迁移。
+  - **外卖记账工作台 v2 全面重构（[`takeout.html`](./takeout.html) / `src/pages/takeout/*` / [`functions/api/takeout.ts`](./functions/api/takeout.ts)）**：全面升级为全站统一 Claude Editorial 暖纸/暖炭黑响应式双栏工作台（移除旧 500px 手机壳样式），点餐台支持页头一键切换「**纸感清单**（默认无卡片 1px 细线双列清单）」与「**平台点餐**（店铺门头 + 左竖排分类滚动联动 + 右分组餐品卡片 + 原地 `−/+` 步进器与选规格角标 + 移动端黑金/赤陶悬浮购物车胶囊与上拉抽屉）」两套 UI；内置「沙县小吃」「馍到 · 脆皮肉夹馍」与「1991 韩式炸鸡」（5 分类 65 道菜品，含单点/套餐/每日特价/饮品，`migrate.ts` 自动补齐，11 种酱粉口味写入店铺备注）完整菜单并支持多店铺菜谱完整增删改与自由记一笔、同日多餐次/拼单批次（`OrderBatch`）、打包费+配送费按人数平摊与满减按原价占比分摊（支持填实付总额反推与最大余额法分位尾差对齐）、「自己」固定垫付自动免催收且独立统计个人月开销、双微信文案（给店家合并下单 vs 给群友分账）及 **5 类导出文案自定义模板系统**（`export-templates.ts` / `export-template-modal.ts`，支持显示开关、标题/元信息/分隔线/行模板/结尾话术与 `{{变量}}` 快捷插入、实时预览、恢复默认，随 D1 `takeout_ledger` 云同步与 JSON 备份）、按人/按单/按日期段结清与月度日历统计；后端升级至 Cloudflare D1 `takeout_ledger` 快照同步（`revision` 记录版本），支持旧 KV 迁移。
   - **方块世界多人共创体素沙盒（[`voxel.html`](./voxel.html) / [前端](./src/pages/voxel/) / [API](./functions/api/voxel.ts)）**：全屏开场从当前世界出生点上方展示可拖动的日落全景。根页面、舞台和游戏区域同步占满动态视口，旋转屏幕后在渲染帧内更新画布。菜单使用本地 Fusion Pixel 12px、程序生成的灰石纹理和像素方格物品栏。桌面鼠标锁定，触屏方向盘与拖动视角，均支持暂停、飞行、建造、视距与灵敏度设置。Three.js 按帧率自适应分辨率与阴影，保留区块、昼夜、手持方块、准星与 F3 信息。支持放置预览、64 步撤销/重做和本地快捷栏。公共世界保留 `?world=` 分享、蓝图导出、管理员保护及无 D1 时的本地存档。
   - **签名展板无限画布（[`sign.html`](./sign.html) / `src/pages/sign/*` / [`functions/api/sign.ts`](./functions/api/sign.ts)）**：在侧边栏「04 游乐场」与 `⌘K` 全局命令面板新增全站共享单画布无限矢量签名墙；支持钢笔（速度+压感动态出锋）/ 马克笔 / 荧光笔三笔刷、自适应明暗主题反色主墨与 5 组色板+自选色、点阵/方格/纯白三底纹、视锥包围盒裁剪渲染与高 DPR 自适应、指针为中心滚轮缩放 + 空格/中键/右键拖移 + 移动端单指书写/双指缩放防误触撤点、可折叠交互式雷达缩略图、一键回原点/全览墨迹/`?x=&y=&z=` 分享视角链接/PNG 导出与跨端沉浸全屏；完全开放公共整笔橡皮擦与本地撤销/重做（可跨云端恢复被擦笔迹），并通过 Cloudflare D1 `sign_board_meta` + `sign_strokes` 实现 400ms 防抖批量 `put/delete` 与 3.5 秒 `deletedIds` 墓碑增量同步（支持管理员一键锁定只读展览、清空并递增 `epoch` 通知全端重置、导出完整 JSON 备份及无 D1 离线降级）。
   - **地平线 · 潮汐海岸与车库选图选车**：第二条原创赛道「潮汐海岸」（约 3.85 km、7 赛段、14 检查点、海桥/海底隧道/灯塔等 5 地标、2 测速区、清晨海岸天空）与两辆原创车「岬湾 GT」（极速 +3.8%）「砾石 RS」（加速 +4.2%、转向 +4.8%、路肩阻力低）。车库为透视展示抽屉，开场菜单可快速切换并直接发车，暂停中切换会结束当前圈并重置。排行榜可切换赛道并显示「车型 · 调校」。

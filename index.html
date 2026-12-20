@@ -84,6 +84,49 @@
         <!-- 即时查词与页面匹配结果面板 -->
         <div class="omnibox-results" id="omniboxResults" aria-live="polite"></div>
       </div>
+
+      <!-- 人民币 / 美元汇率胶囊与双向换算器 -->
+      <div class="fx-widget" id="fxWidget">
+        <button type="button" class="fx-pill" id="fxPillBtn" aria-expanded="false" aria-controls="fxPanel">
+          <span class="fx-pill-dot" aria-hidden="true"></span>
+          <span class="fx-pill-pair">USD/CNY</span>
+          <strong class="fx-pill-value" id="fxPillValue">--</strong>
+          <span class="fx-pill-sep" aria-hidden="true">·</span>
+          <span class="fx-pill-time" id="fxPillTime">加载中…</span>
+          <svg class="fx-pill-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+
+        <div class="fx-panel" id="fxPanel" hidden>
+          <div class="fx-panel-head">
+            <span class="fx-rate-detail" id="fxRateDetail">1 USD = -- CNY</span>
+            <button type="button" class="fx-refresh-btn" id="fxRefreshBtn" aria-label="刷新汇率" title="刷新汇率">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              <span>刷新</span>
+            </button>
+          </div>
+
+          <div class="fx-inputs">
+            <label class="fx-field">
+              <span class="fx-currency">USD $</span>
+              <input type="number" id="fxUsdInput" class="fx-input" inputmode="decimal" min="0" step="any" placeholder="0.00">
+            </label>
+            <span class="fx-swap-icon" aria-hidden="true">⇄</span>
+            <label class="fx-field">
+              <span class="fx-currency">CNY ¥</span>
+              <input type="number" id="fxCnyInput" class="fx-input" inputmode="decimal" min="0" step="any" placeholder="0.00">
+            </label>
+          </div>
+
+          <div class="fx-panel-foot">
+            <div class="fx-quick-chips">
+              <button type="button" class="sample-chip" data-fx-amount="10">10</button>
+              <button type="button" class="sample-chip" data-fx-amount="100">100</button>
+              <button type="button" class="sample-chip" data-fx-amount="1000">1000</button>
+            </div>
+            <span class="fx-source-text" id="fxSourceText"></span>
+          </div>
+        </div>
+      </div>
     </section>
 
     <footer class="workspace-foot">EDITION CENJ · 按 <kbd>⌘K</kbd> 随时唤起全局命令面板</footer>
