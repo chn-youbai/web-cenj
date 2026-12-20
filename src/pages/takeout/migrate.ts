@@ -1,8 +1,10 @@
 import {
+  DEFAULT_1991_SHOP_ID,
   DEFAULT_MODAO_SHOP_ID,
   DEFAULT_PEOPLE,
   DEFAULT_SHAXIAN_SHOP_ID,
   cloneDishes,
+  createDefault1991Shop,
   createDefaultModaoShop,
   createDefaultShaxianShop,
   createDefaultShops,
@@ -147,6 +149,9 @@ export function normalizeShops(rawShops: unknown): TakeoutShop[] {
   if (shops.length === 0) return createDefaultShops();
   if (!shops.some((s) => s.id === DEFAULT_MODAO_SHOP_ID || s.name.includes("馍到"))) {
     shops.push(createDefaultModaoShop());
+  }
+  if (!shops.some((s) => s.id === DEFAULT_1991_SHOP_ID || s.name.includes("1991"))) {
+    shops.push(createDefault1991Shop());
   }
   return shops;
 }

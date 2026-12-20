@@ -253,7 +253,7 @@ describe("takeout v2 settlement, split, and migration", () => {
     expect(v2?.shops.some((s) => s.id === "shop-modao")).toBe(true);
   });
 
-  it("auto-appends 馍到 shop when normalizing existing v2 ledger without it", () => {
+  it("auto-appends 馍到 and 1991 韩式炸鸡 shops when normalizing existing v2 ledger without them", () => {
     const existingV2 = {
       schemaVersion: 2,
       revision: 2,
@@ -266,6 +266,19 @@ describe("takeout v2 settlement, split, and migration", () => {
     expect(modao?.name).toBe("馍到 · 脆皮肉夹馍");
     expect(modao?.dishes).toHaveLength(16);
     expect(modao?.dishes.find((d) => d.name === "三秦套餐")?.specs).toHaveLength(2);
+
+    const kchicken = normalized?.shops.find((s) => s.id === "shop-1991");
+    expect(kchicken?.name).toBe("1991 韩式炸鸡");
+    expect(kchicken?.categories).toEqual([
+      "招牌炸鸡",
+      "汉堡与卷",
+      "小吃炸物",
+      "组合套餐",
+      "饮品与特价",
+    ]);
+    expect(kchicken?.dishes).toHaveLength(65);
+    expect(kchicken?.dishes.find((d) => d.name === "双拼无骨炸鸡")?.specs).toHaveLength(2);
+    expect(kchicken?.dishes.find((d) => d.name === "双层牛牛堡")?.specs).toHaveLength(2);
   });
 
   it("round-trips CSV export and import", () => {

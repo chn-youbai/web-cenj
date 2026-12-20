@@ -2,6 +2,7 @@ import type { DishItem, PersonItem, TakeoutShop } from "./types";
 
 export const DEFAULT_SHAXIAN_SHOP_ID = "shop-shaxian";
 export const DEFAULT_MODAO_SHOP_ID = "shop-modao";
+export const DEFAULT_1991_SHOP_ID = "shop-1991";
 export const FREE_SHOP_ID = "shop-free";
 
 export const CATEGORIES = [
@@ -566,8 +567,454 @@ export function createDefaultModaoShop(): TakeoutShop {
   };
 }
 
+export function createDefault1991Shop(): TakeoutShop {
+  const dishes: DishItem[] = [
+    // 1. 招牌炸鸡
+    {
+      id: "kc-1",
+      name: "双拼无骨炸鸡",
+      category: "招牌炸鸡",
+      specs: [
+        { name: "8大块+4年糕", price: 16 },
+        { name: "16大块", price: 26 },
+      ],
+      pinned: true,
+    },
+    {
+      id: "kc-2",
+      name: "雪花芝士鸡翅餐",
+      category: "招牌炸鸡",
+      specs: [
+        { name: "2翅中+2翅根", price: 21 },
+        { name: "4翅中+4翅根", price: 35 },
+      ],
+      pinned: true,
+    },
+    {
+      id: "kc-3",
+      name: "双拼翅中翅根套餐",
+      category: "招牌炸鸡",
+      specs: [
+        { name: "2翅中+2翅根", price: 18 },
+        { name: "4翅中+4翅根", price: 32 },
+      ],
+    },
+    {
+      id: "kc-4",
+      name: "双拼炸鸡年糕套餐",
+      category: "招牌炸鸡",
+      specs: [{ name: "12块无骨肉+10条年糕条", price: 25 }],
+    },
+    {
+      id: "kc-5",
+      name: "酥脆爆汁脆皮炸鸡",
+      category: "招牌炸鸡",
+      specs: [{ name: "整只 (+1元小可乐)", price: 23 }],
+      pinned: true,
+    },
+    {
+      id: "kc-6",
+      name: "鲜辣蜜汁手扒鸡",
+      category: "招牌炸鸡",
+      specs: [{ name: "整只 (+1元小可乐)", price: 23 }],
+    },
+    {
+      id: "kc-7",
+      name: "奥尔良焦香烤鸡",
+      category: "招牌炸鸡",
+      specs: [{ name: "整只 (+1元小可乐)", price: 23 }],
+    },
+    {
+      id: "kc-8",
+      name: "酥脆半边鸡",
+      category: "招牌炸鸡",
+      specs: [{ name: "半只 (+1元小可乐)", price: 13 }],
+    },
+
+    // 2. 汉堡与卷
+    {
+      id: "kc-9",
+      name: "香辣鸡腿堡",
+      category: "汉堡与卷",
+      specs: [{ name: "单堡 (买2送1)", price: 9 }],
+      pinned: true,
+    },
+    {
+      id: "kc-10",
+      name: "劲脆双鸡堡",
+      category: "汉堡与卷",
+      specs: [{ name: "微辣", price: 9 }],
+    },
+    {
+      id: "kc-11",
+      name: "新奥尔良鸡扒堡",
+      category: "汉堡与卷",
+      specs: [{ name: "单堡", price: 10 }],
+    },
+    {
+      id: "kc-12",
+      name: "原味香鸡堡",
+      category: "汉堡与卷",
+      specs: [{ name: "单堡 (买2送1)", price: 9 }],
+    },
+    {
+      id: "kc-13",
+      name: "双层牛牛堡",
+      category: "汉堡与卷",
+      specs: [
+        { name: "单层", price: 8 },
+        { name: "双层", price: 10 },
+      ],
+    },
+    {
+      id: "kc-14",
+      name: "鲜脆虾排堡",
+      category: "汉堡与卷",
+      specs: [{ name: "不辣", price: 10 }],
+    },
+    {
+      id: "kc-15",
+      name: "新奥尔良烤卷",
+      category: "汉堡与卷",
+      specs: [{ name: "单卷", price: 10 }],
+    },
+    {
+      id: "kc-16",
+      name: "墨西哥鸡肉卷",
+      category: "汉堡与卷",
+      specs: [{ name: "微辣", price: 8 }],
+    },
+
+    // 3. 小吃炸物
+    {
+      id: "kc-17",
+      name: "酥脆爆汁全翅",
+      category: "小吃炸物",
+      specs: [{ name: "不辣", price: 7 }],
+    },
+    {
+      id: "kc-18",
+      name: "香辣鸡翅",
+      category: "小吃炸物",
+      specs: [{ name: "2块", price: 8 }],
+    },
+    {
+      id: "kc-19",
+      name: "香辣鸡翅中",
+      category: "小吃炸物",
+      specs: [{ name: "2块", price: 9 }],
+    },
+    {
+      id: "kc-20",
+      name: "新奥尔良烤翅",
+      category: "小吃炸物",
+      specs: [{ name: "2块", price: 8 }],
+    },
+    {
+      id: "kc-21",
+      name: "手撕大鸡排",
+      category: "小吃炸物",
+      specs: [{ name: "微辣", price: 12 }],
+    },
+    {
+      id: "kc-22",
+      name: "咔滋脆鸡排",
+      category: "小吃炸物",
+      specs: [{ name: "不辣", price: 7 }],
+    },
+    {
+      id: "kc-23",
+      name: "黄金粗薯条",
+      category: "小吃炸物",
+      specs: [{ name: "120g", price: 6 }],
+    },
+    {
+      id: "kc-24",
+      name: "黄金鸡块",
+      category: "小吃炸物",
+      specs: [{ name: "5块", price: 6 }],
+    },
+    {
+      id: "kc-25",
+      name: "盐酥鸡米花",
+      category: "小吃炸物",
+      specs: [{ name: "120g", price: 7 }],
+    },
+    {
+      id: "kc-26",
+      name: "无骨辣子鸡块",
+      category: "小吃炸物",
+      specs: [{ name: "中辣", price: 9 }],
+    },
+    {
+      id: "kc-27",
+      name: "拉丝芝士球",
+      category: "小吃炸物",
+      specs: [{ name: "5个", price: 9 }],
+    },
+    {
+      id: "kc-28",
+      name: "芝士脆脆薯",
+      category: "小吃炸物",
+      specs: [{ name: "120g", price: 9 }],
+    },
+    {
+      id: "kc-29",
+      name: "韩式炸年糕条",
+      category: "小吃炸物",
+      specs: [{ name: "12条", price: 6 }],
+    },
+    {
+      id: "kc-30",
+      name: "火山石黑椒烤肠",
+      category: "小吃炸物",
+      specs: [
+        { name: "1根", price: 5 },
+        { name: "2根", price: 8 },
+      ],
+    },
+    {
+      id: "kc-31",
+      name: "菠萝派/香芋派",
+      category: "小吃炸物",
+      specs: [
+        { name: "菠萝派 (1个)", price: 5 },
+        { name: "香芋派 (1个)", price: 5 },
+      ],
+    },
+    {
+      id: "kc-32",
+      name: "香芋地瓜丸",
+      category: "小吃炸物",
+      specs: [{ name: "5颗", price: 5 }],
+    },
+
+    // 4. 组合套餐
+    {
+      id: "kc-33",
+      name: "鸡享三堡",
+      category: "组合套餐",
+      specs: [{ name: "香辣鸡腿堡×3", price: 18 }],
+    },
+    {
+      id: "kc-34",
+      name: "劲爆2件套",
+      category: "组合套餐",
+      specs: [{ name: "劲脆双鸡堡+鸡肉卷", price: 13 }],
+    },
+    {
+      id: "kc-35",
+      name: "奥尔良2件套",
+      category: "组合套餐",
+      specs: [{ name: "奥尔良鸡扒堡+奥尔良烤卷", price: 16 }],
+    },
+    {
+      id: "kc-36",
+      name: "经典3件套",
+      category: "组合套餐",
+      specs: [{ name: "经典鸡腿堡+粗薯条120g+可乐小瓶", price: 15 }],
+      pinned: true,
+    },
+    {
+      id: "kc-37",
+      name: "汉堡鸡翅餐",
+      category: "组合套餐",
+      specs: [{ name: "经典鸡腿堡+炸鸡对翅+可乐小瓶", price: 16 }],
+    },
+    {
+      id: "kc-38",
+      name: "工作套餐",
+      category: "组合套餐",
+      specs: [{ name: "香辣鸡腿堡+鸡肉卷+可乐听罐", price: 18 }],
+    },
+    {
+      id: "kc-39",
+      name: "半鸡套餐",
+      category: "组合套餐",
+      specs: [{ name: "脆皮半边鸡+香辣鸡腿堡+可乐听罐", price: 20 }],
+    },
+    {
+      id: "kc-40",
+      name: "儿童套餐A",
+      category: "组合套餐",
+      specs: [{ name: "无骨鸡柳×3+黄金鸡块+粗薯条120g", price: 17 }],
+    },
+    {
+      id: "kc-41",
+      name: "儿童套餐B",
+      category: "组合套餐",
+      specs: [{ name: "奥尔良烤翅+盐酥鸡100g+粗薯条120g", price: 18 }],
+    },
+    {
+      id: "kc-42",
+      name: "五样小吃盒",
+      category: "组合套餐",
+      specs: [{ name: "奥尔良鸡块+地瓜丸+黄金鸡块+鸡排条+粗薯条120g", price: 26 }],
+    },
+    {
+      id: "kc-43",
+      name: "情侣套餐",
+      category: "组合套餐",
+      specs: [{ name: "双拼韩式+10小块无骨炸鸡+鸡肉卷×2+薯条120g+可乐听罐×2", price: 37 }],
+    },
+    {
+      id: "kc-44",
+      name: "新朋友套餐",
+      category: "组合套餐",
+      specs: [{ name: "奥尔良鸡扒堡×2+黄金鸡块+奥尔良鸡块+薯条120g+可乐小瓶×2", price: 37 }],
+    },
+    {
+      id: "kc-45",
+      name: "朋友套餐",
+      category: "组合套餐",
+      specs: [{ name: "经典鸡腿堡×2+香辣鸡翅+黄金鸡块+薯条120g+可乐听罐×2", price: 37 }],
+    },
+    {
+      id: "kc-46",
+      name: "开心三人套餐",
+      category: "组合套餐",
+      specs: [
+        { name: "任选全鸡1只+经典鸡腿堡×2+鸡肉卷+地瓜丸+黄金鸡块+薯条120g+可乐听罐×3", price: 59 },
+      ],
+    },
+    {
+      id: "kc-47",
+      name: "全家欢套餐",
+      category: "组合套餐",
+      specs: [
+        {
+          name: "双拼韩式+10大块无骨炸鸡+劲脆双鸡堡×2+奥尔良烤卷×2+盐酥鸡米花120g+薯条120g+可乐听罐×4",
+          price: 76,
+        },
+      ],
+    },
+    {
+      id: "kc-48",
+      name: "韩式单人餐",
+      category: "组合套餐",
+      specs: [{ name: "10小块无骨炸鸡+8年糕条+3地瓜丸", price: 18 }],
+    },
+    {
+      id: "kc-49",
+      name: "芝士炸鸡餐",
+      category: "组合套餐",
+      specs: [{ name: "5小块无骨炸鸡+1翅中1翅根+8年糕条", price: 18 }],
+    },
+    {
+      id: "kc-50",
+      name: "四合一小吃桶",
+      category: "组合套餐",
+      specs: [{ name: "香辣小鸡腿2+无骨鸡柳+薯条120g+鸡米花120g", price: 18 }],
+    },
+    {
+      id: "kc-51",
+      name: "十翅自选一桶",
+      category: "组合套餐",
+      specs: [{ name: "任选香辣鸡翅+奥尔良烤翅+蜜汁烤翅", price: 32 }],
+    },
+    {
+      id: "kc-52",
+      name: "牛牛4件套餐",
+      category: "组合套餐",
+      specs: [{ name: "双层牛牛堡+黑椒烤肠×2+薯条120g", price: 19 }],
+    },
+    {
+      id: "kc-53",
+      name: "超鸡4件套餐",
+      category: "组合套餐",
+      specs: [{ name: "劲脆双鸡堡+鸡肉卷+半块鸡排+奥尔良鸡块", price: 25 }],
+    },
+    {
+      id: "kc-54",
+      name: "奥给力3件套",
+      category: "组合套餐",
+      specs: [{ name: "奥尔良鸡扒堡+奥尔良烤卷+奥尔良香骨鸡", price: 21 }],
+    },
+    {
+      id: "kc-55",
+      name: "劲爆6件套",
+      category: "组合套餐",
+      specs: [{ name: "劲脆双鸡堡+鸡肉卷+鸡块3+地瓜丸3+香辣小鸡腿+小可乐", price: 20 }],
+    },
+
+    // 5. 饮品与特价
+    {
+      id: "kc-56",
+      name: "可乐/七喜/芬达（小瓶）",
+      category: "饮品与特价",
+      specs: [{ name: "小瓶", price: 2 }],
+    },
+    {
+      id: "kc-57",
+      name: "可乐/七喜/芬达（听罐）",
+      category: "饮品与特价",
+      specs: [{ name: "听罐", price: 3 }],
+    },
+    {
+      id: "kc-58",
+      name: "冰红茶",
+      category: "饮品与特价",
+      specs: [{ name: "小瓶300ml", price: 2 }],
+    },
+    {
+      id: "kc-59",
+      name: "豆逗口味酸奶",
+      category: "饮品与特价",
+      specs: [{ name: "标配", price: 2 }],
+    },
+    {
+      id: "kc-60",
+      name: "逢周一 · 叫只全鸡",
+      category: "饮品与特价",
+      specs: [{ name: "任选全鸡", price: 19 }],
+    },
+    {
+      id: "kc-61",
+      name: "逢周二 · 香辣小鸡腿",
+      category: "饮品与特价",
+      specs: [{ name: "共4只", price: 9.9 }],
+    },
+    {
+      id: "kc-62",
+      name: "逢周五 · 酥脆炸全翅",
+      category: "饮品与特价",
+      specs: [{ name: "共2只", price: 12 }],
+    },
+    {
+      id: "kc-63",
+      name: "逢周末 · 脆皮半边鸡",
+      category: "饮品与特价",
+      specs: [{ name: "半只", price: 9.99 }],
+    },
+    {
+      id: "kc-64",
+      name: "汉堡餐3件（天天特价）",
+      category: "饮品与特价",
+      specs: [{ name: "劲脆双鸡堡+鸡块3块+小可乐", price: 9.99 }],
+    },
+    {
+      id: "kc-65",
+      name: "肉卷餐3件（天天特价）",
+      category: "饮品与特价",
+      specs: [{ name: "墨西哥鸡肉卷+地瓜丸3个+小可乐", price: 9.99 }],
+    },
+  ];
+
+  return {
+    id: DEFAULT_1991_SHOP_ID,
+    name: "1991 韩式炸鸡",
+    note: "酱粉口味：人气甜辣酱、蜂蜜芥末酱、清新番茄酱、琥珀甜辣酱、奶香芝士酱、蛋黄芝士酱、雪花芝士粉、咖喱芝士粉、樱花甘梅粉、香辣孜然粉、西域孜然粉；饮品有常温/冷饮可选（点餐请在备注栏注明）",
+    categories: ["招牌炸鸡", "汉堡与卷", "小吃炸物", "组合套餐", "饮品与特价"],
+    dishes,
+  };
+}
+
 export function createDefaultShops(existingShaxianDishes?: DishItem[]): TakeoutShop[] {
-  return [createDefaultShaxianShop(existingShaxianDishes), createDefaultModaoShop()];
+  return [
+    createDefaultShaxianShop(existingShaxianDishes),
+    createDefaultModaoShop(),
+    createDefault1991Shop(),
+  ];
 }
 
 export function inferMealLabel(now: Date = new Date()): string {
