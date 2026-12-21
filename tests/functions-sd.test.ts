@@ -605,6 +605,55 @@ describe("Cloudflare Pages Functions: /api/sd & /api/sd-image", () => {
     ).toBe("ok");
   });
 
+  it("resumes only matching Drive model versions and validates the returned range", async () => {
+    clearGDriveCaches();
+    const { env } = createMockSdEnv({
+      GDRIVE_CLIENT_ID: "mock-client-id",
+      GDRIVE_CLIENT_SECRET: "mock-client-secret",
+      GDRIVE_REFRESH_TOKEN: "mock-refresh-token",
+    });
+    let range = "bytes 3-5/6";
+    const requested: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+      if (input.includes("oauth2.googleapis.com"))
+        return Response.json({ access_token: "mock", expires_in: 3600 });
+      if (input.includes("alt=media")) {
+        requested.push(new Headers(init.headers).get("Range"));
+        return new Response("def", { status: 206, headers: { "Content-Range": range } });
+      }
+      return Response.json({
+        files: [{ id: "m", name: "model.safetensors", size: "6", modifiedTime: "v1" }],
+      });
+    });
+    const download = (offset: number, modifiedTime = "v1") =>
+      postSd(
+        makeCtx(
+          new Request(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...worker },
+            body: JSON.stringify({
+              action: "worker_models",
+              file_id: "m",
+              all: true,
+              offset,
+              modifiedTime,
+            }),
+          }),
+          env,
+        ),
+      );
+    const resp = await download(3);
+    expect(resp.status).toBe(206);
+    expect(resp.headers.get("Content-Range")).toBe(range);
+    expect(await resp.text()).toBe("def");
+    expect((await download(6)).status).toBe(416);
+    expect((await download(3, "old")).status).toBe(409);
+    range = "bytes 1-5/6";
+    expect((await download(3)).status).toBe(502);
+    expect(requested).toEqual(["bytes=3-", "bytes=3-"]);
+    clearGDriveCaches();
+  });
+
   it("stores and streams AI Studio outputs via Google Drive when GDRIVE_* secrets are configured", async () => {
     clearGDriveCaches();
     const fakePng = new Uint8Array([137, 80, 78, 71, 9, 8, 7, 6]);

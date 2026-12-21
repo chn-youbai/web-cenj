@@ -3,8 +3,8 @@
 > **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。独立中转 Worker 需重新执行一次 `npx wrangler deploy -c workers/studio/forge.jsonc` 与 `comfyui.jsonc` 以同步 `redirect: "manual"` 修复。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
 > **上次修复** · 修复 `agent.py` 从 Google Drive 拉取模型因缺失 `User-Agent` 被 Cloudflare WAF 拦截报 `HTTP Error 403` 的问题（补齐 `User-Agent`、`acknowledgeAbuse=true` 与错误正文打印）；修复 `TunnelManager` 在 `cloudflared` 退出时无退避、每 2 秒无限 `Stopping/Starting Cloudflare Quick Tunnel` 刷屏的问题（新增指数退避与 stderr 报错摘要）；此前已上线接管引擎后自动同步 Google Drive 全量模型软链与 `curl -fL` 命令生成器。
-> **上次更新** · 2026-12-21，修复 Google Drive 下载 403 与 Quick Tunnel 异常重启刷屏，完成接管引擎后自动同步 Google Drive 模型。
-> **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（17 个 Python 用例）。
+> **上次更新** · 2026-12-21，Drive 模型下载增加终端与管理员心跳进度、按版本断点续传、空间和长度检查。接管后每链接一个底模即刷新引擎清单。真实 NexGPU 下载与中转连接待复测。
+> **本地验证** · `npm run format && npm run check`（30 个测试文件、167 个用例）+ `tests/studio_worker_test.py`（20 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。**通过 `npm run format && npm run check` 后必须直接 `git commit` 并推送到远端 `main`（除非用户明确要求暂不提交或另开分支）。**
@@ -284,6 +284,9 @@ python scripts/verify_vocab.py
 
 ### 画室上线与回归（NexGPU / 通用云端 GPU 双模式）
 
+- **Drive 模型传输**：`agent.py` 通过 `worker_models` 请求模型，按 ID、修改时间和大小隔离 `*.drive.part`。同一版本重试或重启时提交 offset 和 modifiedTime，Pages 在原会话与目录权限校验后向 Drive 请求 Range。仅在 206 范围完全匹配时追加，200 从头写，长度与目录一致才改名。旧版无版本标识的 .part 不复用。连接器、Pages 需配套更新。
+- **排障**：终端打印等待响应、进度、速率、下载完成、软链接和引擎刷新结果。管理员心跳保留下载进度。Quick Tunnel 创建 429 影响原生界面访问，不能据此判断模型下载失败。检查最后心跳时间、模型目录文件增长及剩余空间。更新后重新签发命令，避免分享含令牌的终端截图。
+
 - **双模式接入**：
   - **`direct` 直连地址模式**：管理员在控制台填写远端公网地址（如 `http://IP:9000` 或 `https://...`，支持可选 Basic `user:pass` / Bearer Token 存入 `sd_secrets.direct_auth`）。后端 `sd-direct.ts` 内置 SSRF 校验（禁止 localhost、内网 IP 与元数据地址），直接调用 ComfyUI（异步 `/prompt` + `/history` + `/view`）或 SD WebUI Forge（`/sdapi/v1/{txt2img|img2img}`）。HTTP 直连地址在 HTTPS 画室页面中**禁止内嵌 `<iframe>`**（Mixed Content 保护），仅提供新窗口打开。
   - **`agent` 安全连接器模式**：管理员点击「签发令牌并生成启动命令」，在 NexGPU 网页终端运行一行命令拉取 [`public/studio/agent.py`](./public/studio/agent.py)。连接器优先自动检测并无损接管本机已运行的 ComfyUI/Forge（含 NexGPU/Vast 镜像内部免密端口 `18188` / `17860` 及 JSON 响应校验，退出时不终止被接管进程），未检测到时自动避开已占用端口并在持久化目录部署启动（优先复用 `/workspace` 预置模型目录，直链下载支持 HTTP `Range` 断点续传、10 次重试与 `hf-mirror.com` 自动回退）；同时自动发现本地模型并上报 `remote_models`。
@@ -374,5 +377,5 @@ AI 画室已重构为 NexGPU / 通用云端 GPU 双模式架构（`direct` 直�
 ```bash
 git status && git log -n 5 --oneline && npm run check
 ```
-- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 30 文件 166 用例、Vite MPA 打包）全部退出码 `0`。
+- 期望结果：`working tree clean`，处于 `main` 最新合并提交，且 `npm run check`（Biome lint、前后端 `tsc`、Vitest 30 文件 167 用例、Vite MPA 打包）全部退出码 `0`。
 - 若准备验证受保护服务端接口（如 `/api/auth`、`/api/pan-keys`），请先确认运行环境中是否已准备好 `.dev.vars` 或 Cloudflare Pages Secrets 与 D1/KV 绑定。

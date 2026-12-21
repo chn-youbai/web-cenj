@@ -15,10 +15,12 @@ Web-Cenj Cloud GPU Studio Agent (ComfyUI + Stable Diffusion WebUI Forge + Google
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import random
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -389,21 +391,32 @@ class GDriveClient:
         include_all: bool = False,
     ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(dest.suffix + ".part")
         folder = folder_name or next(
             key.split(":", 1)[0]
             for key, files in self.files.items()
             if any(f["id"] == file_id for f in files)
         )
+        item = next(f for f in self.list_files(folder, include_all) if f["id"] == file_id)
+        total = int(item.get("size") or 0)
+        if total <= 0:
+            raise RuntimeError("Drive 未提供有效的模型大小，请检查文件")
+        modified = item.get("modifiedTime") or ""
+        # Never append to an unrelated URL download or a previous Drive revision.
+        version = hashlib.sha256(f"{file_id}:{modified}:{total}".encode()).hexdigest()[:16]
+        tmp = dest.with_name(f"{dest.name}.{version}.drive.part")
         req_body: dict[str, Any] = {"action": "worker_models", "folder": folder, "file_id": file_id}
         if include_all:
             req_body["all"] = True
-        payload = json.dumps(req_body).encode()
+        if modified:
+            req_body["modifiedTime"] = modified
         max_attempts = 4
         for attempt in range(1, max_attempts + 1):
+            offset = tmp.stat().st_size if tmp.exists() and modified else 0
+            if offset >= total:
+                offset = 0
             req = urllib.request.Request(
                 self.api.site_url + "/api/sd",
-                data=payload,
+                data=json.dumps({**req_body, "offset": offset}).encode(),
                 method="POST",
                 headers={
                     "Content-Type": "application/json",
@@ -411,31 +424,44 @@ class GDriveClient:
                     "User-Agent": USER_AGENT,
                 },
             )
-            log(f"Downloading {label} from Google Drive ({file_id}, attempt {attempt}/{max_attempts}) ...")
+            mib = 1024 ** 2
+            state.set(drive_progress=f"正在连接 Google Drive · {label} · 第 {attempt} 次")
+            log(f"Drive {label}: {offset/mib:.1f}/{total/mib:.1f} MiB, attempt {attempt}/{max_attempts}, waiting for response")
             try:
-                with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
-                    total = int(resp.headers.get("Content-Length") or 0)
-                    downloaded = 0
-                    last_report = 0.0
-                    while True:
-                        buf = resp.read(2 * 1024 * 1024)
-                        if not buf:
-                            break
-                        out.write(buf)
-                        downloaded += len(buf)
-                        now = time.time()
-                        if now - last_report >= 2.5:
-                            last_report = now
-                            mb_done = downloaded / (1024 * 1024)
-                            if total > 0:
-                                pct = int(downloaded * 100 / total)
-                                mb_total = total / (1024 * 1024)
-                                state.set(
-                                    status_message=f"正在从 Google Drive 拉取 {label} ({pct}% · {mb_done:.0f}/{mb_total:.0f} MB)"
-                                )
-                            else:
-                                state.set(status_message=f"正在从 Google Drive 拉取 {label} ({mb_done:.0f} MB)")
-                    if total > 0 and downloaded < total:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    if resp.status == 206:
+                        if resp.headers.get("Content-Range") != f"bytes {offset}-{total-1}/{total}":
+                            raise RuntimeError("Drive 续传范围不匹配，已保留原分片")
+                    elif resp.status == 200:
+                        if offset:
+                            log("Drive returned the full model, restarting without appending")
+                        offset = 0
+                    else:
+                        raise RuntimeError(f"Drive HTTP {resp.status}")
+                    mime = resp.headers.get("Content-Type", "").lower()
+                    if "text/html" in mime or "application/json" in mime:
+                        raise RuntimeError(f"Drive 返回了 {mime}，未写入模型")
+                    free = shutil.disk_usage(dest.parent).free
+                    if free < total - offset:
+                        raise RuntimeError(f"模型磁盘空间不足，剩余 {free/mib:.0f} MiB，还需 {(total-offset)/mib:.0f} MiB")
+                    downloaded = offset
+                    start = time.monotonic()
+                    last_report = start - 5
+                    with open(tmp, "ab" if offset else "wb") as out:
+                        while buf := resp.read(1024 * 1024):
+                            if downloaded + len(buf) > total:
+                                raise RuntimeError("Drive 返回数据超过模型大小")
+                            out.write(buf)
+                            downloaded += len(buf)
+                            now = time.monotonic()
+                            if now - last_report >= 5 or downloaded == total:
+                                speed = (downloaded-offset) / mib / max(0.01, now-start)
+                                msg = (f"Drive {downloaded*100/total:.1f}% · {downloaded/mib:.1f}/{total/mib:.1f} MiB"
+                                       f" · {speed:.1f} MiB/s · {label}")
+                                state.set(drive_progress=msg)
+                                log(msg)
+                                last_report = now
+                    if downloaded != total:
                         raise OSError(f"Google Drive 传输中断（{downloaded}/{total} 字节）")
                 break
             except urllib.error.HTTPError as exc:
@@ -444,7 +470,7 @@ class GDriveClient:
                     detail = exc.read(512).decode("utf-8", errors="ignore").strip()
                 except OSError:
                     detail = ""
-                if attempt >= max_attempts:
+                if exc.code in (401, 403, 404, 409, 416) or attempt >= max_attempts:
                     raise RuntimeError(f"{exc}" + (f" ({detail[:160]})" if detail else "")) from exc
                 delay = min(10, 2 * attempt)
                 log(
@@ -459,6 +485,8 @@ class GDriveClient:
                 delay = min(10, 2 * attempt)
                 log(f"Google Drive download interrupted ({exc}), retrying in {delay}s ...")
                 time.sleep(delay)
+            finally:
+                state.set(drive_progress="")
         tmp.replace(dest)
         log(f"Downloaded from Google Drive: {dest} ({dest.stat().st_size / (1024 * 1024):.1f} MB)")
 
@@ -516,6 +544,7 @@ class WorkerState:
         self.loaded_model = ""
         self.tunnel_url = ""
         self.secondary_url = ""
+        self.drive_progress = ""
         self.status_message = "云端 GPU 连接器已启动，正在初始化…"
         self.current_job_id = ""
         self.stop_requested = False
@@ -540,7 +569,7 @@ class WorkerState:
                 "loaded_model": self.loaded_model,
                 "tunnel_url": self.tunnel_url,
                 "secondary_url": self.secondary_url,
-                "status_message": self.status_message,
+                "status_message": self.drive_progress if self.drive_progress and self.status in ("starting", "ready") else self.status_message,
                 "current_job_id": self.current_job_id,
                 "stop_requested": self.stop_requested,
                 "tunnel_requested": self.tunnel_requested,
@@ -874,8 +903,10 @@ class EngineRelay:
                     await relay_session(self, link, client)
             except Exception as exc:  # noqa: BLE001 - reconnect on transport errors
                 if not logged_failure:
+                    status = getattr(exc, "status", None)
+                    detail = f", HTTP {status}" if status else ""
                     log(
-                        f"Worker Relay unavailable ({type(exc).__name__}), "
+                        f"Worker Relay unavailable ({type(exc).__name__}{detail}), "
                         "will fall back to Cloudflare Quick Tunnel if auto mode is enabled"
                     )
                     logged_failure = True
@@ -1411,19 +1442,34 @@ def sync_gdrive_models_to_engine(
         )
     )
 
+    def refresh_catalog(endpoint: str | None) -> None:
+        if kind == "forge" and endpoint:
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/sdapi/v1/{endpoint}", data=b"{}", method="POST")
+                with urllib.request.urlopen(req, timeout=10):
+                    pass
+            except (OSError, HTTPException) as exc:
+                log(f"Forge {endpoint} failed: {exc}")
+        discovered = discover_local_models(kind, port)
+        if any(discovered.values()):
+            state.set(remote_models=discovered)
+
     synced = 0
+    failures = 0
     for key, cache_dir, engine_dir in folder_map:
         if shutdown_event.is_set():
             break
         try:
             items = gdrive.list_files(key, include_all=True)
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+            failures += 1
             log(f"Drive {key} listing skipped: {exc}")
             continue
         if not items:
             continue
         cache_dir.mkdir(parents=True, exist_ok=True)
         engine_dir.mkdir(parents=True, exist_ok=True)
+        before = synced
         for item in items:
             if shutdown_event.is_set():
                 break
@@ -1439,6 +1485,7 @@ def sync_gdrive_models_to_engine(
                 try:
                     gdrive.download_file(fid, cached, state, f"{key}/{name}", folder_name=key, include_all=True)
                 except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+                    failures += 1
                     log(f"Drive download failed for {key}/{name}: {exc}")
                     continue
             try:
@@ -1446,22 +1493,19 @@ def sync_gdrive_models_to_engine(
                     symlink_force(cached, target_link)
                     synced += 1
                     log(f"Linked Drive model into {kind}: {target_link}")
+                    if key == "checkpoints":
+                        # A large collection may take hours. Expose each base model immediately.
+                        refresh_catalog("refresh-checkpoints")
             except OSError as exc:
+                failures += 1
                 log(f"Failed to link {cached} -> {target_link}: {exc}")
+        if synced > before and key != "checkpoints":
+            refresh_catalog({"loras": "refresh-loras", "vae": "refresh-vae"}.get(key))
 
-    if synced > 0:
-        if kind == "forge":
-            for ep in ("/sdapi/v1/refresh-checkpoints", "/sdapi/v1/refresh-loras", "/sdapi/v1/refresh-vae"):
-                try:
-                    req = urllib.request.Request(f"http://127.0.0.1:{port}{ep}", data=b"{}", method="POST")
-                    with urllib.request.urlopen(req, timeout=10):
-                        pass
-                except (OSError, HTTPException):
-                    pass
-        discovered = discover_local_models(kind, port)
-        if any(discovered.values()):
-            state.set(remote_models=discovered)
-        log(f"Synced {synced} model(s) from Google Drive into {kind} ({models_root})")
+    summary = f"Drive 同步结束 · 新链接 {synced} 个模型 · {failures} 项失败"
+    log(f"{summary} ({kind}, {models_root})")
+    if failures:
+        state.set(drive_progress=f"{summary}，请检查连接器终端")
     return synced
 
 
@@ -2262,7 +2306,6 @@ class NativeBackup:
             self.previous = files
 
     def sync(self, final=False):
-        import hashlib
 
         try:
             self.save_settings()

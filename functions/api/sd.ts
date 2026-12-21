@@ -1145,9 +1145,36 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         if (body.file_id) {
           const file = files.find((f) => f.id === body.file_id);
           if (!file) return reject("模型不存在", 404);
-          const upstream = await fetchGDriveFileStream(accessToken, file.id);
+          const offset = body.offset ?? 0;
+          if (
+            typeof offset !== "number" ||
+            !Number.isSafeInteger(offset) ||
+            offset < 0 ||
+            offset >= file.size
+          )
+            return reject("模型大小或下载起点无效", 416);
+          if (body.modifiedTime !== undefined && body.modifiedTime !== file.modifiedTime)
+            return reject("Drive 模型已更新，请重新同步目录", 409);
+          const upstream = await fetchGDriveFileStream(accessToken, file.id, offset);
+          // Only forward a verified suffix. Drive may ignore Range and send a complete file.
+          const partial = upstream.status === 206;
+          const range = `bytes ${offset}-${file.size - 1}/${file.size}`;
+          if (
+            (partial && upstream.headers.get("Content-Range") !== range) ||
+            (!partial && upstream.status !== 200) ||
+            /^(text\/html|application\/json)/i.test(upstream.headers.get("Content-Type") || "")
+          ) {
+            await upstream.body?.cancel();
+            return reject("Google Drive 返回的模型内容或范围不正确", 502);
+          }
           return new Response(upstream.body, {
-            headers: { "Cache-Control": "no-store", "Content-Length": String(file.size) },
+            status: upstream.status,
+            headers: {
+              "Cache-Control": "no-store",
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(file.size - (partial ? offset : 0)),
+              ...(partial ? { "Content-Range": range } : {}),
+            },
           });
         }
         return noStoreJsonResponse({ status: "ok", enabled: true, files });

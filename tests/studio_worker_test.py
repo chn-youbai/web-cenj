@@ -1,6 +1,9 @@
 """Run with python -B tests/studio_worker_test.py. No cloud GPU credentials needed."""
 
 import importlib.util
+import io
+import json
+import tempfile
 import os
 import threading
 import unittest
@@ -69,7 +72,6 @@ class AgentTests(unittest.TestCase):
                     agent.check_image(buf.getvalue())
 
     def test_native_sync(self):
-        import tempfile
 
         from PIL import Image
 
@@ -106,7 +108,6 @@ class AgentTests(unittest.TestCase):
                 self.assertNotIn("WEB_CENJ_WORKER_TOKEN", env)
 
     def test_scheduler_runs_two_jobs_in_parallel(self):
-        import tempfile
 
         jobs = {0: "left", 1: "right"}
         results = []
@@ -163,7 +164,6 @@ class AgentTests(unittest.TestCase):
             upload.assert_not_called()
 
     def test_ensure_forge_python_uses_py310_venv_on_py313(self):
-        import tempfile
 
         state = agent.WorkerState()
         with tempfile.TemporaryDirectory() as tmp:
@@ -250,7 +250,6 @@ class AgentTests(unittest.TestCase):
 
     def test_download_with_progress_resumes_after_broken_pipe_and_mirror_fallback(self):
         import socket
-        import tempfile
 
         payload = b"A" * 1500 + b"B" * 2500
         seen_requests = []
@@ -331,8 +330,82 @@ class AgentTests(unittest.TestCase):
             chosen = agent.pick_free_local_port(busy_port)
             self.assertNotEqual(chosen, busy_port)
 
+    def drive_fixture(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        drive = agent.GDriveClient(agent.ApiClient("https://example.invalid", "mock"))
+        drive.files["checkpoints:all"] = [{"id": "a", "size": 6, "modifiedTime": "v1"}]
+        state = agent.WorkerState()
+        state.set(status="ready", status_message="idle")
+        dest = Path(tmp.name) / "model.safetensors"
+
+        def download():
+            drive.download_file("a", dest, state, "model", "checkpoints", True)
+
+        return state, dest, download
+
+    @staticmethod
+    def drive_response(data, content_range=None):
+        response = io.BytesIO(data)
+        response.status = 206 if content_range else 200
+        response.headers = {"Content-Range": content_range} if content_range else {}
+        return response
+
+    def test_drive_resumes_without_length_and_reports_progress(self):
+        state, dest, download = self.drive_fixture()
+        progress = []
+
+        def observe(message):
+            state.set(status_message="idle")
+            if "MiB/s" in message:
+                progress.append(state.snapshot()["status_message"])
+
+        with (
+            patch.object(agent, "log", side_effect=observe),
+            patch.object(agent.time, "sleep"),
+            patch.object(agent.urllib.request, "urlopen", side_effect=[
+                self.drive_response(b"abc"), self.drive_response(b"def", "bytes 3-5/6")
+            ]) as requests,
+        ):
+            download()
+        self.assertEqual([json.loads(c.args[0].data)["offset"] for c in requests.call_args_list], [0, 3])
+        self.assertEqual(dest.read_bytes(), b"abcdef")
+        self.assertIn("50.0%", progress[0])
+        self.assertEqual(state.snapshot()["status_message"], "idle")
+        self.assertFalse(list(dest.parent.glob("*.part")))
+
+    def test_drive_restart_preserves_partial_and_rejects_wrong_range(self):
+        state, dest, download = self.drive_fixture()
+        with (
+            patch.object(agent.time, "sleep"),
+            patch.object(agent.urllib.request, "urlopen", side_effect=[
+                self.drive_response(b"abc"), self.drive_response(b"wrong", "bytes 1-5/6"),
+                self.drive_response(b"abcdef")
+            ]) as requests,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "范围"):
+                download()
+            self.assertFalse(dest.exists())
+            self.assertEqual(state.snapshot()["status_message"], "idle")
+            download()
+        self.assertEqual(json.loads(requests.call_args.args[0].data)["offset"], 3)
+        self.assertEqual(dest.read_bytes(), b"abcdef")
+
+    def test_drive_rejects_error_page_and_low_space(self):
+        _, dest, download = self.drive_fixture()
+        error_page = self.drive_response(b"<html>")
+        error_page.headers["Content-Type"] = "text/html"
+        with (
+            patch.object(agent.urllib.request, "urlopen", side_effect=[error_page, self.drive_response(b"abcdef")]),
+            patch.object(agent.shutil, "disk_usage", return_value=MagicMock(free=1)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "text/html"):
+                download()
+            with self.assertRaisesRegex(RuntimeError, "空间不足"):
+                download()
+        self.assertFalse(dest.exists())
+
     def test_sync_gdrive_models_to_attached_forge_engine(self):
-        import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -348,6 +421,7 @@ class AgentTests(unittest.TestCase):
                 if folder == "checkpoints":
                     return [{"id": "f1", "name": "civitai_xl.safetensors"}]
                 if folder == "loras":
+                    self.assertTrue(any("refresh-checkpoints" in u for u in refreshed))
                     return [{"id": "f2", "name": "detail.safetensors"}]
                 return []
 

@@ -383,6 +383,7 @@ export async function uploadGDriveMultipart(options: {
 export async function fetchGDriveFileStream(
   accessToken: string,
   fileId: string,
+  offset = 0,
 ): Promise<Response> {
   const resp = await fetch(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media&acknowledgeAbuse=true`,
@@ -390,6 +391,7 @@ export async function fetchGDriveFileStream(
       method: "GET",
       headers: {
         Authorization: `Bearer ${accessToken}`,
+        ...(offset > 0 ? { Range: `bytes=${offset}-` } : {}),
       },
     },
   );
