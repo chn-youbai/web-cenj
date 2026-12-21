@@ -3,7 +3,7 @@
 > **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。独立中转 Worker 需重新执行一次 `npx wrangler deploy -c workers/studio/forge.jsonc` 与 `comfyui.jsonc` 以同步 `redirect: "manual"` 修复。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
 > **上次修复** · 修复 `workers/studio/index.js` 与 `functions/_lib/sd-direct.ts` 在 Cloudflare `workerd` 运行时传 `redirect: "error"` 抛 `1101` 导致 Worker Relay 握手报 `WSServerHandshakeError` 的问题（统一改为 `redirect: "manual"`，并抑制回退 Quick Tunnel 后的重复重连刷屏）；`worker_models` 目录查询在 Google Drive 不可用时优雅降级返回 `enabled: false` 且已接管本机引擎时跳过远程目录查询；`agent.py` 支持 HTTP `Range` 断点续传、`hf-mirror.com` 自动回退与 NexGPU 内部端口（`18188` / `17860`）无损接管。
-> **上次更新** · 2026-12-20，完成 NexGPU 实机连接器加固、Worker Relay `redirect: "manual"` 修复与 `worker_models` 容错降级。
+> **上次更新** · 2026-12-21，在 AI 画室「配置算力」弹窗新增纯前端 **快捷模型下载命令生成器**（支持 Civitai / HuggingFace / 直链，自动生成 NexGPU Forge / ComfyUI 或 Google Colab → Google Drive 断点续传命令，Civitai API Key 仅在本地浏览器拼接、绝不上传服务端）；此前完成 NexGPU 实机连接器加固、Worker Relay `redirect: "manual"` 修复与 `worker_models` 容错降级。
 > **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（16 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >

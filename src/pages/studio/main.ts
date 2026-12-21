@@ -1467,6 +1467,95 @@ function bindEvents(): void {
     showToast(`已选择网盘模型：${chip.dataset.gdriveCkpt}`);
   });
 
+  // 快捷模型下载命令生成器（纯前端本地生成，Token 绝不上传服务端）
+  const buildModelDownloadCommand = (): string => {
+    const rawUrl = byId<HTMLInputElement>("dlModelUrl")?.value.trim() || "";
+    if (!rawUrl) return "";
+    const target = byId<HTMLSelectElement>("dlModelTarget")?.value || "forge";
+    const kind = byId<HTMLSelectElement>("dlModelKind")?.value || "checkpoints";
+    const token = byId<HTMLInputElement>("dlCivitaiToken")?.value.trim() || "";
+    let finalUrl = rawUrl;
+    if (
+      (target === "forge" || target === "comfyui") &&
+      finalUrl.startsWith("https://huggingface.co/")
+    ) {
+      finalUrl = finalUrl.replace("https://huggingface.co/", "https://hf-mirror.com/");
+    }
+    if (token && /civitai\.com/i.test(finalUrl) && !/[?&]token=/i.test(finalUrl)) {
+      finalUrl += `${finalUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+    }
+    const rawName = byId<HTMLInputElement>("dlModelName")?.value.trim() || "";
+    let fileName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    if (!fileName) {
+      const pathPart = (rawUrl.split("?")[0] || "").split("/").pop() || "";
+      fileName =
+        pathPart && /\.(safetensors|ckpt|pt|pth|bin)$/i.test(pathPart)
+          ? pathPart.replace(/[^a-zA-Z0-9._-]/g, "_")
+          : kind === "loras"
+            ? "my_lora.safetensors"
+            : kind === "vae"
+              ? "my_vae.safetensors"
+              : kind === "controlnet"
+                ? "my_controlnet.safetensors"
+                : "my_model.safetensors";
+    }
+    const forgeDirMap: Record<string, string> = {
+      checkpoints: "/workspace/stable-diffusion-webui-forge/models/Stable-diffusion",
+      loras: "/workspace/stable-diffusion-webui-forge/models/Lora",
+      vae: "/workspace/stable-diffusion-webui-forge/models/VAE",
+      controlnet: "/workspace/stable-diffusion-webui-forge/models/ControlNet",
+    };
+    const comfyDir = `/workspace/ComfyUI/models/${kind}`;
+    const colabDir = `/content/drive/MyDrive/web-cenj-studio/models/${kind}`;
+    if (target === "colab") {
+      return [
+        "from google.colab import drive",
+        "drive.mount('/content/drive')",
+        `!mkdir -p "${colabDir}"`,
+        `!curl -L -C - -o "${colabDir}/${fileName}" "${finalUrl}"`,
+      ].join("\n");
+    }
+    const destDir = target === "forge" ? forgeDirMap[kind] || forgeDirMap.checkpoints : comfyDir;
+    return `mkdir -p "${destDir}" && curl -L -C - -o "${destDir}/${fileName}" "${finalUrl}"`;
+  };
+
+  const syncModelDownloadPreview = (): void => {
+    const previewEl = byId<HTMLTextAreaElement>("dlCommandPreview");
+    if (previewEl) {
+      previewEl.value = buildModelDownloadCommand();
+    }
+  };
+
+  for (const id of [
+    "dlModelUrl",
+    "dlModelName",
+    "dlModelTarget",
+    "dlModelKind",
+    "dlCivitaiToken",
+  ]) {
+    byId(id)?.addEventListener("input", syncModelDownloadPreview);
+    byId(id)?.addEventListener("change", syncModelDownloadPreview);
+  }
+  byId("btnCopyModelDlCmd")?.addEventListener("click", async () => {
+    const cmd = buildModelDownloadCommand();
+    if (!cmd) {
+      showToast("请先粘贴模型下载链接");
+      byId<HTMLInputElement>("dlModelUrl")?.focus();
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(cmd);
+      showToast("已复制下载命令，粘贴到终端或 Colab 运行即可", 3200);
+    } catch {
+      const previewEl = byId<HTMLTextAreaElement>("dlCommandPreview");
+      if (previewEl) {
+        previewEl.value = cmd;
+        previewEl.select();
+      }
+      showToast("请手动长按/Ctrl+C 复制预览框内的命令");
+    }
+  });
+
   // 刷新状态
   byId("btnRefreshStatus")?.addEventListener("click", () => {
     showToast("正在刷新算力状态…", 1600);

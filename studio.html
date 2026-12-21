@@ -564,6 +564,47 @@
           </div>
         </div>
 
+        <div class="sd-switches" id="modelDlHelper">
+          <div class="sd-label-row">
+            <strong>快捷模型下载命令（Civitai / HuggingFace）</strong>
+            <button type="button" class="sd-chip" id="btnCopyModelDlCmd">一键复制命令</button>
+          </div>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="dlModelUrl">模型下载链接（支持直链 / HF / Civitai）</label>
+              <input id="dlModelUrl" type="url" class="sd-input sd-mono" placeholder="https://civitai.com/api/download/models/...">
+            </div>
+            <div class="sd-field">
+              <label for="dlModelName">保存文件名（可选，留空自动推断）</label>
+              <input id="dlModelName" type="text" class="sd-input sd-mono" placeholder="my_model.safetensors">
+            </div>
+          </div>
+          <div class="sd-grid-2">
+            <div class="sd-field">
+              <label for="dlModelTarget">下载目标位置</label>
+              <select id="dlModelTarget" class="sd-input">
+                <option value="forge">NexGPU 实例 · SD Forge</option>
+                <option value="comfyui">NexGPU 实例 · ComfyUI</option>
+                <option value="colab">Google Colab → 谷歌网盘</option>
+              </select>
+            </div>
+            <div class="sd-field">
+              <label for="dlModelKind">模型类型</label>
+              <select id="dlModelKind" class="sd-input">
+                <option value="checkpoints">Checkpoint 底模</option>
+                <option value="loras">LoRA</option>
+                <option value="vae">VAE</option>
+                <option value="controlnet">ControlNet</option>
+              </select>
+            </div>
+          </div>
+          <div class="sd-field">
+            <label for="dlCivitaiToken">Civitai API Key（可选，仅本地浏览器拼接，不会上传服务器）</label>
+            <input id="dlCivitaiToken" type="password" class="sd-input sd-mono" autocomplete="off" placeholder="需要登录才能下载的 Civitai 模型可在此填入">
+          </div>
+          <textarea id="dlCommandPreview" class="sd-input sd-mono" rows="3" readonly placeholder="粘贴模型链接后自动生成可复制命令…"></textarea>
+        </div>
+
         <div class="sd-grid-4">
           <div class="sd-field">
             <label for="cfgDefaultWidth">默认宽</label>
