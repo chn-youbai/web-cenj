@@ -384,12 +384,15 @@ export async function fetchGDriveFileStream(
   accessToken: string,
   fileId: string,
 ): Promise<Response> {
-  const resp = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
+  const resp = await fetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media&acknowledgeAbuse=true`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
     },
-  });
+  );
   if (!resp.ok) {
     throw new Error(`从 Google Drive 读取文件失败 (HTTP ${resp.status})`);
   }

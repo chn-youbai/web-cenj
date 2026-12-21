@@ -2,8 +2,8 @@
 
 > **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。独立中转 Worker 需重新执行一次 `npx wrangler deploy -c workers/studio/forge.jsonc` 与 `comfyui.jsonc` 以同步 `redirect: "manual"` 修复。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
-> **上次修复** · AI 画室新增 **接管引擎后后台自动同步 Google Drive 全量模型**（`worker_models` 支持 `all: true`，`agent.py` 就绪后自动探测运行中 Forge / ComfyUI 的 `models/` 目录，将网盘 `checkpoints` / `loras` / `vae` / `controlnet` 拉取软链并自动触发 Forge `/sdapi/v1/refresh-*` 刷新，原生界面即可直接看到网盘模型）；此前已修复 Google Drive 令牌桥写权限触发（`if (false) DriveApp.createFile("", "");`）与 `gdrive_status` 缓存刷新。
-> **上次更新** · 2026-12-21，完成 Google Drive 模型自动同步软链至已接管 NexGPU 引擎、令牌桥读写权限修复与快捷模型下载命令生成器。
+> **上次修复** · 修复 `agent.py` 从 Google Drive 拉取模型因缺失 `User-Agent` 被 Cloudflare WAF 拦截报 `HTTP Error 403` 的问题（补齐 `User-Agent`、`acknowledgeAbuse=true` 与错误正文打印）；修复 `TunnelManager` 在 `cloudflared` 退出时无退避、每 2 秒无限 `Stopping/Starting Cloudflare Quick Tunnel` 刷屏的问题（新增指数退避与 stderr 报错摘要）；此前已上线接管引擎后自动同步 Google Drive 全量模型软链与 `curl -fL` 命令生成器。
+> **上次更新** · 2026-12-21，修复 Google Drive 下载 403 与 Quick Tunnel 异常重启刷屏，完成接管引擎后自动同步 Google Drive 模型。
 > **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（17 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >

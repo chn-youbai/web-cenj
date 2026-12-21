@@ -404,7 +404,12 @@ class GDriveClient:
             req = urllib.request.Request(
                 self.api.site_url + "/api/sd",
                 data=payload,
-                headers={"Content-Type": "application/json", "X-SD-Worker-Token": self.api.token},
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-SD-Worker-Token": self.api.token,
+                    "User-Agent": USER_AGENT,
+                },
             )
             log(f"Downloading {label} from Google Drive ({file_id}, attempt {attempt}/{max_attempts}) ...")
             try:
@@ -433,6 +438,21 @@ class GDriveClient:
                     if total > 0 and downloaded < total:
                         raise OSError(f"Google Drive 传输中断（{downloaded}/{total} 字节）")
                 break
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read(512).decode("utf-8", errors="ignore").strip()
+                except OSError:
+                    detail = ""
+                if attempt >= max_attempts:
+                    raise RuntimeError(f"{exc}" + (f" ({detail[:160]})" if detail else "")) from exc
+                delay = min(10, 2 * attempt)
+                log(
+                    f"Google Drive download interrupted ({exc}"
+                    + (f": {detail[:120]}" if detail else "")
+                    + f"), retrying in {delay}s ..."
+                )
+                time.sleep(delay)
             except (OSError, HTTPException, ValueError) as exc:
                 if attempt >= max_attempts:
                     raise
@@ -921,6 +941,8 @@ class TunnelManager:
         self.gateway_port: int | None = None
         self.key = os.urandom(32).hex()
         self.last_activity = [time.monotonic()]
+        self._fail_streak = 0
+        self._next_retry_at = 0.0
 
     def ensure_binary(self) -> bool:
         if CLOUDFLARED_BIN.exists() and os.access(CLOUDFLARED_BIN, os.X_OK):
@@ -941,10 +963,28 @@ class TunnelManager:
 
     def sync(self, want_open: bool, port: int) -> None:
         if want_open:
-            if self.proc is not None and self.proc.poll() is None and self.target_port == port:
+            if self.proc is not None:
+                if self.proc.poll() is None and self.target_port == port:
+                    return
+                exited_code = self.proc.poll()
+                if exited_code is not None:
+                    self._fail_streak += 1
+                    backoff = min(60.0, 5.0 * (2 ** min(self._fail_streak - 1, 4)))
+                    self._next_retry_at = time.monotonic() + backoff
+                    log(
+                        f"Cloudflare Quick Tunnel exited (code {exited_code}); "
+                        f"retrying in {backoff:.0f}s"
+                    )
+                    self.proc = None
+                    self.target_port = None
+                    self.state.set(**{self.field: ""})
+                    return
+                self.stop()
+            if time.monotonic() < self._next_retry_at:
                 return
-            self.stop()
             if not self.ensure_binary():
+                self._fail_streak += 1
+                self._next_retry_at = time.monotonic() + min(60.0, 10.0 * self._fail_streak)
                 return
             log(f"Starting Cloudflare Quick Tunnel for 127.0.0.1:{port}")
             if self.gateway_port is None:
@@ -953,6 +993,8 @@ class TunnelManager:
                     self.gateway_port = start_gateway(port, self.key, self.last_activity)
                 except (ImportError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     log(f"Tunnel closed because authentication gateway is unavailable: {exc}")
+                    self._fail_streak += 1
+                    self._next_retry_at = time.monotonic() + 30.0
                     return
             self.target_port = port
             self.proc = subprocess.Popen(
@@ -970,6 +1012,8 @@ class TunnelManager:
             )
             threading.Thread(target=self._watch_stderr, args=(self.proc,), daemon=True).start()
         else:
+            self._fail_streak = 0
+            self._next_retry_at = 0.0
             if self.proc is not None:
                 self.stop()
 
@@ -977,27 +1021,37 @@ class TunnelManager:
         pattern = re.compile(r"(https://[a-z0-9-]+\.trycloudflare\.com)", re.IGNORECASE)
         if not proc.stderr:
             return
+        got_url = False
+        last_err = ""
         for line in proc.stderr:
             m = pattern.search(line)
             if m:
                 url = m.group(1)
                 if self.proc is proc:
+                    got_url = True
+                    self._fail_streak = 0
+                    self._next_retry_at = 0.0
                     log("Cloudflare Quick Tunnel ready")
                     self.state.set(**{self.field: f"{url}/_studio#{self.key}"})
+            elif "ERR " in line or "failed" in line.lower() or "429" in line:
+                last_err = line.strip()[:180]
+        if not got_url and last_err:
+            log(f"Quick Tunnel stderr: {last_err}")
         if self.proc is proc:
             self.state.set(**{self.field: ""})
 
     def stop(self) -> None:
         if self.proc is not None:
-            log("Stopping Cloudflare Quick Tunnel")
-            try:
-                self.proc.terminate()
-                self.proc.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
+            if self.proc.poll() is None:
+                log("Stopping Cloudflare Quick Tunnel")
                 try:
-                    self.proc.kill()
-                except OSError as err:
-                    log(f"Tunnel already stopped: {err}")
+                    self.proc.terminate()
+                    self.proc.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        self.proc.kill()
+                    except OSError as err:
+                        log(f"Tunnel already stopped: {err}")
             self.proc = None
             self.target_port = None
         self.state.set(**{self.field: ""})
