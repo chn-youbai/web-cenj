@@ -331,6 +331,70 @@ class AgentTests(unittest.TestCase):
             chosen = agent.pick_free_local_port(busy_port)
             self.assertNotEqual(chosen, busy_port)
 
+    def test_sync_gdrive_models_to_attached_forge_engine(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            forge_models = root / "forge_models"
+            (forge_models / "Stable-diffusion").mkdir(parents=True)
+            cache_root = root / "cache"
+
+            gdrive = MagicMock()
+            gdrive.refresh.return_value = True
+
+            def fake_list(folder, include_all=False):
+                self.assertTrue(include_all)
+                if folder == "checkpoints":
+                    return [{"id": "f1", "name": "civitai_xl.safetensors"}]
+                if folder == "loras":
+                    return [{"id": "f2", "name": "detail.safetensors"}]
+                return []
+
+            def fake_download(fid, dest, state, label, folder_name="", include_all=False):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"weights-" + fid.encode())
+
+            gdrive.list_files.side_effect = fake_list
+            gdrive.download_file.side_effect = fake_download
+
+            refreshed = []
+
+            class DummyResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def fake_urlopen(req, timeout=10):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                refreshed.append(url)
+                return DummyResp()
+
+            state = agent.WorkerState()
+            stop_ev = threading.Event()
+            with (
+                patch.object(agent, "MODELS_DIR", cache_root / "checkpoints"),
+                patch.object(agent, "LORAS_DIR", cache_root / "loras"),
+                patch.object(agent, "VAE_DIR", cache_root / "vae"),
+                patch.object(agent, "CONTROLNET_DIR", cache_root / "controlnet"),
+                patch.object(agent, "detect_engine_models_root", return_value=forge_models),
+                patch.object(agent.urllib.request, "urlopen", side_effect=fake_urlopen),
+                patch.object(
+                    agent,
+                    "discover_local_models",
+                    return_value={"checkpoints": ["civitai_xl.safetensors"], "loras": ["detail"], "controlnet": []},
+                ),
+            ):
+                count = agent.sync_gdrive_models_to_engine(gdrive, "forge", 17860, state, stop_ev)
+
+            self.assertEqual(count, 2)
+            self.assertTrue((forge_models / "Stable-diffusion" / "civitai_xl.safetensors").is_symlink())
+            self.assertTrue((forge_models / "Lora" / "detail.safetensors").is_symlink())
+            self.assertTrue(any("refresh-checkpoints" in u for u in refreshed))
+            self.assertEqual(state.remote_models["checkpoints"], ["civitai_xl.safetensors"])
+
 
 class TunnelTests(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_requires_auth_and_forwards_websocket(self):

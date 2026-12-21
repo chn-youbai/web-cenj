@@ -369,17 +369,36 @@ class GDriveClient:
             log(f"Model catalog unavailable: {exc}")
         return False
 
-    def list_files(self, folder_id: str) -> list[dict[str, Any]]:
-        if folder_id not in self.files:
-            resp = self.api.post_sd({"action": "worker_models", "folder": folder_id})
-            self.files[folder_id] = resp.get("files", [])
-        return self.files[folder_id]
+    def list_files(self, folder_id: str, include_all: bool = False) -> list[dict[str, Any]]:
+        cache_key = f"{folder_id}:all" if include_all else folder_id
+        if cache_key not in self.files:
+            payload: dict[str, Any] = {"action": "worker_models", "folder": folder_id}
+            if include_all:
+                payload["all"] = True
+            resp = self.api.post_sd(payload)
+            self.files[cache_key] = resp.get("files", [])
+        return self.files[cache_key]
 
-    def download_file(self, file_id: str, dest: Path, state: WorkerState, label: str) -> None:
+    def download_file(
+        self,
+        file_id: str,
+        dest: Path,
+        state: WorkerState,
+        label: str,
+        folder_name: str = "",
+        include_all: bool = False,
+    ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".part")
-        folder = next(key for key, files in self.files.items() if any(f["id"] == file_id for f in files))
-        payload = json.dumps({"action": "worker_models", "folder": folder, "file_id": file_id}).encode()
+        folder = folder_name or next(
+            key.split(":", 1)[0]
+            for key, files in self.files.items()
+            if any(f["id"] == file_id for f in files)
+        )
+        req_body: dict[str, Any] = {"action": "worker_models", "folder": folder, "file_id": file_id}
+        if include_all:
+            req_body["all"] = True
+        payload = json.dumps(req_body).encode()
         max_attempts = 4
         for attempt in range(1, max_attempts + 1):
             req = urllib.request.Request(
@@ -1267,6 +1286,129 @@ def sync_gdrive_aux_models(
             log(f"Sync {key} from Google Drive failed: {exc}")
 
     return (loras, vaes, controlnets)
+
+
+def detect_engine_models_root(kind: str, port: int) -> Path | None:
+    """Locate the active Forge or ComfyUI models/ root directory."""
+    if kind == "forge":
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/sdapi/v1/sd-models", timeout=4) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            if isinstance(payload, list):
+                for item in payload:
+                    if isinstance(item, dict) and isinstance(item.get("filename"), str):
+                        p = Path(item["filename"])
+                        if p.parent.parent.is_dir():
+                            return p.parent.parent
+        except (OSError, HTTPException, ValueError, TypeError):
+            pass
+        candidates = (
+            Path("/workspace/stable-diffusion-webui-forge/models"),
+            Path("/workspace/sd-webui-forge/models"),
+            Path("/workspace/stable-diffusion-webui/models"),
+            Path("/opt/workspace-internal/stable-diffusion-webui-forge/models"),
+            Path("/opt/stable-diffusion-webui-forge/models"),
+            FORGE_DIR / "models",
+        )
+    else:
+        candidates = (
+            Path("/workspace/ComfyUI/models"),
+            Path("/opt/workspace-internal/ComfyUI/models"),
+            Path("/opt/ComfyUI/models"),
+            COMFY_DIR / "models",
+        )
+    for cand in candidates:
+        try:
+            if cand.is_dir():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def sync_gdrive_models_to_engine(
+    gdrive: GDriveClient,
+    kind: str,
+    port: int,
+    state: WorkerState,
+    shutdown_event: threading.Event,
+) -> int:
+    """Sync checkpoints/loras/vae/controlnet from Google Drive and symlink into the live engine."""
+    if not gdrive.refresh():
+        return 0
+    models_root = detect_engine_models_root(kind, port)
+    if not models_root:
+        log(f"Skipping Drive model sync: could not locate {kind} models directory")
+        return 0
+
+    folder_map = (
+        (
+            ("checkpoints", MODELS_DIR, models_root / "Stable-diffusion"),
+            ("loras", LORAS_DIR, models_root / "Lora"),
+            ("vae", VAE_DIR, models_root / "VAE"),
+            ("controlnet", CONTROLNET_DIR, models_root / "ControlNet"),
+        )
+        if kind == "forge"
+        else (
+            ("checkpoints", MODELS_DIR, models_root / "checkpoints"),
+            ("loras", LORAS_DIR, models_root / "loras"),
+            ("vae", VAE_DIR, models_root / "vae"),
+            ("controlnet", CONTROLNET_DIR, models_root / "controlnet"),
+        )
+    )
+
+    synced = 0
+    for key, cache_dir, engine_dir in folder_map:
+        if shutdown_event.is_set():
+            break
+        try:
+            items = gdrive.list_files(key, include_all=True)
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+            log(f"Drive {key} listing skipped: {exc}")
+            continue
+        if not items:
+            continue
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        engine_dir.mkdir(parents=True, exist_ok=True)
+        for item in items:
+            if shutdown_event.is_set():
+                break
+            name = str(item.get("name") or "").strip()
+            fid = str(item.get("id") or "").strip()
+            if not fid or Path(name).name != name or not re.search(r"\.(?:safetensors|ckpt)$", name, re.I):
+                continue
+            target_link = engine_dir / name
+            if target_link.exists() and not target_link.is_symlink():
+                continue
+            cached = cache_dir / name
+            if not cached.exists():
+                try:
+                    gdrive.download_file(fid, cached, state, f"{key}/{name}", folder_name=key, include_all=True)
+                except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+                    log(f"Drive download failed for {key}/{name}: {exc}")
+                    continue
+            try:
+                if not target_link.exists() or target_link.resolve() != cached.resolve():
+                    symlink_force(cached, target_link)
+                    synced += 1
+                    log(f"Linked Drive model into {kind}: {target_link}")
+            except OSError as exc:
+                log(f"Failed to link {cached} -> {target_link}: {exc}")
+
+    if synced > 0:
+        if kind == "forge":
+            for ep in ("/sdapi/v1/refresh-checkpoints", "/sdapi/v1/refresh-loras", "/sdapi/v1/refresh-vae"):
+                try:
+                    req = urllib.request.Request(f"http://127.0.0.1:{port}{ep}", data=b"{}", method="POST")
+                    with urllib.request.urlopen(req, timeout=10):
+                        pass
+                except (OSError, HTTPException):
+                    pass
+        discovered = discover_local_models(kind, port)
+        if any(discovered.values()):
+            state.set(remote_models=discovered)
+        log(f"Synced {synced} model(s) from Google Drive into {kind} ({models_root})")
+    return synced
 
 
 def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -2239,6 +2381,12 @@ def main() -> None:
             status_message=f"{label} 已就绪",
         )
         send_heartbeat(api, state)
+        if cfg.get("use_gdrive"):
+            threading.Thread(
+                target=sync_gdrive_models_to_engine,
+                args=(gdrive, plan[0][0], primary_port, state, shutdown_event),
+                daemon=True,
+            ).start()
         last_activity = time.monotonic()
         tunnel_idle_closed = False
         tasks = {}

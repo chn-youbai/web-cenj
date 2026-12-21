@@ -1131,14 +1131,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           body.folder === "loras" || body.folder === "vae" || body.folder === "controlnet"
             ? body.folder
             : "checkpoints";
+        const allowAll = Boolean(body.all);
         const allowedPublic = parseModelLines(config.public_models).map((x) => x.toLowerCase());
         const files = (await listGDriveFolderFiles(accessToken, folders[folder])).filter(
           (f) =>
             /^[^/\\]+\.(?:safetensors|ckpt)$/i.test(f.name) &&
-            (folder === "checkpoints"
-              ? f.name.toLowerCase() === modelSpec.filename.toLowerCase() ||
-                allowedPublic.includes(f.name.toLowerCase())
-              : config.aux_models.split("\n").includes(`${folder}/${f.name}`)),
+            (allowAll ||
+              (folder === "checkpoints"
+                ? f.name.toLowerCase() === modelSpec.filename.toLowerCase() ||
+                  allowedPublic.includes(f.name.toLowerCase())
+                : config.aux_models.split("\n").includes(`${folder}/${f.name}`))),
         );
         if (body.file_id) {
           const file = files.find((f) => f.id === body.file_id);

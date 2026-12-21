@@ -2,9 +2,9 @@
 
 > **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。独立中转 Worker 需重新执行一次 `npx wrangler deploy -c workers/studio/forge.jsonc` 与 `comfyui.jsonc` 以同步 `redirect: "manual"` 修复。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
-> **上次修复** · 修复 Google Drive 令牌桥（`scripts/gdrive_bridge.gs` 与 `src/pages/studio/main.ts`）因仅调用只读方法 `DriveApp.getRootFolder().getId()` 导致 Apps Script 只签发 `drive.readonly` 权限、创建 `controlnet/` 或上传成图报 `Request had insufficient authentication scopes.` 的问题（新增静态写方法引用 `if (false) DriveApp.createFile("", "");` 触发完整 `drive` 读写权限，并在 `gdrive_status` 检测前执行 `clearGDriveCaches()` 清空旧令牌缓存）；此前已修复 Worker Relay `redirect: "manual"`、`worker_models` 容错降级与 `agent.py` 断点续传/内部端口接管。
-> **上次更新** · 2026-12-21，修复 Google Drive 令牌桥读写权限触发与检测缓存刷新，并在 AI 画室「配置算力」弹窗新增纯前端 **快捷模型下载命令生成器**（Civitai / HuggingFace / Colab）。
-> **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（16 个 Python 用例）。
+> **上次修复** · AI 画室新增 **接管引擎后后台自动同步 Google Drive 全量模型**（`worker_models` 支持 `all: true`，`agent.py` 就绪后自动探测运行中 Forge / ComfyUI 的 `models/` 目录，将网盘 `checkpoints` / `loras` / `vae` / `controlnet` 拉取软链并自动触发 Forge `/sdapi/v1/refresh-*` 刷新，原生界面即可直接看到网盘模型）；此前已修复 Google Drive 令牌桥写权限触发（`if (false) DriveApp.createFile("", "");`）与 `gdrive_status` 缓存刷新。
+> **上次更新** · 2026-12-21，完成 Google Drive 模型自动同步软链至已接管 NexGPU 引擎、令牌桥读写权限修复与快捷模型下载命令生成器。
+> **本地验证** · `npm run format && npm run check`（30 个测试文件、166 个用例）+ `tests/studio_worker_test.py`（17 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。**通过 `npm run format && npm run check` 后必须直接 `git commit` 并推送到远端 `main`（除非用户明确要求暂不提交或另开分支）。**
