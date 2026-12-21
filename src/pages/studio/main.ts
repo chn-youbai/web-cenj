@@ -1132,6 +1132,7 @@ function buildAppsScriptSnippet(secret: string): string {
     "      .setMimeType(ContentService.MimeType.JSON);",
     "  }",
     "  DriveApp.getRootFolder().getId();",
+    '  if (false) DriveApp.createFile("", "");',
     "  return ContentService.createTextOutput(JSON.stringify({",
     "    ok: true,",
     "    access_token: ScriptApp.getOAuthToken(),",

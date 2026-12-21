@@ -19,8 +19,9 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "unauthorized" }))
       .setMimeType(ContentService.MimeType.JSON);
   }
-  // 触发 DriveApp 完整读写授权范围
+  // 触发 DriveApp 完整读写授权范围（仅调用 getRootFolder 只会拿到 drive.readonly，需引用写方法触发完整 drive 权限）
   DriveApp.getRootFolder().getId();
+  if (false) DriveApp.createFile("", "");
   return ContentService.createTextOutput(
     JSON.stringify({
       ok: true,

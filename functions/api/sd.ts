@@ -19,6 +19,7 @@ import { ensureGalleryTables, ensureSdTables, readSdSecrets, writeSdSecret } fro
 import type { Env } from "../_lib/env";
 import {
   DEFAULT_GDRIVE_ROOT_FOLDER_ID,
+  clearGDriveCaches,
   ensureGDriveStudioFolders,
   fetchGDriveFileStream,
   getGDriveAccessToken,
@@ -1480,6 +1481,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         );
       }
 
+      clearGDriveCaches();
       const { accessToken } = await getGDriveAccessToken(gdCreds);
       const folders = await ensureGDriveStudioFolders(accessToken, gdCreds.rootFolderId);
       const [checkpoints, loras, vae, controlnet] = await Promise.all([
