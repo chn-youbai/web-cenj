@@ -1513,11 +1513,11 @@ function bindEvents(): void {
         "from google.colab import drive",
         "drive.mount('/content/drive')",
         `!mkdir -p "${colabDir}"`,
-        `!curl -L -C - -o "${colabDir}/${fileName}" "${finalUrl}"`,
+        `!curl -fL -C - -o "${colabDir}/${fileName}" "${finalUrl}"`,
       ].join("\n");
     }
     const destDir = target === "forge" ? forgeDirMap[kind] || forgeDirMap.checkpoints : comfyDir;
-    return `mkdir -p "${destDir}" && curl -L -C - -o "${destDir}/${fileName}" "${finalUrl}"`;
+    return `mkdir -p "${destDir}" && curl -fL -C - -o "${destDir}/${fileName}" "${finalUrl}"`;
   };
 
   const syncModelDownloadPreview = (): void => {
