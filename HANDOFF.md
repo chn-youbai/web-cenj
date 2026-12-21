@@ -1,10 +1,10 @@
 # Web-Cenj 项目交接文档 (`HANDOFF.md`)
 
-> **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。独立中转 Worker 需重新执行一次 `npx wrangler deploy -c workers/studio/forge.jsonc` 与 `comfyui.jsonc` 以同步 `redirect: "manual"` 修复。
+> **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。Forge、ComfyUI 两个独立中转 Worker 已部署 `redirect: "manual"` 修复，线上代码与仓库一致，两个 /_studio 入口均返回 200。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
 > **上次修复** · 修复 `agent.py` 从 Google Drive 拉取模型因缺失 `User-Agent` 被 Cloudflare WAF 拦截报 `HTTP Error 403` 的问题（补齐 `User-Agent`、`acknowledgeAbuse=true` 与错误正文打印）；修复 `TunnelManager` 在 `cloudflared` 退出时无退避、每 2 秒无限 `Stopping/Starting Cloudflare Quick Tunnel` 刷屏的问题（新增指数退避与 stderr 报错摘要）；此前已上线接管引擎后自动同步 Google Drive 全量模型软链与 `curl -fL` 命令生成器。
-> **上次更新** · 2026-12-21，Drive 模型下载增加终端与管理员心跳进度、按版本断点续传、空间和长度检查。接管后每链接一个底模即刷新引擎清单。真实 NexGPU 下载与中转连接待复测。
-> **本地验证** · `npm run format && npm run check`（30 个测试文件、167 个用例）+ `tests/studio_worker_test.py`（20 个 Python 用例）。
+> **上次更新** · 2026-12-21，Drive 模型下载增加终端与管理员心跳进度、按版本断点续传、空间和长度检查。接管后每链接一个底模即刷新引擎清单。NexGPU Forge 已上报两个底模。连接器日志区分已有文件、已有链接、空目录和失败。原生工作台连接待新会话验证。
+> **本地验证** · `npm run format && npm run check`（30 个测试文件、167 个用例）+ `tests/studio_worker_test.py`（21 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
 > **⚠️ 强制同步规范（所有 AI / Agent 必须遵守）**：见 [`AGENTS.md`](./AGENTS.md)。任何接手或修改本仓库的 AI，在动手前必须先通读本文档；每次完成功能改动、结构调整、分支合并或状态变更后，**必须同步更新本 `HANDOFF.md`**（包括分支/提交状态、文件地图、进度审计与避坑指南），严禁只改代码不更新交接文档。**通过 `npm run format && npm run check` 后必须直接 `git commit` 并推送到远端 `main`（除非用户明确要求暂不提交或另开分支）。**
@@ -230,6 +230,8 @@ python scripts/verify_vocab.py
 
 ## 4. 当前开发进度审计（已完成 vs 待收尾）
 
+- **原生中转** · 2026-12-21 更新 cenj-forge 和 cenj-comfyui，保留各自 ENGINE 与 HUB 绑定。入口可访问仅证明引导页面可用，需结合连接器握手和新鲜心跳中的 tunnel_available 判断原生连接。
+
 - **AI 画室（NexGPU 双模式重构完成）** · [前端](./src/pages/studio/main.ts)、[任务接口](./functions/api/sd.ts)、[直连引擎](./functions/_lib/sd-direct.ts)、[工具库](./functions/_lib/studio.ts)、[存储接口](./functions/api/sd-image.ts)、[会话](./functions/_lib/sd-session.ts)、[连接器](./public/studio/agent.py)。已完全移除 Kaggle 唤醒/配额逻辑，支持 `direct` 直连地址（SSRF 防护 + ComfyUI 异步 / Forge 直出 + 可选 Basic/Bearer + 一键测速读取模型）与 `agent` 安全连接器（签发一次性 `sdw_...` 启动命令、自动无损接管本机 ComfyUI/Forge、模型自动发现、保留 Cloudflare Workers 中继与 Quick Tunnel 回退）；管理员专属计费提醒条显示当前模式、在线计时与单价预估。待用户在真实 NexGPU 实例端到端实测。
 - **地平线已修复**：最后一次选车生效，首次下载失败可重试，按每条赛道的最佳圈车型加载幽灵。Chromium 模拟了 458 首次请求失败、GT 请求延迟、458 玩家与 RS 幽灵、暂停切车及回到默认车型后的 URL 更新。
 - **车模返工（第 1 阶段，已完成未经浏览器验证）**：`scripts/build_horizon_cars.py` v3 重建两车——真镂空车窗（`window_trim`/`glass`）、独立轮拱衬筒 `wheel_liners`、三件式后视镜 `mirror_caps/stalks/glass`、四层灯具（`lights_red` 位置灯 / `lights_brake` 刹车灯 / `lamp_lenses` 烟熏灯罩 / 前灯）、分叉锻造与拉力 12 辐轮毂；`scene.ts` 新增 `brakeLightMaterial`、感知抽屉的车库镜头（`garageStageTime`）；`tests/horizon-models.test.ts` 增加 GLB 体积（350KB–1.8MB）、节点与材质校验。**未验证**：游戏内车库/港口截图、手机 390×844 视觉、真实 FPS、连续切车内存、跨车型幽灵/重试回归（沙箱浏览器对 glb 返回 403、软件 WebGL 超时，仅 DOM 测量与单测）。第 2 阶段（潮汐海岸地图返工）未开始，下一步需在真实 GPU 浏览器验证。
@@ -357,6 +359,8 @@ python scripts/verify_vocab.py
 ---
 
 ## 6. 给下一个 Agent 的首步行动指令
+
+连接器就绪后超过 95 秒未上报心跳，需重新签发命令并在原实例执行。检查终端 Cloudflare Worker Relay connected 和画室原生入口，已识别的模型无需重复下载。
 
 AI 画室已重构为 NexGPU / 通用云端 GPU 双模式架构（`direct` 直连地址 + `agent` 安全连接器）。按第 5 节「画室上线与回归」部署站点后，在真实 NexGPU 实例上验证两种模式，测试结束后记得销毁实例停止存储计费。
 

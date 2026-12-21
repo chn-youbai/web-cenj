@@ -1420,6 +1420,7 @@ def sync_gdrive_models_to_engine(
 ) -> int:
     """Sync checkpoints/loras/vae/controlnet from Google Drive and symlink into the live engine."""
     if not gdrive.refresh():
+        log("Drive 同步跳过 · 未获取模型目录，请检查画室的 Drive 配置与授权")
         return 0
     models_root = detect_engine_models_root(kind, port)
     if not models_root:
@@ -1454,6 +1455,7 @@ def sync_gdrive_models_to_engine(
         if any(discovered.values()):
             state.set(remote_models=discovered)
 
+    existing = 0
     synced = 0
     failures = 0
     for key, cache_dir, engine_dir in folder_map:
@@ -1479,6 +1481,8 @@ def sync_gdrive_models_to_engine(
                 continue
             target_link = engine_dir / name
             if target_link.exists() and not target_link.is_symlink():
+                existing += 1
+                log(f"Drive {key}/{name} · 引擎目录已有同名文件，保留原文件")
                 continue
             cached = cache_dir / name
             if not cached.exists():
@@ -1496,13 +1500,21 @@ def sync_gdrive_models_to_engine(
                     if key == "checkpoints":
                         # A large collection may take hours. Expose each base model immediately.
                         refresh_catalog("refresh-checkpoints")
+                else:
+                    existing += 1
+                    log(f"Drive {key}/{name} · 已链接，无需重复下载")
             except OSError as exc:
                 failures += 1
                 log(f"Failed to link {cached} -> {target_link}: {exc}")
         if synced > before and key != "checkpoints":
             refresh_catalog({"loras": "refresh-loras", "vae": "refresh-vae"}.get(key))
 
-    summary = f"Drive 同步结束 · 新链接 {synced} 个模型 · {failures} 项失败"
+    if shutdown_event.is_set():
+        log("Drive 同步已停止")
+        return synced
+    summary = f"Drive 同步结束 · 已有 {existing} 个 · 新链接 {synced} 个 · {failures} 项失败"
+    if not (existing or synced or failures):
+        summary = "Drive 模型目录未找到可同步的 .safetensors 或 .ckpt 文件"
     log(f"{summary} ({kind}, {models_root})")
     if failures:
         state.set(drive_progress=f"{summary}，请检查连接器终端")
@@ -2450,6 +2462,7 @@ def main() -> None:
 
         primary_port = get_engine_port(plan[0][0], 0)
         discovered = discover_local_models(plan[0][0], primary_port)
+        log(f"{plan[0][0].upper()} 已识别 {len(discovered['checkpoints'])} 个底模")
         loaded_name = (
             discovered["checkpoints"][0]
             if attached_count > 0 and discovered.get("checkpoints")

@@ -405,6 +405,36 @@ class AgentTests(unittest.TestCase):
                 download()
         self.assertFalse(dest.exists())
 
+    def test_drive_distinguishes_existing_models_empty_folder_and_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "Stable-diffusion"
+            engine.mkdir()
+            cache = root / "cache"
+            cache.mkdir()
+            (engine / "local.ckpt").write_bytes(b"local")
+            (cache / "cached.ckpt").write_bytes(b"cached")
+            (engine / "cached.ckpt").symlink_to(cache / "cached.ckpt")
+            drive = MagicMock()
+            state = agent.WorkerState()
+            with (
+                patch.object(agent, "MODELS_DIR", cache),
+                patch.object(agent, "detect_engine_models_root", return_value=root),
+                patch.object(agent, "log") as log,
+            ):
+                for items, expected in [
+                    ([{"id": "1", "name": "local.ckpt"}, {"id": "2", "name": "cached.ckpt"}], "已有 2 个"),
+                    ([], "未找到可同步"),
+                    (OSError("offline"), "1 项失败"),
+                ]:
+                    drive.list_files.side_effect = [items, [], [], []]
+                    self.assertEqual(agent.sync_gdrive_models_to_engine(
+                        drive, "forge", 17860, state, threading.Event()
+                    ), 0)
+                    self.assertIn(expected, log.call_args.args[0])
+            drive.download_file.assert_not_called()
+            self.assertEqual((engine / "local.ckpt").read_bytes(), b"local")
+
     def test_sync_gdrive_models_to_attached_forge_engine(self):
 
         with tempfile.TemporaryDirectory() as tmp:
