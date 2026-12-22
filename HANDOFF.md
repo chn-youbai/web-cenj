@@ -3,7 +3,7 @@
 > **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。Forge、ComfyUI 两个独立中转 Worker 已部署 `redirect: "manual"` 修复，线上代码与仓库一致，两个 /_studio 入口均返回 200。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
 > **上次修复** · 修复 `agent.py` 从 Google Drive 拉取模型因缺失 `User-Agent` 被 Cloudflare WAF 拦截报 `HTTP Error 403` 的问题（补齐 `User-Agent`、`acknowledgeAbuse=true` 与错误正文打印）；修复 `TunnelManager` 在 `cloudflared` 退出时无退避、每 2 秒无限 `Stopping/Starting Cloudflare Quick Tunnel` 刷屏的问题（新增指数退避与 stderr 报错摘要）；此前已上线接管引擎后自动同步 Google Drive 全量模型软链与 `curl -fL` 命令生成器。
-> **上次更新** · 2026-12-21，Drive 模型下载增加终端与管理员心跳进度、按版本断点续传、空间和长度检查。接管后每链接一个底模即刷新引擎清单。NexGPU Forge 已上报两个底模。连接器日志区分已有文件、已有链接、空目录和失败。原生工作台连接待新会话验证。
+> **上次更新** · 2026-12-22，在 `/key`（`key.html`、`src/pages/key/main.ts`）与订阅后端（`functions/api/subscription.ts`、`sub.ts`、`sub-links.ts`）接入「八戒」机场：支持官网面板域名 + 邮箱密码登录同步、统一免密永久直链 `/api/sub?type=bajie` 与临时分享链接；此前完成 AI 画室 Drive 模型下载进度/断点续传/空目录日志区分。
 > **本地验证** · `npm run format && npm run check`（30 个测试文件、167 个用例）+ `tests/studio_worker_test.py`（21 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
@@ -204,9 +204,9 @@ npm run format && npm run check
 | `/api/pan-clips` | `GET`, `POST`, `DELETE` | 公开查看与发布；私密/删除需 `ADMIN_PASSWORD` | 网盘临时共享剪切板：文本/代码/粘贴截图（D1 存储），支持有效期自动清理、阅后即焚一次性提取与管理员私密管理 |
 | `/api/pan-file` | `GET`, `HEAD` | 公开免密；私密需读取和私密权限 | 网盘文件分级流式下载/在线预览（支持 D1 分块流、GitHub 分片零内存流式拼接与 `Range` 断点续传） |
 | `/api/download` | `GET`, `HEAD` | 公开 | 历史预置安装包边缘流式直链下载（向后兼容保留） |
-| `/api/subscription` | `GET`, `POST` | 路由未校验访问密码 | 机场流量查询（D1 缓存 24 小时自动刷新）、VPN07 刷新、美区 Apple ID 凭证下发 |
-| `/api/sub` | `GET`, `HEAD` | 永久直链 / `?token=tmp_...` | 多客户端订阅下发：支持 Clash YAML、`v2rayN`（自动识别 UA 或 `?format=v2ray` 返回原生节点列表），支持永久直链（`?type=djjc\|vpn07`）与限时/限次/可吊销的临时私人链接（`?token=...`），并在 [`key.html`](./key.html) 内置本地 SVG/PNG 订阅二维码生成 |
-| `/api/sub-links` | `GET`, `POST`, `PATCH`, `DELETE` | 路由未校验访问密码 | 临时私人订阅链接生成、状态查询、吊销与删除 |
+| `/api/subscription` | `GET`, `POST` | 路由未校验访问密码 | 机场流量查询（D1 缓存 24 小时自动刷新）、VPN07 与八戒 V2Board 账号登录刷新、美区 Apple ID 凭证下发 |
+| `/api/sub` | `GET`, `HEAD` | 永久直链 / `?token=tmp_...` | 多客户端订阅下发：支持 Clash YAML、`v2rayN`（自动识别 UA 或 `?format=v2ray` 返回原生节点列表），支持永久直链（`?type=djjc\|vpn07\|bajie`）与限时/限次/可吊销的临时私人链接（`?token=...`），并在 [`key.html`](./key.html) 内置本地 SVG/PNG 订阅二维码生成 |
+| `/api/sub-links` | `GET`, `POST`, `PATCH`, `DELETE` | 路由未校验访问密码 | 临时私人订阅链接生成（支持 `djjc` / `vpn07` / `bajie`）、状态查询、吊销与删除 |
 | `/api/voxel` | `GET`, `POST`, `PATCH`, `DELETE` | 浏览/建造/新建世界公开；锁定/重置/删除需 `ADMIN_PASSWORD` | 方块世界公共沙盒 D1 增量方块同步（单次 ≤ 100 块、单调 `revision` + `epoch` 重置检测、自动预置 `public-oasis`） |
 | `/api/game-records` | `GET`, `POST` | 公开（匿名静默刷新） | 游乐场小游戏（`2048` 最高分、`puzzle` / `memory` 最少步数）全站共享 D1 云端纪录读写 |
 | `/api/sign` | `GET`, `POST`, `PATCH` | 全站浏览/书写/擦除公开；锁定/清空需 `ADMIN_PASSWORD` | 签名展板共享无限矢量画布 D1 增量同步（单次 ≤ 50 笔 `put/delete`、墓碑 `deletedIds` 同步、只读锁定与 `epoch` 清空重置） |
@@ -215,7 +215,7 @@ npm run format && npm run check
 | `/api/sd-image` | `GET`, `HEAD`, `POST` | 私密图片只允许管理员访问，上传需 Worker 身份和有效的 `X-SD-Lease` | Drive 优先，D1 分块回退，读取禁止缓存 |
 | `/api/*` | `*` | - | `[[catchall]].ts` 返回规范 404 JSON |
 
-八戒永久中继使用 `/api/sub?type=bajie&key=<独立中继密钥>`。D1 的 `private_sub_sources` 保存上游 URL 和中继密钥，`id` 为 `bajie`。表尚未配置或密钥错误时拒绝访问。上游使用八戒官方面板域名的 HTTPS 接口。Cloudflare Fetch 使用 `redirect: "manual"`，将重定向视为失败，并设置 10 秒超时。八戒会把有效订阅标为 `text/html`，中继按正文识别 Clash YAML 或 v2ray 节点列表，再使用正确的 MIME 返回。鉴权通过后，失败响应只通过 `X-Sub-Upstream-Status`、`X-Sub-Upstream-Type` 和 `X-Sub-Upstream-Redirect` 暴露上游状态、MIME 类型及跳转类别。EdgeOne 上使用 `format=v2ray` 显式选择 v2ray 格式。
+八戒永久中继已与 `djjc` / `vpn07` 统一为 `/api/sub?type=bajie`（同时支持 `/key` 临时链接与二维码）。在 `/key` 绑定「官网 HTTPS 面板域名 + 邮箱 + 密码」后保存至 D1 `clash_control`（`bajie_credentials` / `bajie_sub`，兼容旧表 `private_sub_sources` 与可选环境变量 `BAJIE_DOMAIN`/`BAJIE_EMAIL`/`BAJIE_PASSWORD`）。Cloudflare Fetch 使用 `redirect: "manual"`，将重定向视为失败，并设置 10 秒超时；八戒若将有效订阅标为 `text/html`，中继按正文识别 Clash YAML 或 v2ray 节点列表并返回正确 MIME。EdgeOne 上使用 `format=v2ray` 显式选择 v2ray 格式。
 
 ### D1 数据库初始化与词库脚本（[`data/schema.sql`](./data/schema.sql)）
 D1 核心表：`textbook_words`、`word_derivatives`、`site_stats`、`videos`、`clash_control`、`recite_sync`、`guestbook_messages`，以及按需幂等自动创建的网盘表（`pan_files`、`pan_blobs`、`pan_folders`、`pan_api_keys`、`pan_meta`、`pan_clips` via [`ensurePanTables`](./functions/_lib/db.ts) & [`ensurePanClipsTable`](./functions/_lib/db.ts)）、画廊媒体表（`media_items`、`media_blobs`、`media_thumbs`、`media_meta` via [`ensureGalleryTables`](./functions/_lib/db.ts)）、临时订阅链接表 `sub_temp_links`（[`ensureSubLinksTable`](./functions/_lib/db.ts)）、外卖账本表 `takeout_ledger`（[`ensureTakeoutTable`](./functions/_lib/db.ts)）、方块世界公共沙盒表 `voxel_worlds` / `voxel_blocks`（[`ensureVoxelTables`](./functions/_lib/db.ts)）、游乐场小游戏纪录表 `game_records`（[`ensureGameRecordsTable`](./functions/_lib/db.ts)）、签名展板表 `sign_board_meta` / `sign_strokes`（[`ensureSignTables`](./functions/_lib/db.ts)）、地平线排行榜表 `horizon_scores`（[`ensureHorizonTables`](./functions/_lib/db.ts)）与 AI 画室表（`sd_config`、`sd_worker`、`sd_jobs`、`sd_image_blobs` via [`ensureSdTables`](./functions/_lib/db.ts)）。初始化与词库维护命令：

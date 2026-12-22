@@ -85,7 +85,7 @@ export interface UploadAssetResponse {
 }
 
 /* ---------- 资源网盘与订阅 (/api/subscription, /api/sub) ---------- */
-export type AirportType = "djjc" | "vpn07";
+export type AirportType = "djjc" | "vpn07" | "bajie";
 
 export interface SubscriptionTraffic {
   used: string;
@@ -104,6 +104,7 @@ export interface SubscriptionResponse {
   airport_type?: AirportType;
   airport_name?: string;
   plan_name?: string;
+  panel_domain?: string;
   subscribe_url?: string;
   relay_url?: string;
   traffic?: SubscriptionTraffic;

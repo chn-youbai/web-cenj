@@ -262,14 +262,25 @@ describe("functions /api/sub-links and /api/sub temporary links", () => {
   });
 });
 
-it("requires a private Bajie key and validates subscriptions mislabeled as HTML", async () => {
+it("relays Bajie via /api/sub?type=bajie and validates subscriptions mislabeled as HTML", async () => {
   const { vi } = await import("vitest");
-  const key = "a".repeat(48);
   const upstreamUrl = "https://example.net/sub";
   const db = {
-    prepare() {
+    prepare(sql: string) {
       return {
-        bind: () => ({ first: async () => ({ upstream_url: upstreamUrl, relay_key: key }) }),
+        bind() {
+          return {
+            first: async () => {
+              if (sql.includes("FROM clash_control")) {
+                return {
+                  payload: JSON.stringify({ subscribe_url: upstreamUrl }),
+                  updated_at: "2026-12-21T00:00:00Z",
+                };
+              }
+              return null;
+            },
+          };
+        },
       };
     },
   } as unknown as D1Database;
@@ -288,10 +299,7 @@ it("requires a private Bajie key and validates subscriptions mislabeled as HTML"
     .mockResolvedValueOnce(mislabeled("proxies: []"))
     .mockResolvedValueOnce(mislabeled("<html><body>Login</body></html>"));
   try {
-    expect((await route("")).status).toBe(403);
-    expect((await route(`&key=${"b".repeat(48)}`)).status).toBe(403);
-    expect(fetcher).not.toHaveBeenCalled();
-    const res = await route(`&key=${key}&format=v2ray`);
+    const res = await route("&format=v2ray");
     expect(fetcher).toHaveBeenCalledWith(
       upstreamUrl,
       expect.objectContaining({ redirect: "manual" }),
@@ -301,20 +309,36 @@ it("requires a private Bajie key and validates subscriptions mislabeled as HTML"
     expect(res.headers.get("Content-Type")).toContain("text/plain");
     expect(await res.text()).toBe(nodeList);
 
-    const clash = await route(`&key=${key}`);
+    const clash = await route("");
     expect(clash.status).toBe(200);
     expect(clash.headers.get("Content-Type")).toContain("text/yaml");
     expect(await clash.text()).toBe("proxies: []");
 
-    const head = await route(`&key=${key}`, "HEAD");
+    const head = await route("", "HEAD");
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
 
-    const loginPage = await route(`&key=${key}`);
+    const loginPage = await route("");
     expect(loginPage.status).toBe(502);
     expect(loginPage.headers.get("X-Sub-Upstream-Status")).toBe("200");
     expect(loginPage.headers.get("X-Sub-Upstream-Type")).toBe("text/html");
     expect(await loginPage.text()).not.toContain("Login");
+
+    // Temp link supports bajie airport
+    const tempDb = createMockSubDb();
+    const createBajieTemp = await postSubLinks(
+      makeCtx(
+        new Request("https://example.com/api/sub-links", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ airport: "bajie", label: "八戒临时", ttlMinutes: 60, maxUses: 2 }),
+        }),
+        { DB: tempDb },
+      ).ctx,
+    );
+    expect(createBajieTemp.status).toBe(201);
+    const createdBajie = (await createBajieTemp.json()) as { link: TempSubLinkItem };
+    expect(createdBajie.link.airport).toBe("bajie");
   } finally {
     fetcher.mockRestore();
   }

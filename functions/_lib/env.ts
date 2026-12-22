@@ -15,6 +15,9 @@ export interface Env {
   DJJC_TOKEN?: string;
   VPN07_EMAIL?: string;
   VPN07_PASSWORD?: string;
+  BAJIE_DOMAIN?: string;
+  BAJIE_EMAIL?: string;
+  BAJIE_PASSWORD?: string;
   APPLE_ID_EMAIL?: string;
   APPLE_ID_PASSWORD?: string;
   GITHUB_MEDIA_TOKEN?: string;

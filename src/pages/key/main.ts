@@ -13,9 +13,16 @@ import QRCode from "qrcode";
 
 initAppShell({ activePage: "key" });
 
+const AIRPORT_LABELS: Record<AirportType, string> = {
+  djjc: "顶级机场",
+  vpn07: "VPN07",
+  bajie: "八戒",
+};
+
 const state = {
   currentAirport: "djjc" as AirportType,
-  rawUrls: { djjc: "", vpn07: "" } as Record<AirportType, string>,
+  rawUrls: { djjc: "", vpn07: "", bajie: "" } as Record<AirportType, string>,
+  bajieDomain: "",
   appleId: null as AppleIdGuideCredentials | null,
   tempLinks: [] as TempSubLinkItem[],
   qrTitle: "订阅二维码",
@@ -77,7 +84,7 @@ function renderTempLinks(): void {
     .map((item) => {
       const fullUrl = tempUrlFor(item.token);
       const isDead = item.status !== "active";
-      const airportLabel = item.airport === "vpn07" ? "VPN07" : "顶级机场";
+      const airportLabel = AIRPORT_LABELS[item.airport] || "顶级机场";
       const usesText = item.max_uses
         ? `${item.used_count} / ${item.max_uses} 次`
         : `已用 ${item.used_count} 次（不限）`;
@@ -135,6 +142,9 @@ async function fetchSubscription(airport: AirportType, forceRefresh = false): Pr
     if (data.subscribe_url) {
       state.rawUrls[airport] = data.subscribe_url;
     }
+    if (airport === "bajie" && data.panel_domain) {
+      state.bajieDomain = data.panel_domain;
+    }
     if (planEl)
       planEl.textContent = data.plan_name || (data.need_credentials ? "需绑定账号" : "--");
     if (remEl) remEl.textContent = data.traffic?.remaining || "--";
@@ -169,6 +179,7 @@ function switchAirport(airport: AirportType): void {
   state.currentAirport = airport;
   optById("tabDjjc")?.classList.toggle("active", airport === "djjc");
   optById("tabVpn07")?.classList.toggle("active", airport === "vpn07");
+  optById("tabBajie")?.classList.toggle("active", airport === "bajie");
   void fetchSubscription(airport, false);
 }
 
@@ -176,12 +187,24 @@ function openBindModal(): void {
   const modal = optById("bindModal");
   const djjcBox = optById("formDjjc");
   const vpnBox = optById("formVpn07");
+  const bajieBox = optById("formBajie");
   const titleEl = optById("bindModalTitle");
   if (djjcBox) djjcBox.hidden = state.currentAirport !== "djjc";
   if (vpnBox) vpnBox.hidden = state.currentAirport !== "vpn07";
+  if (bajieBox) bajieBox.hidden = state.currentAirport !== "bajie";
+  if (state.currentAirport === "bajie" && state.bajieDomain) {
+    const domainInput = optById<HTMLInputElement>("bindBajieDomain");
+    if (domainInput && !domainInput.value) {
+      domainInput.value = state.bajieDomain;
+    }
+  }
   if (titleEl) {
     titleEl.textContent =
-      state.currentAirport === "djjc" ? "绑定顶级机场 Token" : "绑定 VPN07 登录凭据";
+      state.currentAirport === "djjc"
+        ? "绑定顶级机场 Token"
+        : state.currentAirport === "bajie"
+          ? "绑定八戒登录凭据"
+          : "绑定 VPN07 登录凭据";
   }
   if (modal) modal.hidden = false;
 }
@@ -242,6 +265,7 @@ function closeQrModal(): void {
 function bindEvents(): void {
   optById("tabDjjc")?.addEventListener("click", () => switchAirport("djjc"));
   optById("tabVpn07")?.addEventListener("click", () => switchAirport("vpn07"));
+  optById("tabBajie")?.addEventListener("click", () => switchAirport("bajie"));
 
   optById("btnCopyPermUrl")?.addEventListener("click", () => {
     void copyToClipboard(permanentUrlFor(state.currentAirport)).then((ok) => {
@@ -250,7 +274,7 @@ function bindEvents(): void {
   });
 
   optById("btnQrPermUrl")?.addEventListener("click", () => {
-    const label = state.currentAirport === "vpn07" ? "VPN07 订阅二维码" : "顶级机场 订阅二维码";
+    const label = `${AIRPORT_LABELS[state.currentAirport]} 订阅二维码`;
     openQrModal(label, permanentUrlFor(state.currentAirport));
   });
 
@@ -440,12 +464,20 @@ function bindEvents(): void {
               action: "set_djjc_token",
               token: (optById<HTMLInputElement>("bindDjjcToken")?.value || "").trim(),
             }
-          : {
-              type: "vpn07",
-              action: "set_credentials",
-              email: (optById<HTMLInputElement>("bindVpnEmail")?.value || "").trim(),
-              vpn_password: optById<HTMLInputElement>("bindVpnPwd")?.value || "",
-            };
+          : state.currentAirport === "bajie"
+            ? {
+                type: "bajie",
+                action: "set_bajie_credentials",
+                domain: (optById<HTMLInputElement>("bindBajieDomain")?.value || "").trim(),
+                email: (optById<HTMLInputElement>("bindBajieEmail")?.value || "").trim(),
+                bajie_password: optById<HTMLInputElement>("bindBajiePwd")?.value || "",
+              }
+            : {
+                type: "vpn07",
+                action: "set_credentials",
+                email: (optById<HTMLInputElement>("bindVpnEmail")?.value || "").trim(),
+                vpn_password: optById<HTMLInputElement>("bindVpnPwd")?.value || "",
+              };
 
       const resp = await fetch("/api/subscription", {
         method: "POST",

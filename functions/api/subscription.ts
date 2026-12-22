@@ -84,6 +84,44 @@ async function getVpn07Credentials(env: Env): Promise<{ email: string; password:
   return { email, password };
 }
 
+function normalizePanelOrigin(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return "";
+    return parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
+async function getBajieCredentials(
+  env: Env,
+): Promise<{ domain: string; email: string; password: string }> {
+  let domain = normalizePanelOrigin(getEnvString(env, "BAJIE_DOMAIN"));
+  let email = getEnvString(env, "BAJIE_EMAIL");
+  let password = getEnvString(env, "BAJIE_PASSWORD");
+
+  if ((!domain || !email || !password) && env.DB) {
+    const cached = await getClashPayloadJson<{
+      domain?: string;
+      email?: string;
+      password?: string;
+    }>(env.DB, "bajie_credentials");
+    if (cached?.data.domain && !domain) {
+      domain = normalizePanelOrigin(cached.data.domain);
+    }
+    if (cached?.data.email && cached?.data.password && (!email || !password)) {
+      email = cached.data.email;
+      password = cached.data.password;
+    }
+  }
+
+  return { domain, email, password };
+}
+
 interface Vpn07LoginResp {
   message?: string;
   data?: {
@@ -96,6 +134,7 @@ interface Vpn07SubResp {
   message?: string;
   data?: {
     subscribe_url?: string;
+    token?: string;
     transfer_enable?: number;
     u?: number;
     d?: number;
@@ -246,6 +285,102 @@ async function fetchFromDjjc(token: string): Promise<SubscriptionResponse> {
   };
 }
 
+async function fetchFromBajie(
+  panelOrigin: string,
+  email: string,
+  password: string,
+): Promise<SubscriptionResponse> {
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+  const loginRes = await fetch(`${panelOrigin}/api/v1/passport/auth/login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": ua,
+    },
+    body: JSON.stringify({ email, password }),
+  });
+
+  const loginJson = (await loginRes.json().catch(() => ({}))) as Vpn07LoginResp;
+  if (!loginRes.ok || !loginJson?.data) {
+    throw new Error(loginJson?.message || `登录失败 (HTTP ${loginRes.status})`);
+  }
+
+  const token = loginJson.data.auth_data || loginJson.data.token;
+  if (!token) {
+    throw new Error("登录成功但未返回有效认证 Token");
+  }
+
+  const authHeaders = {
+    "User-Agent": ua,
+    Authorization: token,
+  };
+
+  const [subRes, infoRes] = await Promise.all([
+    fetch(`${panelOrigin}/api/v1/user/getSubscribe`, { headers: authHeaders })
+      .then((r) => r.json() as Promise<Vpn07SubResp>)
+      .catch(() => null),
+    fetch(`${panelOrigin}/api/v1/user/info`, { headers: authHeaders })
+      .then((r) => r.json() as Promise<Vpn07SubResp>)
+      .catch(() => null),
+  ]);
+
+  let subUrl = subRes?.data?.subscribe_url;
+  const subToken = subRes?.data?.token || loginJson.data.token;
+  if (!subUrl && subToken) {
+    subUrl = `${panelOrigin}/api/v1/client/subscribe?token=${encodeURIComponent(subToken)}`;
+  }
+
+  if (!subUrl) {
+    throw new Error(subRes?.message || "未能获取到八戒订阅直链");
+  }
+
+  const info = { ...(infoRes?.data || {}), ...(subRes?.data || {}) };
+  let transferEnable = info.transfer_enable || 0;
+  let used = (info.u || 0) + (info.d || 0);
+  let remaining = Math.max(0, transferEnable - used);
+  let expiredAt = info.expired_at || 0;
+
+  try {
+    const headRes = await fetch(subUrl, {
+      method: "HEAD",
+      headers: { "User-Agent": "ClashMetaForAndroid/v2.11.36" },
+    });
+    const parts = parseUserInfoHeader(headRes.headers.get("subscription-userinfo"));
+    if (parts.total && parts.total > 0) transferEnable = parts.total;
+    if (parts.upload !== undefined && parts.download !== undefined) {
+      used = parts.upload + parts.download;
+      remaining = Math.max(0, transferEnable - used);
+    }
+    if (parts.expire) expiredAt = parts.expire;
+  } catch (err) {
+    console.warn("读取八戒 subscription-userinfo 标头失败:", err);
+  }
+
+  return {
+    success: true,
+    airport_type: "bajie",
+    airport_name: "八戒",
+    panel_domain: panelOrigin,
+    subscribe_url: subUrl,
+    relay_url: "/api/sub?type=bajie",
+    plan_name:
+      info.plan_name || info.plan?.name || (transferEnable > 0 ? "八戒正式套餐" : "已订阅套餐"),
+    expired_at: expiredAt,
+    expired_date_str: formatDate(expiredAt),
+    traffic: {
+      total: formatBytes(transferEnable),
+      used: formatBytes(used),
+      remaining: formatBytes(remaining),
+      percent: transferEnable > 0 ? Math.min(100, Math.round((used / transferEnable) * 100)) : 0,
+    },
+    reset_day: info.reset_day || null,
+    account_email: email,
+    synced_at: Date.now(),
+  };
+}
+
 interface SubscriptionPostBody extends Record<string, unknown> {
   pwd?: string;
   password?: string;
@@ -253,9 +388,11 @@ interface SubscriptionPostBody extends Record<string, unknown> {
   action?: string;
   refresh?: boolean;
   token?: string;
+  domain?: string;
   email?: string;
   vpn_password?: string;
   vpnPassword?: string;
+  bajie_password?: string;
   password_val?: string;
 }
 
@@ -350,6 +487,115 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         from_cache: false,
         apple_id: appleId,
         warning: `实时探活超时: ${getErrorMessage(err)}`,
+      });
+    }
+  }
+
+  if (airportType === "bajie") {
+    if (action === "set_bajie_credentials" || action === "set_credentials") {
+      const newDomain = normalizePanelOrigin(
+        String(body.domain || url.searchParams.get("domain") || ""),
+      );
+      const newEmail = (body.email || url.searchParams.get("email") || "").trim();
+      const newPassword = String(
+        body.bajie_password || body.vpn_password || body.vpnPassword || body.password_val || "",
+      ).trim();
+      if (!newDomain) {
+        return jsonResponse(
+          { success: false, message: "请输入有效的 HTTPS 官网面板地址（如 https://...）" },
+          400,
+        );
+      }
+      if (!newEmail || !newPassword) {
+        return jsonResponse({ success: false, message: "邮箱和密码不能为空" }, 400);
+      }
+
+      try {
+        await setClashPayloadJson(env.DB, "bajie_credentials", {
+          domain: newDomain,
+          email: newEmail,
+          password: newPassword,
+        });
+      } catch (err) {
+        return jsonResponse(
+          { success: false, message: `数据库写入凭证失败: ${getErrorMessage(err)}` },
+          500,
+        );
+      }
+
+      return jsonResponse({ success: true, message: "八戒账号凭证已安全保存到云端" });
+    }
+
+    if (!forceRefresh && env.DB) {
+      const cached = await getClashPayloadJson<SubscriptionResponse>(env.DB, "bajie_sub");
+      if (cached && isSubCacheFresh(cached)) {
+        return jsonResponse({
+          ...cached.data,
+          apple_id: appleId,
+          from_cache: true,
+          cached_at: cached.updatedAt,
+        });
+      }
+    }
+
+    const creds = await getBajieCredentials(env);
+    if (!creds.domain || !creds.email || !creds.password) {
+      return jsonResponse({
+        success: true,
+        airport_type: "bajie",
+        airport_name: "八戒",
+        panel_domain: creds.domain,
+        subscribe_url: "",
+        relay_url: "/api/sub?type=bajie",
+        plan_name: "未配置账号凭证",
+        expired_at: 0,
+        expired_date_str: "--",
+        traffic: { total: "--", used: "--", remaining: "--", percent: 0 },
+        need_credentials: true,
+        from_cache: false,
+        apple_id: appleId,
+        message: "未配置八戒账号凭证，请点击“绑定账号凭据”填写官网面板域名与邮箱密码。",
+      });
+    }
+
+    try {
+      const data = await fetchFromBajie(creds.domain, creds.email, creds.password);
+      if (env.DB) {
+        try {
+          await setClashPayloadJson(env.DB, "bajie_sub", data);
+        } catch (err) {
+          console.error("D1 写入八戒缓存失败:", err);
+        }
+      }
+      return jsonResponse({ ...data, apple_id: appleId, from_cache: false });
+    } catch (err) {
+      console.error("拉取八戒失败:", err);
+
+      if (env.DB) {
+        const cached = await getClashPayloadJson<SubscriptionResponse>(env.DB, "bajie_sub");
+        if (cached) {
+          return jsonResponse({
+            ...cached.data,
+            apple_id: appleId,
+            from_cache: true,
+            warning: `官方刷新失败: ${getErrorMessage(err)}，已降级展示历史缓存`,
+          });
+        }
+      }
+
+      return jsonResponse({
+        success: true,
+        airport_type: "bajie",
+        airport_name: "八戒",
+        panel_domain: creds.domain,
+        subscribe_url: "",
+        relay_url: "/api/sub?type=bajie",
+        plan_name: "官网连接超时",
+        expired_date_str: "--",
+        traffic: { total: "--", used: "--", remaining: "--", percent: 0 },
+        from_cache: false,
+        apple_id: appleId,
+        warning: `连接八戒失败: ${getErrorMessage(err)}`,
       });
     }
   }

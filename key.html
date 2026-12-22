@@ -36,6 +36,7 @@
           <div class="key-airport-tabs" role="group" aria-label="机场选择">
             <button type="button" class="key-seg-btn active" id="tabDjjc">顶级机场</button>
             <button type="button" class="key-seg-btn" id="tabVpn07">VPN07</button>
+            <button type="button" class="key-seg-btn" id="tabBajie">八戒</button>
           </div>
         </div>
 
@@ -87,6 +88,7 @@
             <select id="tempAirportSelect" class="key-select">
               <option value="djjc">顶级机场</option>
               <option value="vpn07">VPN07</option>
+              <option value="bajie">八戒</option>
             </select>
           </label>
           <label class="key-field">
@@ -162,6 +164,11 @@
         <div id="formVpn07" hidden>
           <input type="text" id="bindVpnEmail" class="key-input" placeholder="输入 VPN07 登录邮箱" autocomplete="off">
           <input type="password" id="bindVpnPwd" class="key-input" placeholder="输入 VPN07 登录密码" autocomplete="off">
+        </div>
+        <div id="formBajie" hidden>
+          <input type="url" id="bindBajieDomain" class="key-input" placeholder="输入八戒官网面板地址（如 https://...）" autocomplete="off">
+          <input type="text" id="bindBajieEmail" class="key-input" placeholder="输入八戒登录邮箱" autocomplete="off">
+          <input type="password" id="bindBajiePwd" class="key-input" placeholder="输入八戒登录密码" autocomplete="off">
         </div>
         <div class="key-modal-actions">
           <button type="button" class="key-btn key-btn-ghost" id="btnCancelBind">取消</button>

@@ -27,10 +27,16 @@ function computeStatus(row: TempLinkRow, now = Date.now()): TempSubLinkStatus {
   return "active";
 }
 
+function normalizeAirport(raw: unknown): AirportType {
+  if (raw === "vpn07") return "vpn07";
+  if (raw === "bajie") return "bajie";
+  return "djjc";
+}
+
 function rowToItem(row: TempLinkRow, now = Date.now()): TempSubLinkItem {
   return {
     token: row.token,
-    airport: row.airport === "vpn07" ? "vpn07" : "djjc",
+    airport: normalizeAirport(row.airport),
     label: row.label || "",
     expires_at: row.expires_at !== null ? Number(row.expires_at) : null,
     max_uses: row.max_uses !== null ? Number(row.max_uses) : null,
@@ -90,7 +96,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   await ensureSubLinksTable(db);
   const now = Date.now();
-  const airport: AirportType = body.airport === "vpn07" ? "vpn07" : "djjc";
+  const airport: AirportType = normalizeAirport(body.airport);
   const label = (body.label || "").trim().slice(0, 80);
 
   const ttlMin = Number(body.ttlMinutes);

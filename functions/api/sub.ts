@@ -1,4 +1,3 @@
-import { safeEqual } from "../_lib/auth";
 import { ensureSubLinksTable, getClashPayloadJson } from "../_lib/db";
 import { type Env, getEnvString } from "../_lib/env";
 import { getErrorMessage, noContentOptions } from "../_lib/http";
@@ -37,24 +36,38 @@ function isBajieSubscription(raw: string, isV2ray: boolean): boolean {
 
 async function relayBajie(
   db: D1Database | undefined,
-  key: string,
   head: boolean,
   userAgent: string,
   isV2ray: boolean,
 ): Promise<Response> {
-  const headers = new Headers({ "Cache-Control": "private, no-store" });
+  const headers = new Headers({
+    "Cache-Control": "private, no-store",
+    "Access-Control-Allow-Origin": "*",
+  });
   const error = (message: string, status: number) =>
     new Response(head ? null : message, { status, headers });
-  if (!db || !/^[0-9a-f]{48}$/.test(key)) return error("订阅链接无效", 403);
+  if (!db) return error("# D1 数据库未绑定，八戒订阅暂不可用\nproxies: []", 503);
 
   try {
-    const config = await db
-      .prepare("SELECT upstream_url, relay_key FROM private_sub_sources WHERE id = ?")
-      .bind("bajie")
-      .first<{ upstream_url: string; relay_key: string }>();
-    if (!config || !safeEqual(key, config.relay_key)) return error("订阅链接无效", 403);
+    const cachedSub = await getClashPayloadJson<{ subscribe_url?: string }>(db, "bajie_sub");
+    let rawUpstream = cachedSub?.data.subscribe_url?.trim() || "";
+    if (!rawUpstream) {
+      try {
+        const legacy = await db
+          .prepare("SELECT upstream_url FROM private_sub_sources WHERE id = ?")
+          .bind("bajie")
+          .first<{ upstream_url?: string }>();
+        rawUpstream = legacy?.upstream_url?.trim() || "";
+      } catch {
+        // private_sub_sources table may not exist in fresh D1
+      }
+    }
+    if (!rawUpstream) {
+      headers.set("Content-Type", "text/yaml; charset=utf-8");
+      return error("# 八戒订阅尚未初始化，请先在 /key 绑定八戒账号并同步\nproxies: []", 404);
+    }
 
-    const upstream = new URL(config.upstream_url);
+    const upstream = new URL(rawUpstream);
     if (upstream.protocol !== "https:" || upstream.username || upstream.password) {
       return error("八戒上游地址配置有误", 502);
     }
@@ -70,7 +83,6 @@ async function relayBajie(
     const contentType = res.headers.get("content-type") || "";
     const body = res.ok ? await res.text() : "";
     if (!res.ok || !isBajieSubscription(body, isV2ray)) {
-      // 仅在中继密钥校验后返回诊断信息，不暴露上游 URL、跳转目标或响应内容。
       headers.set("X-Sub-Upstream-Status", String(res.status));
       const mime = contentType.split(";", 1)[0]?.trim().toLowerCase();
       if (mime && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime)) {
@@ -98,6 +110,9 @@ async function relayBajie(
     ]) {
       const value = res.headers.get(name);
       if (value) headers.set(name, value);
+    }
+    if (!headers.has("content-disposition")) {
+      headers.set("content-disposition", "attachment;filename*=UTF-8''%E5%85%AB%E6%88%92");
     }
     headers.set("X-Content-Type-Options", "nosniff");
     return new Response(head ? null : body, { headers });
@@ -198,13 +213,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response(null, { status: 405, headers: { Allow: "GET, HEAD, OPTIONS" } });
     }
-    return relayBajie(
-      env.DB,
-      url.searchParams.get("key") || "",
-      request.method === "HEAD",
-      upstreamUA,
-      isV2rayClient,
-    );
+    return relayBajie(env.DB, request.method === "HEAD", upstreamUA, isV2rayClient);
   }
 
   if (airportType === "djjc" || airportType === "dingji") {
