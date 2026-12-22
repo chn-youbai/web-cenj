@@ -34,6 +34,11 @@ function isBajieSubscription(raw: string, isV2ray: boolean): boolean {
   }
 }
 
+function isIpHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
+}
+
 async function relayBajie(
   db: D1Database | undefined,
   head: boolean,
@@ -51,6 +56,7 @@ async function relayBajie(
   try {
     const cachedSub = await getClashPayloadJson<{ subscribe_url?: string }>(db, "bajie_sub");
     let rawUpstream = cachedSub?.data.subscribe_url?.trim() || "";
+    let source: "bajie_sub" | "legacy" = "bajie_sub";
     if (!rawUpstream) {
       try {
         const legacy = await db
@@ -58,6 +64,7 @@ async function relayBajie(
           .bind("bajie")
           .first<{ upstream_url?: string }>();
         rawUpstream = legacy?.upstream_url?.trim() || "";
+        if (rawUpstream) source = "legacy";
       } catch {
         // private_sub_sources table may not exist in fresh D1
       }
@@ -71,6 +78,7 @@ async function relayBajie(
     if (upstream.protocol !== "https:" || upstream.username || upstream.password) {
       return error("八戒上游地址配置有误", 502);
     }
+    const hostType: "ip" | "domain" = isIpHost(upstream.hostname) ? "ip" : "domain";
 
     const res = await fetch(upstream.href, {
       // 部分上游给订阅正文标 text/html，HEAD 也需要读取正文才能校验格式。
@@ -81,12 +89,18 @@ async function relayBajie(
       signal: AbortSignal.timeout(10000),
     });
     const contentType = res.headers.get("content-type") || "";
-    const body = res.ok ? await res.text() : "";
+    const body = await res.text();
     if (!res.ok || !isBajieSubscription(body, isV2ray)) {
+      headers.set("X-Sub-Upstream-Source", source);
+      headers.set("X-Sub-Upstream-Host-Type", hostType);
       headers.set("X-Sub-Upstream-Status", String(res.status));
       const mime = contentType.split(";", 1)[0]?.trim().toLowerCase();
       if (mime && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime)) {
         headers.set("X-Sub-Upstream-Type", mime);
+      }
+      if (!res.ok) {
+        const cfCode = body.trim().match(/^error code:\s*(\d{3,5})\b/i)?.[1];
+        if (cfCode) headers.set("X-Sub-Upstream-CF-Error", cfCode);
       }
       if (res.status >= 300 && res.status < 400 && res.headers.has("location")) {
         try {
@@ -99,7 +113,12 @@ async function relayBajie(
           headers.set("X-Sub-Upstream-Redirect", "invalid");
         }
       }
-      return error("八戒上游未返回有效订阅", 502);
+      return error(
+        hostType === "ip" && res.status === 403
+          ? "八戒上游为裸 IP，Cloudflare 边缘拒绝直连，请改用域名订阅地址"
+          : "八戒上游未返回有效订阅",
+        502,
+      );
     }
 
     headers.set("Content-Type", isV2ray ? "text/plain; charset=utf-8" : "text/yaml; charset=utf-8");

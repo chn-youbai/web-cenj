@@ -339,6 +339,43 @@ it("relays Bajie via /api/sub?type=bajie and validates subscriptions mislabeled 
     expect(createBajieTemp.status).toBe(201);
     const createdBajie = (await createBajieTemp.json()) as { link: TempSubLinkItem };
     expect(createdBajie.link.airport).toBe("bajie");
+
+    // Legacy bare-IP upstream returning Cloudflare 403 error code 1003 emits safe diagnostic headers
+    const legacyDb = {
+      prepare(sql: string) {
+        return {
+          bind() {
+            return {
+              first: async () => {
+                if (sql.includes("FROM private_sub_sources")) {
+                  return {
+                    upstream_url: "https://203.0.113.10:1000/api/v1/client/subscribe?token=x",
+                  };
+                }
+                return null;
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+    fetcher.mockResolvedValueOnce(
+      new Response("error code: 1003", {
+        status: 403,
+        headers: { "Content-Type": "text/plain" },
+      }),
+    );
+    const bareIpResp = await handleSub(
+      makeCtx(new Request("https://example.com/api/sub?type=bajie"), { DB: legacyDb }).ctx,
+    );
+    expect(bareIpResp.status).toBe(502);
+    expect(bareIpResp.headers.get("X-Sub-Upstream-Source")).toBe("legacy");
+    expect(bareIpResp.headers.get("X-Sub-Upstream-Host-Type")).toBe("ip");
+    expect(bareIpResp.headers.get("X-Sub-Upstream-Status")).toBe("403");
+    expect(bareIpResp.headers.get("X-Sub-Upstream-CF-Error")).toBe("1003");
+    const bareIpText = await bareIpResp.text();
+    expect(bareIpText).toContain("裸 IP");
+    expect(bareIpText).not.toContain("203.0.113.10");
   } finally {
     fetcher.mockRestore();
   }

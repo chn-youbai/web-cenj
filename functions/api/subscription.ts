@@ -84,13 +84,25 @@ async function getVpn07Credentials(env: Env): Promise<{ email: string; password:
   return { email, password };
 }
 
+function isIpHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
+}
+
 function normalizePanelOrigin(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
     const parsed = new URL(withScheme);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return "";
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      isIpHost(parsed.hostname)
+    ) {
+      return "";
+    }
     return parsed.origin;
   } catch {
     return "";
@@ -328,6 +340,16 @@ async function fetchFromBajie(
 
   let subUrl = subRes?.data?.subscribe_url;
   const subToken = subRes?.data?.token || loginJson.data.token;
+  if (subUrl) {
+    try {
+      const parsedSub = new URL(subUrl);
+      if (isIpHost(parsedSub.hostname)) {
+        subUrl = `${panelOrigin}${parsedSub.pathname}${parsedSub.search}`;
+      }
+    } catch {
+      subUrl = "";
+    }
+  }
   if (!subUrl && subToken) {
     subUrl = `${panelOrigin}/api/v1/client/subscribe?token=${encodeURIComponent(subToken)}`;
   }
