@@ -54,8 +54,12 @@ async function relayBajie(
   if (!db) return error("# D1 数据库未绑定，八戒订阅暂不可用\nproxies: []", 503);
 
   try {
-    const cachedSub = await getClashPayloadJson<{ subscribe_url?: string }>(db, "bajie_sub");
+    const cachedSub = await getClashPayloadJson<{ subscribe_url?: string; panel_domain?: string }>(
+      db,
+      "bajie_sub",
+    );
     let rawUpstream = cachedSub?.data.subscribe_url?.trim() || "";
+    const cachedPanelDomain = cachedSub?.data.panel_domain?.trim() || "";
     let source: "bajie_sub" | "legacy" = "bajie_sub";
     if (!rawUpstream) {
       try {
@@ -74,9 +78,23 @@ async function relayBajie(
       return error("# 八戒订阅尚未初始化，请先在 /key 绑定八戒账号并同步\nproxies: []", 404);
     }
 
-    const upstream = new URL(rawUpstream);
+    let upstream = new URL(rawUpstream);
     if (upstream.protocol !== "https:" || upstream.username || upstream.password) {
       return error("八戒上游地址配置有误", 502);
+    }
+    if (isIpHost(upstream.hostname) && cachedPanelDomain) {
+      try {
+        const panelUrl = new URL(
+          /^https?:\/\//i.test(cachedPanelDomain)
+            ? cachedPanelDomain
+            : `https://${cachedPanelDomain}`,
+        );
+        if (panelUrl.protocol === "https:" && !isIpHost(panelUrl.hostname)) {
+          upstream = new URL(`${panelUrl.origin}${upstream.pathname}${upstream.search}`);
+        }
+      } catch {
+        // keep original upstream so diagnostic headers report host-type ip
+      }
     }
     const hostType: "ip" | "domain" = isIpHost(upstream.hostname) ? "ip" : "domain";
 

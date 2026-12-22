@@ -376,6 +376,44 @@ it("relays Bajie via /api/sub?type=bajie and validates subscriptions mislabeled 
     const bareIpText = await bareIpResp.text();
     expect(bareIpText).toContain("裸 IP");
     expect(bareIpText).not.toContain("203.0.113.10");
+
+    // Stale bajie_sub cache with bare-IP subscribe_url + domain panel_domain rewrites on the fly
+    const staleDomainDb = {
+      prepare(sql: string) {
+        return {
+          bind() {
+            return {
+              first: async () => {
+                if (sql.includes("FROM clash_control")) {
+                  return {
+                    payload: JSON.stringify({
+                      subscribe_url: "https://203.0.113.10:1000/api/v1/client/subscribe?token=x",
+                      panel_domain: "https://panel.example.net",
+                    }),
+                    updated_at: "2026-12-21T00:00:00Z",
+                  };
+                }
+                return null;
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+    fetcher.mockResolvedValueOnce(
+      new Response("proxies: []", {
+        status: 200,
+        headers: { "Content-Type": "text/yaml; charset=utf-8" },
+      }),
+    );
+    const rewrittenResp = await handleSub(
+      makeCtx(new Request("https://example.com/api/sub?type=bajie"), { DB: staleDomainDb }).ctx,
+    );
+    expect(rewrittenResp.status).toBe(200);
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "https://panel.example.net/api/v1/client/subscribe?token=x",
+      expect.objectContaining({ redirect: "manual" }),
+    );
   } finally {
     fetcher.mockRestore();
   }

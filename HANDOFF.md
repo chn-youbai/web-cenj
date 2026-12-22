@@ -3,7 +3,7 @@
 > **当前状态** · AI 画室已重构为 **NexGPU / 通用云端 GPU 双模式架构**（`direct` 直连地址模式 + `agent` 安全连接器模式），实机 NexGPU `RTX A4000` 已验证自动接管内部 `17860` Forge 与 Cloudflare Quick Tunnel 原生工作台就绪。Forge、ComfyUI 两个独立中转 Worker 已部署 `redirect: "manual"` 修复，线上代码与仓库一致，两个 /_studio 入口均返回 200。
 > **上次合并** · `main` 已合并 `studio/native-workspace`（`cca32da`）。新增双引擎原生工作台、Drive 原生文件同步与 FP32 VAE 解码。
 > **上次修复** · 修复 `agent.py` 从 Google Drive 拉取模型因缺失 `User-Agent` 被 Cloudflare WAF 拦截报 `HTTP Error 403` 的问题（补齐 `User-Agent`、`acknowledgeAbuse=true` 与错误正文打印）；修复 `TunnelManager` 在 `cloudflared` 退出时无退避、每 2 秒无限 `Stopping/Starting Cloudflare Quick Tunnel` 刷屏的问题（新增指数退避与 stderr 报错摘要）；此前已上线接管引擎后自动同步 Google Drive 全量模型软链与 `curl -fL` 命令生成器。
-> **上次更新** · 2026-12-22，在 `/key`（`key.html`、`src/pages/key/main.ts`）与订阅后端（`functions/api/subscription.ts`、`sub.ts`、`sub-links.ts`）接入「八戒」机场：支持官网面板域名 + 邮箱密码登录同步、统一免密永久直链 `/api/sub?type=bajie` 与临时分享链接；补充八戒裸 IP 域名拦截、面板域名自动重写与脱敏诊断头（`X-Sub-Upstream-Source` / `Host-Type` / `CF-Error`）；此前完成 AI 画室 Drive 模型下载进度/断点续传/空目录日志区分。
+> **上次更新** · 2026-12-22，在 `/key`（`key.html`、`src/pages/key/main.ts`）与订阅后端（`functions/api/subscription.ts`、`sub.ts`、`sub-links.ts`）接入「八戒」机场：支持官网面板域名 + 邮箱密码登录同步、统一免密永久直链 `/api/sub?type=bajie` 与临时分享链接；补充八戒裸 IP 域名拦截、同步与中转双侧自动重写为 `panel_domain` 与脱敏诊断头（`X-Sub-Upstream-Source` / `Host-Type` / `CF-Error`）；此前完成 AI 画室 Drive 模型下载进度/断点续传/空目录日志区分。
 > **本地验证** · `npm run format && npm run check`（30 个测试文件、167 个用例）+ `tests/studio_worker_test.py`（21 个 Python 用例）。
 > **文档性质**：全站架构与交接手册，接口行为以具体路由和部署配置为准。
 >
