@@ -651,34 +651,34 @@
             <label class="tk-check-label"><input type="checkbox" id="tpl-show-footer"><span>显示结尾话术</span></label>
           </div>
 
-          <label class="tk-field">
-            <span>标题行模板</span>
-            <input type="text" id="tpl-input-title" class="tk-input tk-mono-input" placeholder="留空则不输出标题">
+          <div class="tk-field">
+            <label for="tpl-input-title">标题行模板</label>
+            <textarea id="tpl-input-title" class="tk-textarea tk-mono-input" rows="1" spellcheck="false" placeholder="留空则不输出标题"></textarea>
             <div class="tk-tpl-vars" id="tpl-vars-title"></div>
-          </label>
+          </div>
 
-          <label class="tk-field">
-            <span>元信息行（日期/星期/份数等）</span>
-            <input type="text" id="tpl-input-meta" class="tk-input tk-mono-input" placeholder="留空则不输出元信息行">
+          <div class="tk-field">
+            <label for="tpl-input-meta">元信息（可换行，留空不显示）</label>
+            <textarea id="tpl-input-meta" class="tk-textarea tk-mono-input" rows="1" spellcheck="false" placeholder="留空则不输出元信息行"></textarea>
             <div class="tk-tpl-vars" id="tpl-vars-metaLine"></div>
-          </label>
+          </div>
 
-          <label class="tk-field">
-            <span>分隔线样式</span>
-            <input type="text" id="tpl-input-divider" class="tk-input tk-mono-input" placeholder="例如：--------------------">
-          </label>
+          <div class="tk-field">
+            <label for="tpl-input-divider">分隔线样式</label>
+            <textarea id="tpl-input-divider" class="tk-textarea tk-mono-input" rows="1" spellcheck="false" placeholder="例如：--------------------"></textarea>
+          </div>
 
-          <label class="tk-field">
-            <span>单条菜品行模板</span>
-            <input type="text" id="tpl-input-item" class="tk-input tk-mono-input">
+          <div class="tk-field">
+            <label for="tpl-input-item">单条菜品行模板</label>
+            <textarea id="tpl-input-item" class="tk-textarea tk-mono-input" rows="1" spellcheck="false"></textarea>
             <div class="tk-tpl-vars" id="tpl-vars-itemLine"></div>
-          </label>
+          </div>
 
-          <label class="tk-field">
-            <span>结尾话术（开启「显示结尾话术」后生效）</span>
-            <textarea id="tpl-input-footer" class="tk-textarea tk-mono-input tk-tpl-footer-input" placeholder="例如：方便时微信转我就行，感谢！"></textarea>
+          <div class="tk-field">
+            <label for="tpl-input-footer">结尾话术（开启「显示结尾话术」后生效）</label>
+            <textarea id="tpl-input-footer" class="tk-textarea tk-mono-input" rows="1" spellcheck="false" placeholder="例如：方便时微信转我就行，感谢！"></textarea>
             <div class="tk-tpl-vars" id="tpl-vars-footer"></div>
-          </label>
+          </div>
         </div>
 
         <div class="tk-tpl-preview-pane">

@@ -8,6 +8,7 @@ export type ExportTemplateKey =
 export interface ExportTemplateConfig {
   title: string;
   metaLine: string;
+  metaVersion?: 2;
   divider: string;
   itemLine: string;
   footer: string;
@@ -259,7 +260,9 @@ export function createDefaultExportTemplates(): ExportTemplateSettings {
     },
     totalUnpaid: {
       title: "【📢 外卖待结账单总览】",
-      metaLine: "📅 统计时间：{{date}} ({{weekday}})",
+      metaVersion: 2,
+      metaLine:
+        "📅 统计时间：{{date}} ({{weekday}})\n💰 待收总额：¥{{totalUnpaid}}（共 {{count}} 笔未付）",
       divider: "------------------------------",
       itemLine: "  · {{date}} {{mealLabel}} {{dishName}}{{tagSuffix}}{{qtySuffix}} - ¥{{payable}}",
       footer: "请各位对照明细微信转账给我，收到后我会标记结清，多谢配合！🙏",
@@ -274,7 +277,9 @@ export function createDefaultExportTemplates(): ExportTemplateSettings {
     },
     personUnpaid: {
       title: "【🔔 外卖账单提醒】",
-      metaLine: "📅 截止日期：{{date}} ({{weekday}})",
+      metaVersion: 2,
+      metaLine:
+        "👤 订餐人：{{personName}}\n💰 待付金额：¥{{totalUnpaid}}（共 {{count}} 笔未结）\n📅 截止日期：{{date}} ({{weekday}})",
       divider: "------------------------------",
       itemLine:
         "  · {{date}} ({{weekday}}) {{shopName}}·{{dishName}}{{tagSuffix}}{{qtySuffix}} - ¥{{payable}}",
@@ -290,7 +295,8 @@ export function createDefaultExportTemplates(): ExportTemplateSettings {
     },
     personHistory: {
       title: "【📋 外卖消费明细】",
-      metaLine: "",
+      metaVersion: 2,
+      metaLine: "👤 订餐人：{{personName}}\n💰 累计消费：¥{{total}}（共 {{count}} 笔）",
       divider: "------------------------------",
       itemLine:
         "  · {{date}} ({{weekday}}) {{dishName}}{{tagSuffix}}{{qtySuffix}} - ¥{{payable}} ({{status}})",
@@ -317,7 +323,17 @@ export function cloneExportTemplates(templates: ExportTemplateSettings): ExportT
   };
 }
 
-function normalizeOneTemplate(raw: unknown, fallback: ExportTemplateConfig): ExportTemplateConfig {
+const legacyMeta: Partial<Record<ExportTemplateKey, string>> = {
+  totalUnpaid: "📅 统计时间：{{date}} ({{weekday}})",
+  personUnpaid: "📅 截止日期：{{date}} ({{weekday}})",
+  personHistory: "",
+};
+
+function normalizeOneTemplate(
+  raw: unknown,
+  fallback: ExportTemplateConfig,
+  key: ExportTemplateKey,
+): ExportTemplateConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ...fallback };
   }
@@ -336,9 +352,21 @@ function normalizeOneTemplate(raw: unknown, fallback: ExportTemplateConfig): Exp
       | "showFooter",
   ): boolean => (typeof obj[key] === "boolean" ? obj[key] : fallback[key]);
 
+  // Only upgrade untouched legacy defaults. A saved blank or date-only template must stay that way.
+  const wasDefault =
+    fallback.metaVersion === 2 &&
+    obj.metaVersion !== 2 &&
+    obj.metaLine === legacyMeta[key] &&
+    Object.entries(fallback).every(
+      ([field, value]) =>
+        field === "metaLine" ||
+        field === "metaVersion" ||
+        obj[field as keyof ExportTemplateConfig] === value,
+    );
   return {
+    ...fallback,
     title: str("title"),
-    metaLine: str("metaLine"),
+    metaLine: wasDefault ? fallback.metaLine : str("metaLine"),
     divider: str("divider"),
     itemLine: str("itemLine"),
     footer: str("footer"),
@@ -360,11 +388,11 @@ export function normalizeExportTemplates(raw: unknown): ExportTemplateSettings {
   }
   const obj = raw as Partial<Record<ExportTemplateKey, unknown>>;
   return {
-    merchant: normalizeOneTemplate(obj.merchant, defaults.merchant),
-    groupSplit: normalizeOneTemplate(obj.groupSplit, defaults.groupSplit),
-    totalUnpaid: normalizeOneTemplate(obj.totalUnpaid, defaults.totalUnpaid),
-    personUnpaid: normalizeOneTemplate(obj.personUnpaid, defaults.personUnpaid),
-    personHistory: normalizeOneTemplate(obj.personHistory, defaults.personHistory),
+    merchant: normalizeOneTemplate(obj.merchant, defaults.merchant, "merchant"),
+    groupSplit: normalizeOneTemplate(obj.groupSplit, defaults.groupSplit, "groupSplit"),
+    totalUnpaid: normalizeOneTemplate(obj.totalUnpaid, defaults.totalUnpaid, "totalUnpaid"),
+    personUnpaid: normalizeOneTemplate(obj.personUnpaid, defaults.personUnpaid, "personUnpaid"),
+    personHistory: normalizeOneTemplate(obj.personHistory, defaults.personHistory, "personHistory"),
   };
 }
 
@@ -384,7 +412,7 @@ export function applyEmojiPreference(text: string, showEmoji: boolean): string {
   return text
     .replace(EMOJI_PATTERN, "")
     .replace(/[ \t]{2,}/g, " ")
-    .replace(/^ +/, (spaces) => (spaces.length >= 2 ? "  " : ""))
+    .replace(/^ +/gm, (spaces) => (spaces.length >= 2 ? "  " : ""))
     .replace(/【 +/g, "【")
     .replace(/ +】/g, "】")
     .trimEnd();

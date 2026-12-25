@@ -1,3 +1,12 @@
+import { readFileSync } from "node:fs";
+import {
+  bindExportTemplateModalEvents,
+  openExportTemplateModal,
+} from "@/pages/takeout/export-template-modal";
+import {
+  createDefaultExportTemplates,
+  normalizeExportTemplates,
+} from "@/pages/takeout/export-templates";
 import { normalizeToPayloadV2 } from "@/pages/takeout/migrate";
 import { addDishLineToActiveBatch, adjustPersonDishDelta } from "@/pages/takeout/modals";
 import { getDishVisualMeta } from "@/pages/takeout/render";
@@ -456,4 +465,98 @@ describe("takeout shop selection", () => {
       Object.assign(state, saved);
     }
   });
+});
+
+it("keeps multiline item templates and inserted variables through preview, save and reload", () => {
+  const saved = { ...state };
+  const page = document.createElement("template");
+  page.innerHTML = readFileSync("takeout.html", "utf8");
+  const modal = page.content.querySelector("#export-template-modal");
+  if (!modal) throw new Error("Missing template dialog");
+  vi.useFakeTimers();
+  try {
+    document.body.append(modal);
+    state.batches = sampleBatches;
+    state.people = [...samplePeople].reverse();
+    bindExportTemplateModalEvents();
+    openExportTemplateModal("personUnpaid");
+    const meta = modal.querySelector<HTMLTextAreaElement>("textarea#tpl-input-meta");
+    if (!meta) throw new Error("Missing meta editor");
+    expect(meta.value).toContain("{{personName}}");
+    meta.value = "";
+    meta.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(modal.querySelector("#tpl-preview-output")?.textContent).not.toMatch(
+      /订餐人|待付金额|截止日期/,
+    );
+    const item = modal.querySelector<HTMLTextAreaElement>("textarea#tpl-input-item");
+    if (!item) throw new Error("Missing multiline editor");
+    item.value = "{{shopName}}\n{{dishName}} ¥";
+    item.setSelectionRange(item.value.length, item.value.length);
+    modal
+      .querySelector<HTMLButtonElement>('#tpl-vars-itemLine [data-insert-token="{{payable}}"]')
+      ?.click();
+    const template = "{{shopName}}\n{{dishName}} ¥{{payable}}";
+    expect(item.value).toBe(template);
+    const preview = modal.querySelector("#tpl-preview-output")?.textContent;
+    expect(preview).toContain("沙县小吃\n");
+    modal.querySelector<HTMLButtonElement>("[data-tpl-key=merchant]")?.click();
+    modal.querySelector<HTMLButtonElement>("#btnTplSave")?.click();
+    const payload = normalizeToPayloadV2(
+      JSON.parse(localStorage.getItem("tk_ledger_v2") || "null"),
+    );
+    expect(payload?.exportTemplates?.personUnpaid.itemLine).toBe(template);
+    expect(payload?.exportTemplates?.personUnpaid.metaLine).toBe("");
+    expect(
+      buildPersonUnpaidBillText(
+        sampleBatches,
+        samplePeople,
+        "嘉豪",
+        undefined,
+        payload?.exportTemplates,
+      ).text,
+    ).toBe(preview);
+  } finally {
+    modal.remove();
+    vi.useRealTimers();
+    Object.assign(state, saved);
+  }
+});
+
+it("renders only the edited metadata in reminders, history and the unpaid overview", () => {
+  const templates = createDefaultExportTemplates();
+  templates.personUnpaid.metaLine = "{{personName}}，共 {{count}} 笔\n待转 ¥{{totalUnpaid}}";
+  const reminder = buildPersonUnpaidBillText(
+    sampleBatches,
+    samplePeople,
+    "嘉豪",
+    undefined,
+    templates,
+  ).text;
+  expect(reminder).toContain("嘉豪，共 2 笔\n待转 ¥18.00");
+  expect(reminder).not.toMatch(/订餐人|待付金额|截止日期/);
+  expect(reminder.match(/嘉豪/g)).toHaveLength(1);
+  templates.personHistory.metaLine = "";
+  templates.totalUnpaid.metaLine = "";
+  const loaded = normalizeExportTemplates(templates);
+  expect(buildPersonHistoryText(sampleBatches, samplePeople, "嘉豪", loaded)).not.toMatch(
+    /订餐人|累计消费/,
+  );
+  const overview = buildTotalUnpaidBillText(sampleBatches, samplePeople, undefined, loaded);
+  expect(overview.summary).not.toMatch(/统计时间|待收总额/);
+  expect(overview.totalAllUnpaid).toBe(18);
+});
+
+it("upgrades old default metadata once without replacing custom or intentionally blank text", () => {
+  const old = createDefaultExportTemplates();
+  old.personUnpaid.metaVersion = undefined;
+  old.personUnpaid.metaLine = "📅 截止日期：{{date}} ({{weekday}})";
+  old.personHistory.metaVersion = undefined;
+  old.personHistory.metaLine = "";
+  const upgraded = normalizeExportTemplates(old);
+  expect(upgraded.personUnpaid.metaLine).toContain("{{totalUnpaid}}");
+  expect(upgraded.personHistory.metaLine).toContain("{{total}}");
+  old.personUnpaid.metaLine = "";
+  expect(normalizeExportTemplates(old).personUnpaid.metaLine).toBe("");
+  upgraded.personHistory.metaLine = "";
+  expect(normalizeExportTemplates(upgraded).personHistory.metaLine).toBe("");
 });

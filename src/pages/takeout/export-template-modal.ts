@@ -16,6 +16,7 @@ import {
   buildPersonHistoryText,
   buildPersonUnpaidBillText,
   buildTotalUnpaidBillText,
+  calculatePersonLedgers,
 } from "./settlement";
 import { getActiveBatch, state } from "./store";
 import type { OrderBatch, PersonItem } from "./types";
@@ -156,10 +157,10 @@ function readFormIntoDraft(): void {
   cfg.showSelfTag = Boolean(byEl<HTMLInputElement>("tpl-show-self")?.checked);
   cfg.showNote = Boolean(byEl<HTMLInputElement>("tpl-show-note")?.checked);
   cfg.showFooter = Boolean(byEl<HTMLInputElement>("tpl-show-footer")?.checked);
-  cfg.title = byEl<HTMLInputElement>("tpl-input-title")?.value ?? "";
-  cfg.metaLine = byEl<HTMLInputElement>("tpl-input-meta")?.value ?? "";
-  cfg.divider = byEl<HTMLInputElement>("tpl-input-divider")?.value ?? "";
-  cfg.itemLine = byEl<HTMLInputElement>("tpl-input-item")?.value ?? "";
+  cfg.title = byEl<HTMLTextAreaElement>("tpl-input-title")?.value ?? "";
+  cfg.metaLine = byEl<HTMLTextAreaElement>("tpl-input-meta")?.value ?? "";
+  cfg.divider = byEl<HTMLTextAreaElement>("tpl-input-divider")?.value ?? "";
+  cfg.itemLine = byEl<HTMLTextAreaElement>("tpl-input-item")?.value ?? "";
   cfg.footer = byEl<HTMLTextAreaElement>("tpl-input-footer")?.value ?? "";
 }
 
@@ -171,6 +172,7 @@ function populateFormFromDraft(key: ExportTemplateKey): void {
 
   for (const btn of document.querySelectorAll<HTMLElement>("#tpl-type-tabs [data-tpl-key]")) {
     btn.classList.toggle("active", btn.dataset.tplKey === key);
+    btn.setAttribute("aria-selected", String(btn.dataset.tplKey === key));
   }
 
   const desc = byEl("tpl-modal-desc");
@@ -197,7 +199,7 @@ function populateFormFromDraft(key: ExportTemplateKey): void {
   if (noteWrap) noteWrap.hidden = !meta.supportsNote;
 
   const setVal = (id: string, val: string) => {
-    const el = byEl<HTMLInputElement | HTMLTextAreaElement>(id);
+    const el = byEl<HTMLTextAreaElement>(id);
     if (el) el.value = val;
   };
   setVal("tpl-input-title", cfg.title);
@@ -210,7 +212,18 @@ function populateFormFromDraft(key: ExportTemplateKey): void {
   updatePreview();
 }
 
+// Older iOS versions lack field-sizing: content. Measure only after the dialog is visible.
+function fitTemplateFields(): void {
+  if (CSS.supports("field-sizing", "content")) return;
+  for (const field of document.querySelectorAll<HTMLTextAreaElement>(".tk-tpl-editor textarea")) {
+    if (!field.clientWidth) continue;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+  }
+}
+
 function updatePreview(): void {
+  fitTemplateFields();
   const out = byEl("tpl-preview-output");
   const hint = byEl("tpl-preview-source");
   if (!out) return;
@@ -241,40 +254,23 @@ function updatePreview(): void {
         draftTemplates,
       ).summary;
     }
-  } else if (activeKey === "personUnpaid") {
-    const realTarget = src.people.find((p) => !p.isSelf);
-    const realRes = realTarget
+  } else {
+    const unpaid = activeKey === "personUnpaid";
+    const groups = calculatePersonLedgers(src.batches, src.people, unpaid);
+    const target = groups.find((g) => !g.isSelf) ?? (unpaid ? undefined : groups[0]);
+    usedReal = src.isReal && Boolean(target);
+    const batches = usedReal ? src.batches : [SAMPLE_BATCH];
+    const people = usedReal ? src.people : SAMPLE_PEOPLE;
+    const person = usedReal && target ? target.name : "嘉豪";
+    text = unpaid
       ? buildPersonUnpaidBillText(
-          src.batches,
-          src.people,
-          realTarget.name,
-          getTodayDateString(),
+          batches,
+          people,
+          person,
+          usedReal ? getTodayDateString() : SAMPLE_BATCH.date,
           draftTemplates,
-        )
-      : { text: "", count: 0 };
-    if (realRes.count > 0) {
-      text = realRes.text;
-    } else {
-      usedReal = false;
-      text = buildPersonUnpaidBillText(
-        [SAMPLE_BATCH],
-        SAMPLE_PEOPLE,
-        "嘉豪",
-        SAMPLE_BATCH.date,
-        draftTemplates,
-      ).text;
-    }
-  } else if (activeKey === "personHistory") {
-    const firstPerson = src.people.find((p) => !p.isSelf) ?? src.people[0];
-    const realText = firstPerson
-      ? buildPersonHistoryText(src.batches, src.people, firstPerson.name, draftTemplates)
-      : "";
-    if (realText) {
-      text = realText;
-    } else {
-      usedReal = false;
-      text = buildPersonHistoryText([SAMPLE_BATCH], SAMPLE_PEOPLE, "嘉豪", draftTemplates);
-    }
+        ).text
+      : buildPersonHistoryText(batches, people, person, draftTemplates);
   }
 
   out.textContent = text;
@@ -287,6 +283,7 @@ export function openExportTemplateModal(initialKey?: ExportTemplateKey): void {
   draftTemplates = cloneExportTemplates(state.exportTemplates);
   populateFormFromDraft(initialKey ?? state.editingExportTemplateKey ?? "merchant");
   openModal("export-template-modal");
+  fitTemplateFields();
 }
 
 export function bindExportTemplateModalEvents(): void {
@@ -306,6 +303,7 @@ export function bindExportTemplateModalEvents(): void {
   });
 
   const modal = byEl("export-template-modal");
+  window.addEventListener("resize", fitTemplateFields);
   modal?.addEventListener("input", () => {
     readFormIntoDraft();
     updatePreview();
@@ -323,7 +321,7 @@ export function bindExportTemplateModalEvents(): void {
     if (!chip) return;
     const token = chip.dataset.insertToken ?? "";
     const targetId = chip.dataset.insertTarget ?? "";
-    const input = byEl<HTMLInputElement | HTMLTextAreaElement>(targetId);
+    const input = byEl<HTMLTextAreaElement>(targetId);
     if (!input || !token) return;
     const start = input.selectionStart ?? input.value.length;
     const end = input.selectionEnd ?? input.value.length;

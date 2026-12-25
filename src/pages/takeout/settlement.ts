@@ -611,8 +611,6 @@ export function buildTotalUnpaidBillText(
   if (titleLine) lines.push(titleLine);
   const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
   if (metaLine) lines.push(metaLine);
-  const moneyPrefix = tpl.showEmoji ? "💰 " : "";
-  lines.push(`${moneyPrefix}待收总额：¥${totalUnpaid.toFixed(2)}（共 ${count} 笔未付）`);
   if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
 
   const personPrefix = tpl.showEmoji ? "👤 " : "";
@@ -687,10 +685,6 @@ export function buildPersonUnpaidBillText(
   const lines: string[] = [];
   const titleLine = resolveTemplateText(tpl.title, baseVars, tpl.showEmoji);
   if (titleLine) lines.push(titleLine);
-  lines.push(`${tpl.showEmoji ? "👤 " : ""}订餐人：${personName}`);
-  lines.push(
-    `${tpl.showEmoji ? "💰 " : ""}待付金额：¥${group.unpaidTotal.toFixed(2)}（共 ${group.unpaidCount} 笔未结）`,
-  );
   const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
   if (metaLine) lines.push(metaLine);
   if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
@@ -751,10 +745,6 @@ export function buildPersonHistoryText(
   const lines: string[] = [];
   const titleLine = resolveTemplateText(tpl.title, baseVars, tpl.showEmoji);
   if (titleLine) lines.push(titleLine);
-  lines.push(`${tpl.showEmoji ? "👤 " : ""}订餐人：${personName}`);
-  lines.push(
-    `${tpl.showEmoji ? "💰 " : ""}累计消费：¥${group.total.toFixed(2)}（共 ${group.records.length} 笔）`,
-  );
   const metaLine = resolveTemplateText(tpl.metaLine, baseVars, tpl.showEmoji);
   if (metaLine) lines.push(metaLine);
   if (tpl.showDivider && tpl.divider) lines.push(tpl.divider);
