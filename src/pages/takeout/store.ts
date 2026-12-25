@@ -120,18 +120,45 @@ export function getBatchesForDate(dateStr: string): OrderBatch[] {
 }
 
 export function getActiveBatch(): OrderBatch | null {
-  if (state.activeBatchId) {
-    const found = state.batches.find((b) => b.id === state.activeBatchId);
-    if (found && found.date === state.selectedDate) return found;
+  // 切店后的待点餐状态必须保留，不能在渲染或加菜时回退至其他店铺的单。
+  return (
+    state.batches.find((b) => b.id === state.activeBatchId && b.date === state.selectedDate) ?? null
+  );
+}
+
+export function selectOrderDate(date: string, batchId?: string): void {
+  state.selectedDate = date;
+  const batches = getBatchesForDate(date);
+  const batch = batches.find((b) => b.id === batchId) ?? batches.at(-1);
+  state.activeBatchId = batch?.id ?? "";
+  if (batch && state.shops.some((s) => s.id === batch.shopId)) {
+    state.activeShopId = batch.shopId;
   }
-  const forDate = getBatchesForDate(state.selectedDate);
-  const last = forDate[forDate.length - 1] ?? null;
-  if (last) {
-    state.activeBatchId = last.id;
-    return last;
+}
+
+// 返回是否修改了需要持久化的空单。只浏览菜单时不创建拼单。
+export function selectOrderShop(shopId: string): boolean {
+  const shop = state.shops.find((s) => s.id === shopId);
+  if (!shop) return false;
+  state.activeShopId = shop.id;
+  state.activeCategory = "全部";
+  state.platformActiveCat = "";
+  const batch = getActiveBatch();
+  if (!batch || batch.shopId === shop.id) return false;
+  if (
+    batch.items.length > 0 ||
+    batch.packagingFee ||
+    batch.deliveryFee ||
+    batch.discountAmount ||
+    batch.note
+  ) {
+    state.activeBatchId = "";
+    return false;
   }
-  state.activeBatchId = "";
-  return null;
+  batch.shopId = shop.id;
+  batch.shopName = shop.name;
+  batch.updatedAt = new Date().toISOString();
+  return true;
 }
 
 export function createNewBatch(
@@ -171,7 +198,7 @@ export function createNewBatch(
 
 export function ensureActiveBatch(): OrderBatch {
   const existing = getActiveBatch();
-  if (existing) return existing;
+  if (existing && existing.shopId === getActiveShop().id) return existing;
   return createNewBatch(state.selectedDate);
 }
 
@@ -191,10 +218,7 @@ export function ensureSelectionsValid(): void {
   if (!state.shops.some((s) => s.id === state.manageShopId)) {
     state.manageShopId = state.shops[0]?.id ?? DEFAULT_SHAXIAN_SHOP_ID;
   }
-  const activeBatch = getActiveBatch();
-  if (activeBatch && state.shops.some((s) => s.id === activeBatch.shopId)) {
-    state.activeShopId = activeBatch.shopId;
-  }
+  selectOrderDate(state.selectedDate, state.activeBatchId);
 }
 
 export function applyPayloadV2(payload: TakeoutLedgerPayloadV2, markDirty = false): void {

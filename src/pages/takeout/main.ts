@@ -50,13 +50,11 @@ import {
   renderAllViews,
   renderBatchBar,
   renderCategoryFilter,
-  renderFrequentDishes,
   renderHistory,
   renderManage,
   renderMenu,
   renderPersonPills,
   renderPlatformMenu,
-  renderShopPills,
   switchHistoryMode,
   switchMainTab,
   syncOrderUiModeDOM,
@@ -71,7 +69,15 @@ import {
   inferDiscountFromActualPaid,
   toNumericPrice,
 } from "./settlement";
-import { getActiveBatch, getActiveShop, loadData, setOrderUiMode, state } from "./store";
+import {
+  getActiveBatch,
+  getActiveShop,
+  loadData,
+  selectOrderDate,
+  selectOrderShop,
+  setOrderUiMode,
+  state,
+} from "./store";
 import type { HistoryMode, MainTab, OrderUiMode } from "./types";
 
 function shiftYearMonth(ym: string, deltaMonths: number): string {
@@ -164,21 +170,13 @@ function bindEvents(): void {
   document.getElementById("order-date-picker")?.addEventListener("change", (e) => {
     const val = (e.target as HTMLInputElement).value;
     if (!val) return;
-    state.selectedDate = val;
-    state.activeBatchId = "";
-    renderBatchBar();
-    renderPersonPills();
-    renderPlatformMenu();
-    renderActiveBill();
+    selectOrderDate(val);
+    renderAllViews();
   });
 
   document.getElementById("btnTodayDate")?.addEventListener("click", () => {
-    state.selectedDate = getTodayDateString();
-    state.activeBatchId = "";
-    renderBatchBar();
-    renderPersonPills();
-    renderPlatformMenu();
-    renderActiveBill();
+    selectOrderDate(getTodayDateString());
+    renderAllViews();
   });
 
   document.getElementById("btnNewBatch")?.addEventListener("click", openNewBatchModal);
@@ -188,19 +186,8 @@ function bindEvents(): void {
     const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-select-batch-id]");
     const batchId = btn?.dataset.selectBatchId;
     if (!batchId) return;
-    state.activeBatchId = batchId;
-    const batch = getActiveBatch();
-    if (batch && state.shops.some((s) => s.id === batch.shopId)) {
-      state.activeShopId = batch.shopId;
-    }
-    renderBatchBar();
-    renderPersonPills();
-    renderShopPills();
-    renderFrequentDishes();
-    renderCategoryFilter();
-    renderMenu();
-    renderPlatformMenu();
-    renderActiveBill();
+    selectOrderDate(state.selectedDate, batchId);
+    renderAllViews();
   });
 
   // Person pills
@@ -221,22 +208,8 @@ function bindEvents(): void {
     const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-order-shop-id]");
     const shopId = btn?.dataset.orderShopId;
     if (!shopId) return;
-    state.activeShopId = shopId;
-    state.activeCategory = "全部";
-    state.platformActiveCat = "";
-    const activeBatch = getActiveBatch();
-    if (activeBatch && activeBatch.items.length === 0) {
-      const shop = getActiveShop();
-      activeBatch.shopId = shop.id;
-      activeBatch.shopName = shop.name;
-      saveData();
-    }
-    renderShopPills();
-    renderFrequentDishes();
-    renderCategoryFilter();
-    renderMenu();
-    renderPlatformMenu();
-    renderActiveBill();
+    if (selectOrderShop(shopId)) saveData();
+    renderAllViews();
   });
 
   // Free quick entry toggle & submit
@@ -609,8 +582,7 @@ function bindEvents(): void {
 
     const gotoDate = target.closest<HTMLElement>("[data-cal-goto-order]");
     if (gotoDate?.dataset.calGotoOrder) {
-      state.selectedDate = gotoDate.dataset.calGotoOrder;
-      state.activeBatchId = "";
+      selectOrderDate(gotoDate.dataset.calGotoOrder);
       switchMainTab("order");
       return;
     }
@@ -659,11 +631,7 @@ function bindEvents(): void {
       const batchId = actionEl.dataset.batchId;
       const batch = state.batches.find((b) => b.id === batchId);
       if (batch) {
-        state.selectedDate = batch.date;
-        state.activeBatchId = batch.id;
-        if (state.shops.some((s) => s.id === batch.shopId)) {
-          state.activeShopId = batch.shopId;
-        }
+        selectOrderDate(batch.date, batch.id);
         switchMainTab("order");
       }
     } else if (action === "copy-batch-group") {

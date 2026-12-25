@@ -1,5 +1,5 @@
 import { normalizeToPayloadV2 } from "@/pages/takeout/migrate";
-import { adjustPersonDishDelta } from "@/pages/takeout/modals";
+import { addDishLineToActiveBatch, adjustPersonDishDelta } from "@/pages/takeout/modals";
 import { getDishVisualMeta } from "@/pages/takeout/render";
 import {
   buildCSVExportContent,
@@ -17,9 +17,17 @@ import {
   parseCSVText,
   toNumericPrice,
 } from "@/pages/takeout/settlement";
-import { loadOrderUiMode, setOrderUiMode, state } from "@/pages/takeout/store";
+import {
+  createNewBatch,
+  getActiveBatch,
+  loadOrderUiMode,
+  selectOrderDate,
+  selectOrderShop,
+  setOrderUiMode,
+  state,
+} from "@/pages/takeout/store";
 import type { OrderBatch, PersonItem } from "@/pages/takeout/types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const samplePeople: PersonItem[] = [
   { id: "p-1", name: "自己", isSelf: true },
@@ -374,5 +382,78 @@ describe("takeout v2 settlement, split, and migration", () => {
     tpls.personHistory.title = "{{personName}} 账单（{{count}}笔）";
     const history = buildPersonHistoryText(sampleBatches, samplePeople, "自己", tpls);
     expect(history).toContain("自己 账单（1笔）");
+  });
+});
+
+describe("takeout shop selection", () => {
+  it("keeps the original bill intact and opens a separate bill on the first dish from another shop", () => {
+    const saved = { ...state };
+    vi.useFakeTimers();
+    try {
+      state.batches = [];
+      state.shops = [
+        { id: "cotton", name: "棉小城", categories: [], dishes: [] },
+        {
+          id: "beef",
+          name: "牛肉店",
+          categories: ["主食"],
+          dishes: [
+            { id: "guo", name: "炒粿", category: "主食", specs: [{ name: "标配", price: 12 }] },
+          ],
+        },
+      ];
+      const cotton = createNewBatch("2026-12-04", "午餐", "cotton");
+      addDishLineToActiveBatch({ dishName: "米饭", specName: "", unitPrice: 2 });
+      cotton.deliveryFee = 3;
+      const before = structuredClone(cotton);
+      selectOrderShop("beef");
+      expect(getActiveBatch()).toBeNull();
+      expect(state.batches).toHaveLength(1);
+      adjustPersonDishDelta("guo", 1);
+      selectOrderShop("beef");
+      adjustPersonDishDelta("guo", 1);
+      expect(state.batches).toHaveLength(2);
+      expect(cotton).toEqual(before);
+      const beef = getActiveBatch();
+      expect(beef).toMatchObject({
+        shopId: "beef",
+        shopName: "牛肉店",
+        deliveryFee: 0,
+        items: [{ dishName: "炒粿", quantity: 2 }],
+      });
+      if (!beef) throw new Error("missing beef order");
+      expect(buildMerchantOrderText(beef)).toContain("牛肉店");
+      expect(buildMerchantOrderText(cotton)).not.toContain("炒粿");
+      selectOrderDate(cotton.date, cotton.id);
+      expect(state.activeShopId).toBe("cotton");
+      expect(getActiveBatch()).toBe(cotton);
+      selectOrderDate("2026-12-05");
+      expect(getActiveBatch()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      Object.assign(state, saved);
+    }
+  });
+
+  it("reuses an empty bill but never moves fees to a different shop", () => {
+    const saved = { ...state };
+    try {
+      state.batches = [];
+      const [first, second] = state.shops;
+      if (!first || !second) throw new Error("missing default shops");
+      const empty = createNewBatch(state.selectedDate, "晚餐", first.id);
+      expect(selectOrderShop(second.id)).toBe(true);
+      expect(getActiveBatch()).toMatchObject({
+        id: empty.id,
+        shopName: second.name,
+        shopId: second.id,
+      });
+      empty.packagingFee = 2;
+      selectOrderShop(first.id);
+      expect(getActiveBatch()).toBeNull();
+      expect(empty.shopId).toBe(second.id);
+    } finally {
+      Object.assign(state, saved);
+    }
   });
 });

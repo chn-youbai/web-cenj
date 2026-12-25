@@ -28,6 +28,7 @@ import {
   getActiveBatch,
   getActiveShop,
   getManageShop,
+  selectOrderShop,
   state,
 } from "./store";
 import type { DishItem, DishSpec, OrderLineItem, TakeoutShop } from "./types";
@@ -177,7 +178,7 @@ export function adjustPersonDishDelta(dishId: string, delta: number): void {
 
   const batch = getActiveBatch();
   const person = state.people.find((p) => p.id === state.selectedPersonId) ?? state.people[0];
-  if (!batch || !person) return;
+  if (!batch || batch.shopId !== shop.id || !person) return;
 
   let targetIdx = -1;
   for (let i = batch.items.length - 1; i >= 0; i -= 1) {
@@ -259,6 +260,11 @@ export function selectSpecIndex(idx: number): void {
 export function confirmAddDishFromSpecModal(): void {
   const dish = state.currentModalDish;
   if (!dish) return;
+  if (!getActiveShop().dishes.includes(dish)) {
+    closeModal("spec-modal");
+    showTakeoutToast("店铺或菜单已更新，请重新选菜");
+    return;
+  }
   const spec = dish.specs[state.selectedSpecIndex] ?? dish.specs[0];
   const priceInput = document.getElementById("modal-custom-price") as HTMLInputElement | null;
   const qtyInput = document.getElementById("modal-dish-qty") as HTMLInputElement | null;
@@ -566,7 +572,7 @@ export function saveShopFromModal(): void {
     };
     state.shops.push(newShop);
     state.manageShopId = newShop.id;
-    state.activeShopId = newShop.id;
+    selectOrderShop(newShop.id);
   }
 
   closeModal("shop-modal");
