@@ -13,7 +13,7 @@ import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type HorizonVehicleModelSpec, getPaintSwatch, getVehicleModelSpec } from "./cars";
-import { buildCoast } from "./coast";
+import { buildCoast, buildLighthouseDetails, seaColors } from "./coast";
 import { prepareConceptCar, prepareToyCar } from "./exhibit-cars";
 import type { GhostFrame, VehicleState } from "./physics";
 import {
@@ -885,9 +885,11 @@ export class HorizonScene {
       const g = queryGround(x, z, undefined, track);
       const isBridge = track.isBridgeZone(g.roadInfo.sample.zone);
       const isTunnel = track.isTunnelZone(g.roadInfo.sample.zone);
+      // 地形网格单格宽度近 7 米，开口额外退让一个对角线，防止岩面插入弯道内衬。
+      const bore = isCoastal && isTunnel && g.roadInfo.distance < track.guardrailOffset + 12;
 
       const y =
-        isBridge && g.roadInfo.distance < 20
+        (isBridge && g.roadInfo.distance < 20) || bore
           ? -5.2
           : isTunnel && g.roadInfo.distance < track.guardrailOffset + 2.4
             ? g.roadInfo.roadY - 0.95
@@ -902,6 +904,12 @@ export class HorizonScene {
         if (y < 0.8) {
           // 潮间带深色湿礁岩与浅滩细沙
           c.setRGB(0.24, 0.29, 0.35);
+        } else if (
+          track.lighthouseSpot &&
+          Math.hypot(x - track.lighthouseSpot.x, z - track.lighthouseSpot.z) < 55
+        ) {
+          const grass = THREE.MathUtils.smoothstep(y, 4, 13);
+          c.setRGB(0.16 + grass * 0.11, 0.19 + grass * 0.21, 0.2 - grass * 0.08);
         } else if (
           g.roadInfo.sample.zone === "cliff_climb" ||
           g.roadInfo.sample.zone === "twin_hairpins" ||
@@ -956,8 +964,10 @@ export class HorizonScene {
 
     // 水面（暮光湖暖青镜面 vs 潮汐海岸深蓝海浪面）
     const waterSize = isCoastal ? 2400 : 1500;
-    const lakeGeo = new THREE.PlaneGeometry(waterSize, waterSize);
+    const divisions = isCoastal ? 136 : 1;
+    const lakeGeo = new THREE.PlaneGeometry(waterSize, waterSize, divisions, divisions);
     lakeGeo.rotateX(-Math.PI / 2);
+    if (isCoastal) seaColors(lakeGeo, track);
     const ripples = document.createElement("canvas");
     ripples.width = 256;
     ripples.height = 256;
@@ -975,12 +985,13 @@ export class HorizonScene {
     this.water.wrapS = this.water.wrapT = THREE.RepeatWrapping;
     this.water.repeat.set(isCoastal ? 34 : 20, isCoastal ? 64 : 44);
     const lakeMat = new THREE.MeshStandardMaterial({
-      color: isCoastal ? 0x124e78 : 0x397493,
+      color: isCoastal ? 0xffffff : 0x397493,
+      vertexColors: isCoastal,
       normalMap: this.water,
       normalScale: new THREE.Vector2(isCoastal ? 0.28 : 0.19, isCoastal ? 0.28 : 0.19),
-      roughness: isCoastal ? 0.14 : 0.1,
-      metalness: isCoastal ? 0.54 : 0.48,
-      envMapIntensity: isCoastal ? 1.22 : 1.05,
+      roughness: isCoastal ? 0.36 : 0.1,
+      metalness: isCoastal ? 0.16 : 0.48,
+      envMapIntensity: isCoastal ? 0.49 : 1.05,
     });
     const lake = new THREE.Mesh(lakeGeo, lakeMat);
     lake.position.y = track.waterLevel;
@@ -1288,134 +1299,100 @@ export class HorizonScene {
       }
     }
 
-    // 大桥桥墩 & 隧道（暮光湖柱廊隧道 vs 潮汐海岸渐亮海蚀白岩拱洞）
-    const concreteMat = new THREE.MeshStandardMaterial({
-      color: isCoastal ? 0xdbe3ec : 0x475569,
-      roughness: 0.74,
-    });
-    const tunnelRoofMat = new THREE.MeshStandardMaterial({
-      color: isCoastal ? 0x64748b : 0x262e3d,
-      roughness: 0.85,
-      side: THREE.DoubleSide,
-    });
-    const warmLampMat = new THREE.MeshStandardMaterial({
-      color: 0xffd28a,
-      emissive: 0xffa63d,
-      emissiveIntensity: 3.5,
-    });
-    const tunnelEdgeGlowMat = new THREE.MeshBasicMaterial({
-      color: isCoastal ? 0x38f2ff : 0xffbe55,
-      toneMapped: false,
-    });
+    // 暮光湖沿用柱廊隧道，潮汐海岸的连续桥隧由 coast.ts 统一构建。
+    if (!isCoastal) {
+      const concreteMat = new THREE.MeshStandardMaterial({
+        color: 0x475569,
+        roughness: 0.74,
+      });
+      const tunnelRoofMat = new THREE.MeshStandardMaterial({
+        color: 0x262e3d,
+        roughness: 0.85,
+        side: THREE.DoubleSide,
+      });
+      const warmLampMat = new THREE.MeshStandardMaterial({
+        color: 0xffd28a,
+        emissive: 0xffa63d,
+        emissiveIntensity: 3.5,
+      });
+      const tunnelEdgeGlowMat = new THREE.MeshBasicMaterial({
+        color: 0xffbe55,
+        toneMapped: false,
+      });
 
-    const bridgePierGeo = new THREE.BoxGeometry(3.1, 22, 3.1);
-    const bridgeDeckSkirtGeo = new THREE.BoxGeometry(halfW * 2 + 3.4, 1.35, 10.5);
-    const tunnelColGeo = new THREE.BoxGeometry(1.2, 8.6, 1.4);
-    const tunnelSlabGeo = new THREE.BoxGeometry(halfW * 2 + 5.2, 1.3, 11.8);
-    const tunnelLightGeo = new THREE.BoxGeometry(5.8, 0.24, 0.6);
-    const edgeStripGeo = new THREE.BoxGeometry(0.24, 0.16, 10.2);
+      const bridgePierGeo = new THREE.BoxGeometry(3.1, 22, 3.1);
+      const bridgeDeckSkirtGeo = new THREE.BoxGeometry(halfW * 2 + 3.4, 1.35, 10.5);
+      const tunnelColGeo = new THREE.BoxGeometry(1.2, 8.6, 1.4);
+      const tunnelSlabGeo = new THREE.BoxGeometry(halfW * 2 + 5.2, 1.3, 11.8);
+      const tunnelLightGeo = new THREE.BoxGeometry(5.8, 0.24, 0.6);
+      const edgeStripGeo = new THREE.BoxGeometry(0.24, 0.16, 10.2);
 
-    // 预统计隧道区间首尾索引，以在潮汐海岸实现“出口提前渐亮”速度感
-    let tunnelFirst = -1;
-    let tunnelLast = -1;
-    for (let i = 0; i < n; i++) {
-      if (track.isTunnelZone(getRoadSampleAt(i, track).zone)) {
-        if (tunnelFirst < 0) tunnelFirst = i;
-        tunnelLast = i;
-      }
-    }
+      for (let i = 0; i < n; i++) {
+        const s = getRoadSampleAt(i, track);
+        const yaw = yawFromTangent(s.tx, s.tz);
 
-    for (let i = 0; i < n; i++) {
-      const s = getRoadSampleAt(i, track);
-      const yaw = yawFromTangent(s.tx, s.tz);
+        if (track.isBridgeZone(s.zone)) {
+          if (i % 2 === 0) {
+            const deckBeam = new THREE.Mesh(bridgeDeckSkirtGeo, concreteMat);
+            deckBeam.position.set(s.x, s.y - 0.78, s.z);
+            deckBeam.rotation.set(s.pitch, yaw, s.bank, "YXZ");
+            this.worldGroup.add(deckBeam);
+          }
+          if (i % 6 === 0) {
+            const pier = new THREE.Mesh(bridgePierGeo, concreteMat);
+            pier.position.set(s.x, s.y - 11.2, s.z);
+            pier.rotation.y = yaw;
+            pier.castShadow = true;
+            this.worldGroup.add(pier);
 
-      if (track.isBridgeZone(s.zone)) {
-        if (i % 2 === 0) {
-          const deckBeam = new THREE.Mesh(bridgeDeckSkirtGeo, concreteMat);
-          deckBeam.position.set(s.x, s.y - 0.78, s.z);
-          deckBeam.rotation.set(s.pitch, yaw, s.bank, "YXZ");
-          this.worldGroup.add(deckBeam);
-        }
-        if (i % 6 === 0) {
-          const pier = new THREE.Mesh(bridgePierGeo, concreteMat);
-          pier.position.set(s.x, s.y - 11.2, s.z);
-          pier.rotation.y = yaw;
-          pier.castShadow = true;
-          this.worldGroup.add(pier);
-
-          for (const side of [-1, 1]) {
-            const lx = s.x + s.nx * side * (railOff + 0.5);
-            const lz = s.z + s.nz * side * (railOff + 0.5);
-            const lampPost = new THREE.Mesh(flagPoleGeo, poleMat);
-            lampPost.position.set(lx, s.y + 2.6, lz);
-            const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.22, 0.4), warmLampMat);
-            bulb.position.set(
-              s.x + s.nx * side * (railOff - 0.1),
-              s.y + 5.2,
-              s.z + s.nz * side * (railOff - 0.1),
-            );
-            bulb.rotation.y = yaw;
-            this.worldGroup.add(lampPost, bulb);
+            for (const side of [-1, 1]) {
+              const lx = s.x + s.nx * side * (railOff + 0.5);
+              const lz = s.z + s.nz * side * (railOff + 0.5);
+              const lampPost = new THREE.Mesh(flagPoleGeo, poleMat);
+              lampPost.position.set(lx, s.y + 2.6, lz);
+              const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.22, 0.4), warmLampMat);
+              bulb.position.set(
+                s.x + s.nx * side * (railOff - 0.1),
+                s.y + 5.2,
+                s.z + s.nz * side * (railOff - 0.1),
+              );
+              bulb.rotation.y = yaw;
+              this.worldGroup.add(lampPost, bulb);
+            }
           }
         }
-      }
 
-      if (track.isTunnelZone(s.zone) && i % 2 === 0) {
-        const g = new THREE.Group();
-        g.position.set(s.x, s.y, s.z);
-        g.rotation.set(s.pitch, yaw, 0, "YXZ");
+        if (track.isTunnelZone(s.zone) && i % 2 === 0) {
+          const g = new THREE.Group();
+          g.position.set(s.x, s.y, s.z);
+          g.rotation.set(s.pitch, yaw, 0, "YXZ");
 
-        const span = Math.max(1, tunnelLast - tunnelFirst);
-        const tunnelProg = Math.max(0, Math.min(1, (i - tunnelFirst) / span));
-        // 出口前最后 32% 提前渐亮（洞口天光涌入感）
-        const exitBoost = isCoastal ? Math.max(0, (tunnelProg - 0.68) / 0.32) : 0;
+          const leftCol = new THREE.Mesh(tunnelColGeo, concreteMat);
+          leftCol.position.set(-(railOff + 1.15), 4.3, 0);
+          leftCol.castShadow = true;
+          const rightCol = new THREE.Mesh(tunnelColGeo, concreteMat);
+          rightCol.position.set(railOff + 1.15, 4.3, 0);
+          rightCol.castShadow = true;
 
-        const leftCol = new THREE.Mesh(tunnelColGeo, concreteMat);
-        leftCol.position.set(-(railOff + 1.15), 4.3, 0);
-        leftCol.castShadow = true;
-        const rightCol = new THREE.Mesh(tunnelColGeo, concreteMat);
-        rightCol.position.set(railOff + 1.15, 4.3, 0);
-        rightCol.castShadow = true;
+          const roof = new THREE.Mesh(tunnelSlabGeo, tunnelRoofMat);
+          roof.position.set(0, 8.75, 0);
+          roof.castShadow = true;
 
-        const roof = new THREE.Mesh(tunnelSlabGeo, tunnelRoofMat);
-        roof.position.set(0, 8.75, 0);
-        roof.castShadow = true;
+          const lamp = new THREE.Mesh(tunnelLightGeo, warmLampMat);
+          lamp.position.set(0, 7.95, 0);
 
-        const lampMat =
-          exitBoost > 0.05
-            ? new THREE.MeshStandardMaterial({
-                color: 0xfff9eb,
-                emissive: 0xffe9b8,
-                emissiveIntensity: 3.6 + exitBoost * 4.8,
-              })
-            : warmLampMat;
-        const lamp = new THREE.Mesh(tunnelLightGeo, lampMat);
-        lamp.position.set(0, 7.95, 0);
+          // 双侧低位导光车道边线（即使在低画质关闭阴影时也能一眼看清隧道弯道边缘）
+          const leftGuide = new THREE.Mesh(edgeStripGeo, tunnelEdgeGlowMat);
+          leftGuide.position.set(-(halfW + 0.25), 0.18, 0);
+          const rightGuide = new THREE.Mesh(edgeStripGeo, tunnelEdgeGlowMat);
+          rightGuide.position.set(halfW + 0.25, 0.18, 0);
 
-        // 双侧低位导光车道边线（即使在低画质关闭阴影时也能一眼看清隧道弯道边缘）
-        const leftGuide = new THREE.Mesh(edgeStripGeo, tunnelEdgeGlowMat);
-        leftGuide.position.set(-(halfW + 0.25), 0.18, 0);
-        const rightGuide = new THREE.Mesh(edgeStripGeo, tunnelEdgeGlowMat);
-        rightGuide.position.set(halfW + 0.25, 0.18, 0);
+          g.add(leftCol, rightCol, roof, lamp, leftGuide, rightGuide);
 
-        g.add(leftCol, rightCol, roof, lamp, leftGuide, rightGuide);
-
-        if (isCoastal) {
-          // 海蚀拱洞斜撑岩拱肋条（保证净空 > 8.2m 绝不侵入行车或跟车相机空间）
-          const haunchGeo = new THREE.BoxGeometry(2.8, 1.1, 11.4);
-          const lh = new THREE.Mesh(haunchGeo, tunnelRoofMat);
-          lh.position.set(-(railOff - 0.2), 7.8, 0);
-          lh.rotation.z = 0.48;
-          const rh = new THREE.Mesh(haunchGeo, tunnelRoofMat);
-          rh.position.set(railOff - 0.2, 7.8, 0);
-          rh.rotation.z = -0.48;
-          g.add(lh, rh);
+          this.worldGroup.add(g);
         }
-
-        this.worldGroup.add(g);
       }
     }
-
     // 起点/终点赛事龙门架
     const s0 = getRoadSampleAt(0, track);
     const gantry = new THREE.Group();
@@ -1470,88 +1447,11 @@ export class HorizonScene {
 
   private buildTidalCoastLandmarks(track: HorizonTrackData): void {
     buildCoast(this.worldGroup, track, mulberry32(20261215));
-    const railOff = track.guardrailOffset;
     const steelDarkMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       metalness: 0.68,
       roughness: 0.38,
     });
-    // 3. 潮汐跨海长桥双座 48m H 型斜拉索主塔与扇形斜拉钢索
-    const bridgeSamples: number[] = [];
-    for (let i = 0; i < track.samples.length; i++) {
-      if (track.isBridgeZone(getRoadSampleAt(i, track).zone)) bridgeSamples.push(i);
-    }
-    if (bridgeSamples.length > 20) {
-      const towerIndices = [
-        bridgeSamples[Math.floor(bridgeSamples.length * 0.28)] ?? bridgeSamples[0] ?? 0,
-        bridgeSamples[Math.floor(bridgeSamples.length * 0.72)] ?? bridgeSamples[0] ?? 0,
-      ];
-      const pylonMat = new THREE.MeshStandardMaterial({
-        color: 0xf1f5f9,
-        roughness: 0.45,
-        metalness: 0.15,
-      });
-      const cableMat = new THREE.LineBasicMaterial({
-        color: 0xdbeafe,
-        transparent: true,
-        opacity: 0.78,
-      });
-
-      for (const tIdx of towerIndices) {
-        const ts = getRoadSampleAt(tIdx, track);
-        const yaw = yawFromTangent(ts.tx, ts.tz);
-        const tower = new THREE.Group();
-        tower.position.set(ts.x, ts.y, ts.z);
-        tower.rotation.y = yaw;
-
-        const pylonSpan = railOff + 2.2;
-        const pylonGeo = new THREE.BoxGeometry(2.4, 54, 2.8);
-        const pL = new THREE.Mesh(pylonGeo, pylonMat);
-        pL.position.set(-pylonSpan, 18, 0);
-        pL.castShadow = true;
-        const pR = new THREE.Mesh(pylonGeo, pylonMat);
-        pR.position.set(pylonSpan, 18, 0);
-        pR.castShadow = true;
-
-        const crossUpper = new THREE.Mesh(
-          new THREE.BoxGeometry(pylonSpan * 2 + 2.4, 2.2, 2.4),
-          pylonMat,
-        );
-        crossUpper.position.set(0, 36, 0);
-        crossUpper.castShadow = true;
-
-        const crossMid = new THREE.Mesh(
-          new THREE.BoxGeometry(pylonSpan * 2 + 2.4, 1.8, 2.2),
-          pylonMat,
-        );
-        crossMid.position.set(0, 22, 0);
-
-        // 塔顶红色航空障碍警示灯
-        const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c, toneMapped: false });
-        for (const side of [-1, 1]) {
-          const light = new THREE.Mesh(new THREE.SphereGeometry(0.48, 8, 8), beaconMat);
-          light.position.set(side * pylonSpan, 45.4, 0);
-          tower.add(light);
-        }
-
-        // 双侧扇形斜拉钢索连接桥面与索塔顶端
-        const cablePts: number[] = [];
-        for (const side of [-1, 1]) {
-          for (const dSpan of [-56, -42, -28, -14, 14, 28, 42, 56]) {
-            const topY = 39 + (Math.abs(dSpan) / 56) * 4.5;
-            cablePts.push(side * pylonSpan, topY, 0, side * (railOff + 0.6), 0.8, dSpan);
-          }
-        }
-        const cableGeo = new THREE.BufferGeometry();
-        cableGeo.setAttribute("position", new THREE.Float32BufferAttribute(cablePts, 3));
-        const cables = new THREE.LineSegments(cableGeo, cableMat);
-
-        tower.add(pL, pR, crossUpper, crossMid, cables);
-        this.worldGroup.add(tower);
-      }
-    }
-
-    // 4. 海角红白灯塔（位于跨海长桥正前方视觉终点）
     if (track.lighthouseSpot) {
       const lh = new THREE.Group();
       const g = queryGround(track.lighthouseSpot.x, track.lighthouseSpot.z, undefined, track);
@@ -1614,6 +1514,7 @@ export class HorizonScene {
       this.lighthouseBeacon = beamPivot;
 
       lh.add(gallery, lantern, dome, cottage, cottageRoof, beamPivot);
+      buildLighthouseDetails(lh);
       this.worldGroup.add(lh);
     }
   }
@@ -1947,6 +1848,19 @@ export class HorizonScene {
     this.garageBlend += ((garageOpen ? 1 : 0) - this.garageBlend) * Math.min(1, (dt || 0.016) * 8);
 
     // 1. 实时阴影相机跟随玩家
+    if (this.track.id === "tidal_coast") {
+      const sector = this.track.sectors[vehicle.sectorIndex];
+      // 用沿线距离平滑过渡，正反向行驶和重置都得到相同曝光。
+      const depth =
+        sector && this.track.isTunnelZone(sector.id)
+          ? Math.min(vehicle.lapFraction - sector.startFrac, sector.endFrac - vehicle.lapFraction) *
+            this.track.totalLength
+          : 0;
+      const shade = THREE.MathUtils.smoothstep(depth, 0, 58);
+      this.sunLight.intensity = 3.35 - 2.93 * shade;
+      this.headlightSpot.intensity = 28 + 68 * shade;
+      this.renderer.toneMappingExposure = 1.05 - 0.23 * shade;
+    }
     this.sunTarget.position.set(vehicle.x, vehicle.y, vehicle.z);
     this.sunLight.position.set(
       vehicle.x + this.sunDir.x * 135,
@@ -2112,10 +2026,10 @@ export class HorizonScene {
     const garageFov = portrait ? 48 : 38;
     const halfTan = Math.tan(THREE.MathUtils.degToRad(garageFov * 0.5));
     const carSpan = camCal.garageDist * 0.72;
-    const fittedGarageDist = Math.max(
-      camCal.garageDist,
-      carSpan / Math.max(0.18, freeFracX * 0.85 * 2 * halfTan * this.camera.aspect),
-    );
+    // 窄展台先为车头透视留出边距，再限制推进幅度，避免摆动时被抽屉遮挡。
+    const stageWidth = Math.max(0.24, freeFracX * 2 * halfTan * this.camera.aspect);
+    const fittedGarageDist = Math.max(camCal.garageDist, carSpan / (stageWidth * 0.73));
+    const closestGarageDist = carSpan / (stageWidth * 0.77);
 
     const menuShowcase = Math.max(showcase, this.garageBlend);
     const introAngle = showcase * (0.87 + 0.09 * Math.sin(this.elapsed * 0.28));
@@ -2129,7 +2043,7 @@ export class HorizonScene {
     const fx = -Math.sin(heading);
     const fz = -Math.cos(heading);
     const trackDist = (close ? camCal.closeDist : camCal.chaseDist) + speed * 0.36;
-    const dynamicGarageDist = fittedGarageDist * (1 - 0.16 * zoomWave);
+    const dynamicGarageDist = Math.max(closestGarageDist, fittedGarageDist * (1 - 0.16 * zoomWave));
     const stageDist = THREE.MathUtils.lerp(6.75, dynamicGarageDist, this.garageBlend);
     const dist = THREE.MathUtils.lerp(hood ? camCal.hoodDist : trackDist, stageDist, menuShowcase);
 

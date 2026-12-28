@@ -2,7 +2,7 @@
 
 **核对基准**　2026-12-28，从 `main` 的 [686f0e9](https://github.com/chn-youbai/web-cenj/commit/686f0e9) 继续处理第 4 节待办。新接手时用 Git 核对当前分支与提交。协作规则见 [AGENTS.md](./AGENTS.md)。
 
-**最近变更**　潮汐海岸更新港口、白崖和切图资源释放。展板普通链接恢复 100% 缩放，手机工具栏随可用高度布局。展板和方块世界修复并发同步，画室增加独立中转握手测试。删除无引用的旧头像和首页游戏样式，保留站点图标、首页标识容器和独立游乐场。共享账号、外卖账本与远程控制按要求保持现有访问方式。
+**最近变更**　潮汐海岸更新港口、白崖、海蚀隧道、跨海桥和灯塔湾，改善车库构图并修复切图资源释放。见[同机位对照与回归记录](./docs/horizon/coast-review.md)。展板普通链接恢复 100% 缩放，手机工具栏随可用高度布局。展板和方块世界修复并发同步，画室增加独立中转握手测试。删除无引用的旧头像和首页游戏样式，保留站点图标、首页标识容器和独立游乐场。共享账号、外卖账本与远程控制按要求保持现有访问方式。
 
 **验证范围**　使用本地 SQLite、模拟 HTTP 和 WebSocket 验证协议，另跑画室 Python 测试。未访问线上业务数据、接入真实 GPU 或操作云端 Drive。先前外卖切店和文案修复见第 4、5 节。
 
@@ -92,7 +92,7 @@ web-cenj/
 │                                 # sign, sub, sub-links, subscription, takeout, upload-asset, video, videos, vocab, voxel, [[catchall]]
 │
 ├── docs/Gemini-Carbon-Horizon.md  # Carbon 返工任务书（岬湾 GT、砾石 RS、潮汐海岸）
-├── docs/horizon/                 # 首版车库与港口对照截图
+├── docs/horizon/                 # 首版截图、coast-review.md 场景回归与 tidal-comparison.jpg 五段对照
 ├── data/
 │   ├── schema.sql                # D1 7 张表建表 SQL
 │   ├── vocab.json                # 1.1 万词离线词库（dev 提供 /data/，构建拷贝到 dist/data/）
@@ -231,21 +231,23 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 
 | 证据 | 能确认的范围 |
 | --- | --- |
+| 2026-12-28，地平线 | [cea47ed](https://github.com/chn-youbai/web-cenj/commit/cea47ed) 更新港口、白崖与资源清理。随后完成桥隧和灯塔湾。五车两图通过物理模拟，浏览器检查两种模式、车库、六次切换、重试与幽灵。详见[复测范围](./docs/horizon/coast-review.md)。 |
 | 2026-12-28，[00ac468](https://github.com/chn-youbai/web-cenj/commit/00ac468) | 33 个文件、180 个 Vitest 用例通过，构建有 Three.js 体积警告。两种点餐界面和五类文案在 Chromium 本地模拟账本下通过。 |
 | 2026-12-28，手机和赛道 | Chromium 暗色 390×660、390×742、844×339 下测试展板落笔、撤销和重做，方块进入、跳跃、暂停和恢复。SwiftShader 低档追尾复拍发车区和白崖。 |
-| 2026-12-28，协作同步 | 内存 SQLite 执行实际 SQL，覆盖双写、版本分页、清空/重置后的旧写入。客户端测试覆盖晚到轮询、后台分批和切换世界。 |
+| 2026-12-28，协作同步 | 内存 SQLite 执行实际 SQL，覆盖双写、版本分页、清空/重置后的旧写入。客户端测试覆盖晚到轮询、后台分批、断网重试和切换世界。 |
 | 2026-12-28，画室 | 直连和连接器、图片权限、Drive 故障回退、两个原生 Worker 的握手、心跳与断线均为本地模拟。Python 21 个用例通过。 |
 | 2026-12-25，[406c240](https://github.com/chn-youbai/web-cenj/commit/406c240) | 账单元信息按模板渲染，添加多行编辑、预览、保存、重载和旧模板兼容测试。Chromium 使用模拟账本验证，未做真机 Safari 回归。 |
 | 2026-12-25，[7bd47d8](https://github.com/chn-youbai/web-cenj/commit/7bd47d8) | 切店时保护原拼单，纸感清单和平台点餐均做过本地模拟验证。 |
 | 2026-12-22，`3d58c20` 至 `89a48a6` | 八戒统一中继、临时链接、面板域名与旧缓存兼容。仅凭代码无法确认线上凭据或独立访问策略。 |
-| 本地全量检查，基准 `406c240` | Biome、两套 TypeScript 校验、30 文件 172 个 Vitest 用例、Vite 构建通过。另跑 Python 21 个用例通过。Three.js 分块有体积警告。 |
+| 2026-12-28，本轮全量检查 | Biome、两套 TypeScript 校验、33 文件 183 个 Vitest 用例、Vite 构建通过。另跑 Python 21 个用例通过。Three.js 分块有体积警告。 |
 | 外卖静态页面 | 两站均引用 `takeout-Kw-z7lj7.js`。仅核对外卖静态入口。 |
 | 画室历史记录 | 先前在 NexGPU RTX A4000 上验证过接管 Forge 和 Quick Tunnel，引导页曾返回 200。两引擎全流程与当前心跳须按需重新验证。 |
 
-### 待验证及可选工作
+### 仍需外部环境的验证
 
 - **画室**　真实 GPU、Drive 与独立中转的线上联调未做。按第 5 节分开核验。连接器使用当前版本的 Pages 协议。
-- **地平线**　首轮车模改动已入库。车库细节、连续切换资源占用、真实设备触控和帧率尚待验证。港口和白崖已开始分段更新，桥、隧道和灯塔湾待处理，验收条件见 [任务书](./docs/Gemini-Carbon-Horizon.md) 中，历史截图见 [docs/horizon](./docs/horizon/)。
+- **真机**　按[地平线任务书](./docs/Gemini-Carbon-Horizon.md)在实体设备复测多指操控、持续帧率与发热，另测 Safari 下的展板工具坞、方块世界横竖屏与外卖长模板编辑。
+- **线上**　双站静态资源可公开核对。真实 D1 的跨端交错写入、独立 Worker 与真实 GPU / Drive 链路需要专用测试数据和相应环境，不能由模拟结果推断。
 
 
 ## 5. 关键运行约束
@@ -291,8 +293,8 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 - **赛道与车模解耦**：`track_id`、`model_id` 相互独立。车型差异只在 [`cars.ts`](./src/pages/horizon/cars.ts) 的 `HORIZON_MODELS` 以小幅系数（±3–5%）体现，经 `resolveEffectiveCarSpec` 与调校相乘。458 为 1.0x 基线。新车 GLB 的轮子节点位于轴心，`wheelBaseRotX=0`。`ferrari.glb` 为 `-π/2`。`scene.ts` 的 `loadVehicleModel` 以最后一次请求为准。加载占位车时 `getLoadedModelId()` 返回 null，重试需要重新加载 GLB。计时赛恢复时 `setGhostModel` 使用最佳圈的 `modelId`，旧记录默认 458。同车型只共享几何，异车型按需加载。切图和退出要使迟到的回放请求失效。
 - **展厅车型**：`car_concept`、`toy_car` 在展厅和地平线共用 `public/models/cars/` 原始 GLB。地平线的 `exhibit-cars.ts` 校正概念车轮轴，把 Toy Car 的轮胎和轮盖从合并网格中拆成轮组并移除展示底布。两个车型使用原涂装，换色控件只在支持独立车漆的车型显示。车型 ID 由 `shared/types.ts` 同时提供给车库 URL、回放与排行榜。
 - **本地存档键**：暮光湖仍用 `cenj_horizon_best_v2` 等旧键。新赛道为 `cenj_horizon_{best|ghost|landmarks}_<trackId>_v<version>`。车库偏好含 trackId/modelId，缺失时回退 `twilight_lake` + `ferrari_458`。URL `?track=tidal_coast&model=cape_gt` 可直达。
-- **海岸景物**　[coast.ts](./src/pages/horizon/coast.ts) 按路面采样生成港区构件与白崖沉积层。仅改场景时保留中心线、检查点和版本。切图统一释放旧实例缓冲与去重后的纹理、几何、材质，保留两图共享的资源。
-- **车库展示 CSS**：车库为桌面左抽屉 / 竖屏手机底部抽屉。[`horizon.css`](./src/styles/horizon.css) 必须保留 `.hz-garage-showcase, .hz-garage-showcase * { box-sizing: border-box }`，否则 390 px 竖屏抽屉溢出，`×` 与返回按钮被裁切（修复已构建通过，**未在浏览器复测**）。
+- **海岸景物**　[coast.ts](./src/pages/horizon/coast.ts) 按路面采样生成港区、白崖、连续隧道和桥索锚点，灯塔与近岸礁石使用同一位置基准。隧道曝光按沿线路程过渡。仅改场景时保留中心线、检查点和版本。切图统一释放旧实例缓冲与去重后的纹理、几何、材质，保留两图共享的资源。
+- **车库展示 CSS**：车库为桌面左抽屉 / 竖屏手机底部抽屉。[`horizon.css`](./src/styles/horizon.css) 必须保留 `.hz-garage-showcase, .hz-garage-showcase * { box-sizing: border-box }`，否则 390 px 竖屏抽屉溢出，`×` 与返回按钮被裁切。Chromium 模拟 390 × 844 已复测，展示镜头推进时也应为车头保留边距。
 - **车模再生成**：`blender -b -P scripts/build_horizon_cars.py`（Blender 4.0 + `python3-numpy`）输出 `public/horizon/{cape_gt,gravel_rs}.glb`。许可与来源见 [`public/horizon/ASSETS.md`](./public/horizon/ASSETS.md)。Blender 无头无法导入 Draco 压缩的 `ferrari.glb`，校验 GLB 结构请直接解析 JSON chunk。
 - **排行榜**：`/api/horizon?track=` 按赛道分榜，每（赛道，类别）裁剪前 50。无效 `trackId` 返回 400。D1 `horizon_scores` 由 `ensureHorizonTables` 幂等 `ALTER TABLE` 增加 `track_id`（默认 `twilight_lake`）与 `model_id`（默认 `ferrari_458`），不改动已有数据。
 
@@ -317,7 +319,7 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 | 外卖 | 同日 A 店加菜、有费用后切 B 店，验证原单不变、B 店首菜开单。清空元信息再重载，核对同一人的预览与复制。另测金额变量只出现一次、手动换行与手机宽度。 |
 | 双站 | 先核对页面脚本与样式版本。经授权的接口联调还需比对业务状态和数据，排除 `local_only`、未绑定 DB 和缓存差异。 |
 | 画室 | 按模式分别测试探测、领单、进度、取消、出图、私密读取、Drive 及原生握手。退出时保留接管前已存在的进程。 |
-| 赛车 | 核对选车并发、失败重试、跨车型幽灵、赛道版本、旧存档和分榜。两车资产来源见 [地平线许可](./public/horizon/ASSETS.md) 与 [展厅许可](./public/models/cars/ASSETS.md)。 |
+| 赛车 | 核对选车并发、失败重试、跨车型幽灵、赛道版本、旧存档和分榜。沿[五处机位](./docs/horizon/coast-review.md)复拍，切图换车至少五次，比较相同组合的资源计数。两车资产来源见 [地平线许可](./public/horizon/ASSETS.md) 与 [展厅许可](./public/models/cars/ASSETS.md)。 |
 | 方块与展板 | 验证横竖屏、暂停与输入。展板不带坐标时应为 100%，带坐标时应恢复分享视角。两端从同一版本交错写入，确认下次轮询收到另一端修改。重置后重放旧代次请求应返回 409，重新拉取完整状态。 |
 
 交付时说明核对的提交、涉及的文件、验证方法和未覆盖项。旧记录标注日期与范围，避免把一次历史验证沿用为当前服务状态。

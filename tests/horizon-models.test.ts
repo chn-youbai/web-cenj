@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { buildCoast } from "@/pages/horizon/coast";
 import { HorizonScene } from "@/pages/horizon/scene";
+import { TIDAL_COAST_TRACK, getRoadSampleAt } from "@/pages/horizon/world-data";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 
@@ -226,4 +228,35 @@ it("切图释放实例缓冲，重复引用的材质和贴图只释放一次", (
   (scene as unknown as { clearWorldGroup(): void }).clearWorldGroup();
   expect(group.children).toHaveLength(0);
   for (const spy of disposals) expect(spy).toHaveBeenCalledTimes(1);
+});
+
+it("沿潮汐海岸每段中点核对桥底与洞壁连续，确保车道净空", () => {
+  const track = TIDAL_COAST_TRACK;
+  const group = new THREE.Group();
+  buildCoast(group, track, () => 0.5);
+  group.updateMatrixWorld(true);
+  const shells = group.children.filter((item) => !(item instanceof THREE.InstancedMesh));
+  const ray = new THREE.Raycaster();
+  function distance(origin: THREE.Vector3, direction: THREE.Vector3) {
+    ray.set(origin, direction.normalize());
+    return ray.intersectObjects(shells, false)[0]?.distance ?? Number.POSITIVE_INFINITY;
+  }
+  for (const s of track.samples) {
+    const tunnel = track.isTunnelZone(s.zone);
+    if (!tunnel && !track.isBridgeZone(s.zone)) continue;
+    const next = getRoadSampleAt(s.index + 1, track);
+    const point = new THREE.Vector3((s.x + next.x) / 2, (s.y + next.y) / 2 + 1, (s.z + next.z) / 2);
+    if (tunnel) {
+      const ceiling = distance(point, new THREE.Vector3(0, 1, 0));
+      expect(ceiling).toBeGreaterThan(8);
+      expect(ceiling).toBeLessThan(9);
+      for (const side of [-1, 1]) {
+        const wall = distance(point, new THREE.Vector3(s.nx * side, 0, s.nz * side));
+        expect(wall).toBeGreaterThan(track.guardrailOffset);
+        expect(wall).toBeLessThan(11);
+      }
+    } else {
+      expect(distance(point, new THREE.Vector3(0, -1, 0))).toBeCloseTo(2.6, 1);
+    }
+  }
 });

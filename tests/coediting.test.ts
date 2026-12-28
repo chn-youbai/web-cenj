@@ -1,3 +1,4 @@
+import type { SignOp } from "@shared/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SignCloudSync } from "../src/pages/sign/sync";
 import { VoxelCloudSync } from "../src/pages/voxel/sync";
@@ -87,14 +88,54 @@ describe("客户端增量同步", () => {
       sync.destroy();
     }
   });
+  it("短暂断网后重试保留最新编辑，并从原版本补读", async () => {
+    const { sync, onRemoteDelta } = board();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(snapshot(1)))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(Response.json({ status: "ok", epoch: 1, revision: 3, activeCount: 2 }))
+      .mockResolvedValueOnce(Response.json(snapshot(3)));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      await sync.loadBoard();
+      sync.queueOp({ type: "delete", id: "s_mine" });
+      await sync.flushNow();
+      const restore: SignOp = {
+        type: "put",
+        stroke: {
+          id: "s_mine",
+          brush: "marker",
+          color: "ink",
+          size: 3,
+          points: [3, 5, 1],
+          created_at: 1,
+        },
+      };
+      sync.queueOp(restore);
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(JSON.parse(fetcher.mock.calls[2]?.[1].body)).toEqual({ epoch: 1, ops: [restore] });
+      expect(fetcher.mock.calls[3]?.[0]).toBe("/api/sign?since=1&epoch=1");
+      expect(onRemoteDelta).toHaveBeenCalledTimes(1);
+    } finally {
+      sync.destroy();
+    }
+  });
   it("旧世界迟到的加载回复不会覆盖新世界", async () => {
     let release!: () => void;
+    let started!: () => void;
+    const fetching = new Promise<void>((r) => {
+      started = r;
+    });
     const slow = new Promise<void>((r) => {
       release = r;
     });
     vi.stubGlobal("fetch", async (url: string) => {
       const id = url.split("world=")[1];
-      if (id === "slow") await slow;
+      if (id === "slow") {
+        started();
+        await slow;
+      }
       return Response.json({
         status: "ok",
         world: { id },
@@ -113,6 +154,7 @@ describe("客户端增量同步", () => {
     });
     try {
       const first = sync.loadWorld("slow");
+      await fetching;
       await sync.loadWorld("new");
       release();
       await first;
