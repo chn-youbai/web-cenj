@@ -13,6 +13,7 @@ import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type HorizonVehicleModelSpec, getPaintSwatch, getVehicleModelSpec } from "./cars";
+import { buildCoast } from "./coast";
 import { prepareConceptCar, prepareToyCar } from "./exhibit-cars";
 import type { GhostFrame, VehicleState } from "./physics";
 import {
@@ -369,13 +370,11 @@ export class HorizonScene {
   private disposeObjectTree(root: THREE.Object3D, disposeGeometry = true): void {
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
 
     root.traverse((obj) => {
-      if (
-        obj instanceof THREE.Mesh ||
-        obj instanceof THREE.InstancedMesh ||
-        obj instanceof THREE.LineSegments
-      ) {
+      if (obj instanceof THREE.InstancedMesh) obj.dispose();
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
         if (disposeGeometry && obj.geometry) geometries.add(obj.geometry);
         const mat = obj.material;
         if (Array.isArray(mat)) {
@@ -392,15 +391,14 @@ export class HorizonScene {
 
     for (const mat of materials) {
       if (this.protectedMaterials.has(mat)) continue;
-      const rec = mat as unknown as Record<string, unknown>;
-      for (const key of ["map", "normalMap", "roughnessMap", "emissiveMap", "alphaMap"]) {
-        const tex = rec[key];
+      for (const tex of Object.values(mat)) {
         if (tex instanceof THREE.Texture && !this.protectedTextures.has(tex)) {
-          tex.dispose();
+          textures.add(tex);
         }
       }
       mat.dispose();
     }
+    for (const tex of textures) tex.dispose();
   }
 
   /** 切换当前赛道场景：清理旧地形/建筑/植被/胎痕，应用新地图天光与海湖地貌 */
@@ -421,17 +419,10 @@ export class HorizonScene {
     this.trees = [];
     this.balloons = [];
     this.lighthouseBeacon = null;
-    if (this.water && !this.protectedTextures.has(this.water)) {
-      this.water.dispose();
-    }
+    // 统一遍历一次，水面 normalMap 和重复使用的材质只释放一次。
     this.water = null;
-
-    while (this.worldGroup.children.length > 0) {
-      const child = this.worldGroup.children[0];
-      if (!child) break;
-      this.worldGroup.remove(child);
-      this.disposeObjectTree(child);
-    }
+    this.disposeObjectTree(this.worldGroup);
+    this.worldGroup.clear();
   }
 
   private clearSkidsAndParticles(): void {
@@ -1477,133 +1468,14 @@ export class HorizonScene {
     }
   }
 
-  /**
-   * 02 潮汐海岸专属大型地标建筑群（令高速驾驶时仅凭地标即可提前预判每一个弯角）：
-   * 1. 港口起点开放式钢构维修棚 + 码头集装箱堆场 + 双座港口龙门吊
-   * 2. 白崖爬坡段内侧层状石灰岩崖壁岩柱
-   * 3. 潮汐跨海长桥双座 48m H 型斜拉索主塔与扇形钢索
-   * 4. 红白条纹海角灯塔（矗立在跨海长桥正前方岬角，夜间/晨雾旋转灯束指引航向）
-   */
   private buildTidalCoastLandmarks(track: HorizonTrackData): void {
+    buildCoast(this.worldGroup, track, mulberry32(20261215));
     const railOff = track.guardrailOffset;
     const steelDarkMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       metalness: 0.68,
       roughness: 0.38,
     });
-    const steelLightMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      metalness: 0.45,
-      roughness: 0.42,
-    });
-    const craneOrangeMat = new THREE.MeshStandardMaterial({
-      color: 0xea580c,
-      metalness: 0.35,
-      roughness: 0.45,
-    });
-    const pitLightMat = new THREE.MeshBasicMaterial({
-      color: 0xe0f2fe,
-      toneMapped: false,
-    });
-
-    // 1. 港口起点维修棚（覆盖发车区 samples 1..11，高净空通透钢桁架顶棚）
-    for (let idx = 2; idx <= 12; idx += 2) {
-      const s = getRoadSampleAt(idx, track);
-      const yaw = yawFromTangent(s.tx, s.tz);
-      const bay = new THREE.Group();
-      bay.position.set(s.x, s.y, s.z);
-      bay.rotation.y = yaw;
-
-      const colL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 7.6, 0.65), steelDarkMat);
-      colL.position.set(-(railOff + 2.4), 3.8, 0);
-      colL.castShadow = true;
-      const colR = new THREE.Mesh(new THREE.BoxGeometry(0.65, 7.6, 0.65), steelDarkMat);
-      colR.position.set(railOff + 2.4, 3.8, 0);
-      colR.castShadow = true;
-
-      const truss = new THREE.Mesh(
-        new THREE.BoxGeometry((railOff + 2.8) * 2, 0.65, 9.6),
-        steelLightMat,
-      );
-      truss.position.set(0, 7.75, 0);
-      truss.castShadow = true;
-
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(railOff * 1.4, 0.14, 0.45), pitLightMat);
-      strip.position.set(0, 7.36, 0);
-
-      bay.add(colL, colR, truss, strip);
-      this.worldGroup.add(bay);
-    }
-
-    // 港口集装箱堆场点缀 + 双座巨型集装箱岸桥龙门吊
-    const containerColors = [0x0284c7, 0xea580c, 0x0d9488, 0x334155];
-    const boxGeo = new THREE.BoxGeometry(12.2, 2.7, 2.6);
-    for (let cIdx = 0; cIdx < 8; cIdx++) {
-      const s = getRoadSampleAt(6 + cIdx * 3, track);
-      const cMat = new THREE.MeshStandardMaterial({
-        color: containerColors[cIdx % containerColors.length] ?? 0x0284c7,
-        roughness: 0.58,
-        metalness: 0.3,
-      });
-      const side = 1; // 码头陆侧堆场
-      const off = railOff + 10.5 + (cIdx % 2) * 3.4;
-      const box = new THREE.Mesh(boxGeo, cMat);
-      box.position.set(s.x + s.nx * side * off, s.y + 1.35, s.z + s.nz * side * off);
-      box.rotation.y = yawFromTangent(s.tx, s.tz);
-      box.castShadow = true;
-      this.worldGroup.add(box);
-    }
-
-    for (const cranePos of track.harborCranes ?? []) {
-      const crane = new THREE.Group();
-      crane.position.set(cranePos.x, cranePos.y, cranePos.z);
-      crane.rotation.y = cranePos.yaw;
-      const legGeo = new THREE.BoxGeometry(1.4, 28, 1.4);
-      for (const lx of [-7, 7]) {
-        for (const lz of [-4.5, 4.5]) {
-          const leg = new THREE.Mesh(legGeo, craneOrangeMat);
-          leg.position.set(lx, 14, lz);
-          leg.castShadow = true;
-          crane.add(leg);
-        }
-      }
-      const boom = new THREE.Mesh(new THREE.BoxGeometry(18, 2.1, 46), craneOrangeMat);
-      boom.position.set(0, 27.5, 10);
-      boom.castShadow = true;
-      const topMast = new THREE.Mesh(new THREE.BoxGeometry(15, 7.5, 2.2), steelLightMat);
-      topMast.position.set(0, 32, 0);
-      crane.add(boom, topMast);
-      this.worldGroup.add(crane);
-    }
-
-    // 2. 白崖爬坡段内侧层状白岩峭壁块（置于内侧护栏 7m 以外，绝不干涉跟车视角）
-    const limestoneMat = new THREE.MeshStandardMaterial({
-      color: 0xe6ecf2,
-      roughness: 0.88,
-      metalness: 0.02,
-      flatShading: true,
-    });
-    const cliffRockGeo = new THREE.DodecahedronGeometry(1, 0);
-    const rand = mulberry32(20261215);
-    for (let i = 0; i < track.samples.length; i += 4) {
-      const s = getRoadSampleAt(i, track);
-      if (s.zone !== "cliff_climb" && s.zone !== "twin_hairpins") continue;
-      const off = railOff + 9.5 + rand() * 8;
-      const rx = s.x + s.nx * off;
-      const rz = s.z + s.nz * off;
-      if (queryClosestRoad(rx, rz, i, track).distance < railOff + 6.5) continue;
-      const rock = new THREE.Mesh(cliffRockGeo, limestoneMat);
-      const sx = 5.5 + rand() * 5.5;
-      const sy = 7.5 + rand() * 11;
-      const sz = 5.5 + rand() * 5.5;
-      rock.scale.set(sx, sy, sz);
-      rock.position.set(rx, s.y + sy * 0.42, rz);
-      rock.rotation.set(rand() * 0.25, rand() * Math.PI, rand() * 0.25);
-      rock.castShadow = true;
-      rock.receiveShadow = true;
-      this.worldGroup.add(rock);
-    }
-
     // 3. 潮汐跨海长桥双座 48m H 型斜拉索主塔与扇形斜拉钢索
     const bridgeSamples: number[] = [];
     for (let i = 0; i < track.samples.length; i++) {
@@ -1776,7 +1648,7 @@ export class HorizonScene {
     for (let i = 0; i < track.samples.length; i++) {
       const s = getRoadSampleAt(i, track);
       if (track.isBridgeZone(s.zone) || track.isTunnelZone(s.zone)) continue;
-      if (isCoastal && s.zone === "harbor" && i < 20) continue;
+      if (isCoastal && s.zone === "harbor" && i < 40) continue;
 
       for (const side of [-1, 1]) {
         // 留出开阔湖景或海景视野侧
@@ -1815,7 +1687,13 @@ export class HorizonScene {
           const g = queryGround(tx, tz, i, track);
           if (g.surface === "water") continue;
 
-          dummy.position.set(tx, g.height - 0.25, tz);
+          // 树根埋入坡面，避开近乎竖直的石灰岩断层。
+          if (
+            isCoastal &&
+            Math.abs(queryGround(tx + 2 * s.nx, tz + 2 * s.nz, i, track).height - g.height) > 1.7
+          )
+            continue;
+          dummy.position.set(tx, g.height - (isCoastal ? 0.85 : 0.25), tz);
           dummy.rotation.set(0, rand() * Math.PI * 2, 0);
           const sc = 0.78 + rand() * 0.65;
           dummy.scale.set(sc, sc, sc);

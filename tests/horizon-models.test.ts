@@ -212,3 +212,18 @@ describe("地平线车模加载", () => {
     }
   });
 });
+
+it("切图释放实例缓冲，重复引用的材质和贴图只释放一次", () => {
+  const { scene } = createScene();
+  const group = new THREE.Group();
+  const map = new THREE.Texture();
+  const material = new THREE.MeshStandardMaterial({ map, emissiveMap: map });
+  const geometry = new THREE.BoxGeometry();
+  const instanced = new THREE.InstancedMesh(geometry, material, 1);
+  group.add(instanced, new THREE.Mesh(geometry, material));
+  const disposals = [map, material, geometry, instanced].map((item) => vi.spyOn(item, "dispose"));
+  Object.assign(scene, { worldGroup: group });
+  (scene as unknown as { clearWorldGroup(): void }).clearWorldGroup();
+  expect(group.children).toHaveLength(0);
+  for (const spy of disposals) expect(spy).toHaveBeenCalledTimes(1);
+});

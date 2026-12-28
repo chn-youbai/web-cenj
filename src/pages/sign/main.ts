@@ -64,9 +64,9 @@ if (savedPaper === "dots" || savedPaper === "grid" || savedPaper === "blank") {
 
 // 从 URL 读取视角参数 ?x=&y=&z=
 const urlParams = new URLSearchParams(window.location.search);
-const initX = Number(urlParams.get("x"));
-const initY = Number(urlParams.get("y"));
-const initZ = Number(urlParams.get("z"));
+const initX = Number(urlParams.get("x") ?? Number.NaN);
+const initY = Number(urlParams.get("y") ?? Number.NaN);
+const initZ = Number(urlParams.get("z") ?? Number.NaN);
 if (Number.isFinite(initX) || Number.isFinite(initY) || Number.isFinite(initZ)) {
   renderer.setCamera({
     x: Number.isFinite(initX) ? clampCoord(initX) : 0,
