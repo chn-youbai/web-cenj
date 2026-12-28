@@ -1,10 +1,10 @@
 # Web-Cenj 项目交接
 
-**核对基准**　2026-12-28 核对 `main` 的业务提交 [406c240](https://github.com/chn-youbai/web-cenj/commit/406c240bd7bca268c43d8b2868050a3d81df322e)。新接手时检查当前分支与提交。协作规则以 [AGENTS.md](./AGENTS.md) 为准，提交目标是当前开发分支，默认分支是 `main`。
+**核对基准**　2026-12-28，从 `main` 的 [686f0e9](https://github.com/chn-youbai/web-cenj/commit/686f0e9) 继续处理第 4 节待办。新接手时用 Git 核对当前分支与提交。协作规则见 [AGENTS.md](./AGENTS.md)。
 
-**最近变更**　外卖切店和账单模板修复。旧账本未自动拆单。单人催收、个人消费明细、待结总览的元信息现在可整体编辑或清空。兼容规则和回归步骤见第 5、6 节。
+**最近变更**　展板和方块世界修复并发同步，画室增加独立中转握手测试。删除无引用的旧头像和首页游戏样式，保留站点图标、首页标识容器和独立游乐场。共享账号、外卖账本与远程控制按要求保持现有访问方式。
 
-**已核验**　此提交在 Node 24、Python 3.12 下通过 `npm run check` 和单独的画室 Python 测试。Cloudflare 与 EdgeOne 外卖页面均引用本地构建同名脚本。数据库、独立 Worker 和真实 GPU 的在线状态未核验。
+**验证范围**　使用本地 SQLite、模拟 HTTP 和 WebSocket 验证协议，另跑画室 Python 测试。未访问线上业务数据、接入真实 GPU 或操作云端 Drive。先前外卖切店和文案修复见第 4、5 节。
 
 **优先注意**　隐藏命令只影响导航。部分接口不校验访问密码，详见第 3 节。词库脚本可能清空已有数据，本地初始化请使用全新的本地库。
 
@@ -85,7 +85,7 @@ web-cenj/
 ├── edge-functions/api/[[path]].ts # EdgeOne 同源 API 转发入口
 ├── functions/                    # Cloudflare Pages Functions 边缘后端
 │   ├── _middleware.ts            # CORS 预检与 /api/* 异常统一 JSON 兜底
-│   ├── _lib/                     # auth.ts, db.ts, env.ts, gdrive.ts, http.ts, studio.ts, sd-direct.ts, sd-session.ts, pan-auth.ts, pan-storage.ts
+│   ├── _lib/                     # auth.ts, db.ts, revision-page.ts, env.ts, gdrive.ts, http.ts, studio.ts, sd-direct.ts, sd-session.ts, pan-auth.ts, pan-storage.ts
 │   ├── dav/                      # [[path]].ts（标准 WebDAV 服务端 /dav/public/ & /dav/private/）
 │   └── api/                      # auth, board, clash, click, derivatives, download, game-records, horizon, media, media-file,
 │                                 # pan, pan-clips, pan-file, pan-keys, pan-raw/[[path]], recite-sync, recite-vocab, sd, sd-image,
@@ -103,11 +103,11 @@ web-cenj/
 ├── workers/studio/               # index.js 中转实现，forge.jsonc 和 comfyui.jsonc 分别部署
 ├── scripts/                      # Python 词库处理、照片清单与 D1 同步工具。gdrive_bridge.gs / gdrive_oauth_helper.py。build_horizon_cars.py（Blender 生成地平线新车模）
 │   └── relay-lab/                # 独立通信实验，非生产 Worker
-├── tests/                        # studio_worker_test.py 和 Vitest 单元测试（含 functions-sd.test.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
+├── tests/                        # studio_worker_test.py 和 Vitest 单元测试（含 functions-sd.test.ts、studio-relay.test.js、coediting.test.ts、functions-coediting.test.ts、共享 SQLite 工具 functions-d1.ts、edgeone.test.ts、voxel-builder.test.ts、horizon-race.test.ts、horizon-physics.test.ts、horizon-models.test.ts、functions-horizon.test.ts、sign-math.test.ts 等）
 ├── vite.config.ts                # 17 入口 MPA 配置 + DATA_ASSETS 白名单 + /api & /dav 代理(8788)
 ├── wrangler.jsonc                # Pages 构建目录 dist + D1 (web-vocab-db) + KV (CLICKS_KV) 绑定配置
 ├── biome.json                    # Biome 规则（注意忽略了 *.html、scripts、data、public）
-└── .env.example                  # 历史变量示例，请核对第 3 节和实际路由
+└── .env.example                  # 环境变量示例，请核对第 3 节和实际路由
 ```
 
 ## 3. 本地运行、数据与接口
@@ -168,9 +168,9 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 
 ### 环境变量和权限边界
 
-[env.ts](./functions/_lib/env.ts) 列出绑定和可选变量，实际调用以各路由为准。[.env.example](./.env.example) 的旧注释不能作为鉴权依据。密钥不写入 Git、交接记录或截图。
+[env.ts](./functions/_lib/env.ts) 列出绑定和可选变量，实际调用以各路由为准。[.env.example](./.env.example) 仅提供配置示例。密钥不写入 Git、交接记录或截图。
 
-**高优先级核对项**　[subscription.ts](./functions/api/subscription.ts) 的部分响应会带上已配置的共享账号凭据，路由本身没有访问密码校验。隐藏入口和设置旧版密码都无法提供这层保护。启用真实凭据前先确认部署侧访问控制。本文未检验线上凭据是否存在。
+**访问边界（2026-12-28 确认保持现状）**　外卖账本和远程控制路由允许匿名读写。　[subscription.ts](./functions/api/subscription.ts) 的部分响应会带上已配置的共享账号凭据，路由本身没有访问密码校验。隐藏入口和设置旧版密码都无法提供这层保护。启用真实凭据前先确认部署侧访问控制。本文未检验线上凭据是否存在。
 
 | 变量 / 绑定名 | 类型 | 用途说明 |
 | :--- | :--- | :--- |
@@ -231,6 +231,8 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 
 | 证据 | 能确认的范围 |
 | --- | --- |
+| 2026-12-28，协作同步 | 内存 SQLite 执行实际 SQL，覆盖双写、版本分页、清空/重置后的旧写入。客户端测试覆盖晚到轮询、后台分批和切换世界。 |
+| 2026-12-28，画室 | 直连和连接器、图片权限、Drive 故障回退、两个原生 Worker 的握手、心跳与断线均为本地模拟。Python 21 个用例通过。 |
 | 2026-12-25，[406c240](https://github.com/chn-youbai/web-cenj/commit/406c240) | 账单元信息按模板渲染，添加多行编辑、预览、保存、重载和旧模板兼容测试。Chromium 使用模拟账本验证，未做真机 Safari 回归。 |
 | 2026-12-25，[7bd47d8](https://github.com/chn-youbai/web-cenj/commit/7bd47d8) | 切店时保护原拼单，纸感清单和平台点餐均做过本地模拟验证。 |
 | 2026-12-22，`3d58c20` 至 `89a48a6` | 八戒统一中继、临时链接、面板域名与旧缓存兼容。仅凭代码无法确认线上凭据或独立访问策略。 |
@@ -240,10 +242,9 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 
 ### 待验证及可选工作
 
-- **权限**　核对共享账号、账本和远程控制的预期访问范围。未经授权不读取线上凭据或真实业务数据。
-- **画室**　若接手相关任务，按第 5 节分开验证直连、连接器、Drive 和原生中转。连接器使用当前版本的 Pages 协议。
+- **画室**　真实 GPU、Drive 与独立中转的线上联调未做。按第 5 节分开核验。连接器使用当前版本的 Pages 协议。
 - **地平线**　首轮车模改动已入库。车库细节、连续切换资源占用、真实设备触控和帧率尚待验证。潮汐海岸地图返工仍在 [任务书](./docs/Gemini-Carbon-Horizon.md) 中，历史截图见 [docs/horizon](./docs/horizon/)。
-- **可选清理**　旧版游戏样式在 [index.css](./src/styles/index.css)，独立页面使用 [games.css](./src/styles/games.css)。两张旧头像删除前需重新核查引用，保留站点图标 `OIP-C.jpg`。
+
 
 ## 5. 关键运行约束
 
@@ -279,7 +280,7 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 ### 游戏与画布
 
 - 三个小游戏的网址共用 `games.html`，通过 `tab` 选择，切换时需要同步侧栏高亮和浏览器地址。拼图和翻卡复用 [航拍清单](./src/pages/gallery/photos.ts)。[纪录模块](./src/pages/games/records.ts)分别处理本地和云端最佳成绩。
-- 签名展板和方块世界均使用批量写入、增量轮询与 `epoch` 重置。展板通过 `deletedIds` 同步擦除。两者处理写入确认的方式不同，改动前分别核对 [sign/sync.ts](./src/pages/sign/sync.ts) 和 [voxel/sync.ts](./src/pages/voxel/sync.ts)。
+- 签名展板和方块世界均使用批量写入、增量轮询与 `epoch` 重置。展板通过 `deletedIds` 同步擦除。写入只更新展示版本，读取游标只随有效拉取推进。参见 [sign/sync.ts](./src/pages/sign/sync.ts) 和 [voxel/sync.ts](./src/pages/voxel/sync.ts)。
 
 ### 地平线全屏与比赛状态
 - 外壳仍执行初始化，地平线与方块世界分别通过页面专用样式隐藏常驻导航，保留返回首页入口。避免全局修改 `shell.css`。手机横竖屏均须预留 HUD 与触屏操控区域。
@@ -292,7 +293,11 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 - **车模再生成**：`blender -b -P scripts/build_horizon_cars.py`（Blender 4.0 + `python3-numpy`）输出 `public/horizon/{cape_gt,gravel_rs}.glb`。许可与来源见 [`public/horizon/ASSETS.md`](./public/horizon/ASSETS.md)。Blender 无头无法导入 Draco 压缩的 `ferrari.glb`，校验 GLB 结构请直接解析 JSON chunk。
 - **排行榜**：`/api/horizon?track=` 按赛道分榜，每（赛道，类别）裁剪前 50。无效 `trackId` 返回 400。D1 `horizon_scores` 由 `ensureHorizonTables` 幂等 `ALTER TABLE` 增加 `track_id`（默认 `twilight_lake`）与 `model_id`（默认 `ferrari_458`），不改动已有数据。
 
-### 方块世界状态和增量同步
+### 展板与方块世界的增量同步
+
+- 两个接口在 D1 的同一 `batch` 内执行写入、计数和版本更新。按 `rev` 取一页时多查一条，若有截断则从下一个未读完整批次续读，响应顶层 `revision` 可能小于元数据中的最新版本。
+- 新客户端写入携带 `epoch`。清空或重置后的旧写入返回 409，客户端重新加载。旧客户端省略此字段时使用请求到达时的代次，无法识别在重置前离线积压的编辑。展板全量替换时清空撤销和重做。切后台会尝试发送一批，浏览器彻底关闭时无法保证剩余批次送达。
+
 - `voxel.html` 的 `html.voxel-page` 使用动态视口高度。`voxel.css` 需覆盖 `shell.css` 为隐藏导航设置的强制内边距，使 body、main、游戏区域都拥有完整高度。仅设置内部画布固定定位会使手机端 main 高度为 0，body 只剩顶栏预留空间。
 - `main.ts` 统一切换全景、游玩和暂停。菜单和弹窗阻断角色输入，释放鼠标锁定并重置摇杆。全景只改变显示效果，不改玩家位置、游戏时间或地形。保持种子算法、方块 ID 和离线存档键兼容。
 - `builder.ts` 的历史仅限本次会话当前世界。重载清空历史，收到不同的远端方块时移除该坐标的记录。重做和撤销都要走只读、碰撞、当前值检查与正常提交路径。
@@ -310,6 +315,6 @@ EdgeOne 对请求体与 WebDAV 方法有限制。网盘和图库上传、剪贴�
 | 双站 | 先核对页面脚本与样式版本。经授权的接口联调还需比对业务状态和数据，排除 `local_only`、未绑定 DB 和缓存差异。 |
 | 画室 | 按模式分别测试探测、领单、进度、取消、出图、私密读取、Drive 及原生握手。退出时保留接管前已存在的进程。 |
 | 赛车 | 核对选车并发、失败重试、跨车型幽灵、赛道版本、旧存档和分榜。两车资产来源见 [地平线许可](./public/horizon/ASSETS.md) 与 [展厅许可](./public/models/cars/ASSETS.md)。 |
-| 方块与展板 | 验证横竖屏、暂停与输入、两端交错编辑、增量读取、清空及重连。 |
+| 方块与展板 | 验证横竖屏、暂停与输入。两端从同一版本交错写入，确认下次轮询收到另一端修改。重置后重放旧代次请求应返回 409，重新拉取完整状态。 |
 
 交付时说明核对的提交、涉及的文件、验证方法和未覆盖项。旧记录标注日期与范围，避免把一次历史验证沿用为当前服务状态。

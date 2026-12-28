@@ -132,6 +132,9 @@ const cloudSync = new SignCloudSync({
     updateSyncBadge(status, detail);
   },
   onFullLoad(board, strokes, isAdmin) {
+    undoStack.length = 0;
+    redoStack.length = 0;
+    refreshUndoRedoButtons();
     renderer.replaceAllStrokes(strokes);
     refreshAdminUi(isAdmin);
     updateBoardCounters(board);
@@ -850,9 +853,6 @@ byId("btnAdminToggleLock").addEventListener("click", async () => {
 byId("btnAdminClearBoard").addEventListener("click", async () => {
   if (!window.confirm("确定清空整张公共签名画布的所有墨迹吗？此操作无法撤销。")) return;
   try {
-    undoStack.length = 0;
-    redoStack.length = 0;
-    refreshUndoRedoButtons();
     await cloudSync.clearBoard();
     closeSettingsModal();
     showToast("整张画布已清空");

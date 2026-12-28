@@ -121,15 +121,16 @@ export class VoxelCloudSync {
       this.callbacks.onWorldListChange(this.worlds, this.isAdmin);
       return this.worlds;
     } catch {
-      this.offlineMode = true;
+      // 列表请求失败不应中断当前世界的同步。
       return this.worlds;
     }
   }
 
-  async loadWorld(worldId: string): Promise<VoxelWorldSummary> {
+  async loadWorld(worldId: string): Promise<VoxelWorldSummary | undefined> {
     this.stopPolling();
-    this.generation++;
+    const generation = ++this.generation;
     await this.flushNow();
+    if (generation !== this.generation || this.destroyed) return;
     this.worldId = worldId || DEFAULT_WORLD_ID;
     this.revision = 0;
     this.epoch = 1;
@@ -142,6 +143,7 @@ export class VoxelCloudSync {
         { headers: this.buildHeaders(), timeoutMs: 12000 },
       );
 
+      if (generation !== this.generation || this.destroyed) return;
       if (resp.status === "local_only" || !resp.world) {
         return this.enterOfflineFallback(this.worldId);
       }
@@ -158,6 +160,7 @@ export class VoxelCloudSync {
       void this.refreshWorldList();
       return resp.world;
     } catch (err) {
+      if (generation !== this.generation || this.destroyed) return;
       if (
         err instanceof ApiRequestError &&
         err.status === 404 &&
@@ -239,6 +242,7 @@ export class VoxelCloudSync {
       return;
     }
     this.flushing = true;
+    const generation = this.generation;
     const entries = Array.from(this.pendingOps.entries()).slice(0, MAX_BATCH_SIZE);
     const batchOps = entries.map(([, op]) => op);
     for (const [k] of entries) {
@@ -251,11 +255,13 @@ export class VoxelCloudSync {
         "/api/voxel?action=ops",
         {
           worldId: this.worldId,
+          epoch: this.epoch,
           ops: batchOps,
         },
         { headers: this.buildHeaders(), keepalive: true, timeoutMs: 12000 },
       );
 
+      if (this.destroyed || generation !== this.generation) return;
       if (resp.status === "local_only") {
         this.offlineMode = true;
         this.callbacks.onStatusChange("offline", "本地离线存档");
@@ -270,7 +276,11 @@ export class VoxelCloudSync {
         if (!this.pendingOps.size) this.emitRestStatus();
       }
     } catch (err) {
-      if (err instanceof ApiRequestError && err.status === 403) {
+      if (this.destroyed || generation !== this.generation) return;
+      if (err instanceof ApiRequestError && err.status === 409) {
+        this.pendingOps.clear();
+        this.callbacks.onWriteRejected?.(err.message);
+      } else if (err instanceof ApiRequestError && err.status === 403) {
         this.pendingOps.clear();
         if (this.currentWorld) {
           this.currentWorld.is_locked = true;
@@ -403,6 +413,7 @@ export class VoxelCloudSync {
   }
 
   async resetCurrentWorld(newSeed?: string): Promise<VoxelWorldSummary> {
+    const generation = ++this.generation;
     this.pendingOps.clear();
     const resp = await postJson<VoxelWorldMutateResponse>(
       "/api/voxel?action=reset",
@@ -415,6 +426,7 @@ export class VoxelCloudSync {
     if (!resp.world) {
       throw new Error(resp.message || "重置世界失败");
     }
+    if (generation !== this.generation || this.destroyed) return resp.world;
     this.generation++;
     this.currentWorld = resp.world;
     this.revision = resp.world.revision;
@@ -467,18 +479,7 @@ export class VoxelCloudSync {
   }
 
   private readonly handlePageHide = (): void => {
-    if (this.offlineMode || this.pendingOps.size === 0) return;
-    const ops = Array.from(this.pendingOps.values()).slice(0, MAX_BATCH_SIZE);
-    this.pendingOps.clear();
-    void fetch("/api/voxel?action=ops", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...this.buildHeaders(),
-      },
-      body: JSON.stringify({ worldId: this.worldId, ops }),
-      keepalive: true,
-    });
+    void this.flushNow();
   };
 
   private readonly handleVisibilityChange = (): void => {

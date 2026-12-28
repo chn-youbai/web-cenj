@@ -49,6 +49,8 @@ export class SignCloudSync {
   private flushing = false;
   private polling = false;
   private destroyed = false;
+  private generation = 0;
+  private editSequence = 0;
 
   constructor(callbacks: SignSyncCallbacks) {
     this.callbacks = callbacks;
@@ -86,6 +88,7 @@ export class SignCloudSync {
 
   async loadBoard(): Promise<void> {
     this.stopPolling();
+    const generation = ++this.generation;
     this.pendingOps.clear();
     this.callbacks.onStatusChange("loading", "正在加载展板…");
 
@@ -95,6 +98,7 @@ export class SignCloudSync {
         timeoutMs: 12000,
       });
 
+      if (this.destroyed || generation !== this.generation) return;
       if (resp.status === "local_only") {
         this.enterOfflineFallback();
         return;
@@ -110,7 +114,7 @@ export class SignCloudSync {
       this.emitRestStatus();
       this.startPolling();
     } catch {
-      this.enterOfflineFallback();
+      if (!this.destroyed && generation === this.generation) this.enterOfflineFallback();
     }
   }
 
@@ -139,12 +143,15 @@ export class SignCloudSync {
       this.callbacks.onStatusChange("locked", "只读展览模式");
       return;
     }
-    this.callbacks.onStatusChange("synced", `云端已同步 v${this.revision}`);
+    this.callbacks.onStatusChange(
+      "synced",
+      `云端 v${this.currentBoard?.revision ?? this.revision}`,
+    );
   }
 
   queueOp(op: SignOp, allLocalStrokes?: () => SignStroke[]): void {
     const id = op.type === "put" ? op.stroke.id : op.id;
-    this.pendingOps.set(id, op);
+    this.editSequence++;
 
     if (this.offlineMode) {
       if (allLocalStrokes) {
@@ -154,6 +161,7 @@ export class SignCloudSync {
       return;
     }
 
+    this.pendingOps.set(id, op);
     this.callbacks.onStatusChange("syncing", `待同步 (${this.pendingOps.size})`);
     if (this.flushTimer !== undefined) {
       window.clearTimeout(this.flushTimer);
@@ -164,11 +172,12 @@ export class SignCloudSync {
     }, FLUSH_DEBOUNCE_MS);
   }
 
-  async flushNow(): Promise<void> {
+  async flushNow(keepalive = false): Promise<void> {
     if (this.destroyed || this.offlineMode || this.flushing || this.pendingOps.size === 0) {
       return;
     }
     this.flushing = true;
+    const generation = this.generation;
     const entries = Array.from(this.pendingOps.entries()).slice(0, MAX_BATCH_OPS);
     const batchOps = entries.map(([, op]) => op);
     for (const [k] of entries) {
@@ -179,23 +188,28 @@ export class SignCloudSync {
       this.callbacks.onStatusChange("syncing", `上传中 (${batchOps.length})`);
       const resp = await postJson<SignOpsResponse>(
         "/api/sign?action=ops",
-        { ops: batchOps },
-        { headers: this.buildHeaders(), timeoutMs: 12000 },
+        { ops: batchOps, epoch: this.epoch },
+        { headers: this.buildHeaders(), keepalive, timeoutMs: 12000 },
       );
 
+      if (this.destroyed || generation !== this.generation) return;
       if (resp.status === "local_only") {
         this.offlineMode = true;
         this.callbacks.onStatusChange("offline", "本地离线存档");
       } else {
-        this.revision = Math.max(this.revision, resp.revision);
+        // 上传回执仅更新展示版本，未拉取的其他客户端编辑仍需从原游标读取。
         if (this.currentBoard) {
-          this.currentBoard.revision = this.revision;
+          this.currentBoard.revision = resp.revision;
           this.currentBoard.active_count = resp.activeCount;
         }
-        this.emitRestStatus();
+        if (!this.pendingOps.size) this.emitRestStatus();
       }
     } catch (err) {
-      if (err instanceof ApiRequestError && err.status === 403) {
+      if (this.destroyed || generation !== this.generation) return;
+      if (err instanceof ApiRequestError && err.status === 409) {
+        this.pendingOps.clear();
+        this.callbacks.onWriteRejected?.(err.message);
+      } else if (err instanceof ApiRequestError && err.status === 403) {
         this.pendingOps.clear();
         if (this.currentBoard) {
           this.currentBoard.is_locked = true;
@@ -240,6 +254,7 @@ export class SignCloudSync {
   }
 
   async clearBoard(): Promise<SignBoardSummary> {
+    this.generation++;
     this.pendingOps.clear();
     if (this.offlineMode) {
       this.saveOfflineStrokes([]);
@@ -265,6 +280,7 @@ export class SignCloudSync {
     if (!resp.board) {
       throw new Error(resp.message || "清空画布失败");
     }
+    this.generation++;
     this.currentBoard = resp.board;
     this.revision = resp.board.revision;
     this.epoch = resp.board.epoch;
@@ -290,14 +306,23 @@ export class SignCloudSync {
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.destroyed || this.offlineMode || this.polling || this.flushing) return;
+    if (this.destroyed || this.offlineMode || this.polling || this.flushing || this.pendingOps.size)
+      return;
+    const generation = this.generation;
+    const sequence = this.editSequence;
     this.polling = true;
     try {
       const resp = await requestJson<SignBoardStateResponse>(
         `/api/sign?since=${this.revision}&epoch=${this.epoch}`,
         { headers: this.buildHeaders(), timeoutMs: 10000 },
       );
-      if (resp.status !== "ok") return;
+      if (
+        resp.status !== "ok" ||
+        this.destroyed ||
+        generation !== this.generation ||
+        sequence !== this.editSequence
+      )
+        return;
 
       this.isAdmin = resp.isAdmin;
       this.currentBoard = resp.board;
@@ -310,10 +335,7 @@ export class SignCloudSync {
         this.callbacks.onFullLoad(resp.board, resp.strokes, resp.isAdmin);
       } else {
         this.revision = Math.max(this.revision, resp.revision);
-        // 过滤本地仍在等待提交的笔迹 ID，防止在途落墨被旧状态闪回
-        const safeStrokes = resp.strokes.filter((s) => !this.pendingOps.has(s.id));
-        const safeDeletes = resp.deletedIds.filter((id) => !this.pendingOps.has(id));
-        this.callbacks.onRemoteDelta(resp.board, safeStrokes, safeDeletes, resp.isAdmin);
+        this.callbacks.onRemoteDelta(resp.board, resp.strokes, resp.deletedIds, resp.isAdmin);
       }
 
       if (this.pendingOps.size === 0) {
@@ -346,18 +368,7 @@ export class SignCloudSync {
   }
 
   private readonly handlePageHide = (): void => {
-    if (this.offlineMode || this.pendingOps.size === 0) return;
-    const ops = Array.from(this.pendingOps.values()).slice(0, MAX_BATCH_OPS);
-    this.pendingOps.clear();
-    void fetch("/api/sign?action=ops", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...this.buildHeaders(),
-      },
-      body: JSON.stringify({ ops }),
-      keepalive: true,
-    });
+    void this.flushNow(true);
   };
 
   private readonly handleVisibilityChange = (): void => {

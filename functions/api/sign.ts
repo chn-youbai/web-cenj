@@ -20,6 +20,7 @@ import { verifyAdminPassword } from "../_lib/auth";
 import { DEFAULT_SIGN_BOARD_ID, ensureSignTables } from "../_lib/db";
 import type { Env } from "../_lib/env";
 import { getErrorMessage, noContentOptions, noStoreJsonResponse, readJsonBody } from "../_lib/http";
+import { revisionPage } from "../_lib/revision-page";
 
 const MAX_OPS_PER_REQUEST = 50;
 const MAX_POINTS_ARRAY_LEN = 1800; // 600 points * 3 (x, y, w)
@@ -258,41 +259,25 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const strokes: SignStroke[] = [];
     const deletedIds: string[] = [];
 
-    if (incremental) {
-      if (board.revision > since) {
-        const res = await env.DB.prepare(
-          `SELECT id, brush, color, size, points_json, deleted, rev, created_at
-           FROM sign_strokes
-           WHERE rev > ?
-           ORDER BY rev ASC
-           LIMIT ?`,
-        )
-          .bind(since, MAX_DELTA_STROKES)
-          .all<StrokeRow>();
-
-        for (const row of res.results || []) {
-          if (Number(row.deleted) === 1) {
-            deletedIds.push(row.id);
-          } else {
-            const parsed = parseStrokeRow(row);
-            if (parsed) strokes.push(parsed);
-          }
-        }
-      }
-    } else {
-      const res = await env.DB.prepare(
+    let revision = board.revision;
+    if (!incremental || board.revision > since) {
+      const limit = incremental ? MAX_DELTA_STROKES : MAX_FULL_STROKES;
+      const query = env.DB.prepare(
         `SELECT id, brush, color, size, points_json, deleted, rev, created_at
-         FROM sign_strokes
-         WHERE deleted = 0
-         ORDER BY rev ASC
-         LIMIT ?`,
-      )
-        .bind(MAX_FULL_STROKES)
+         FROM sign_strokes WHERE ${incremental ? "rev > ?" : "deleted = 0"}
+         AND rev <= ? ORDER BY rev ASC LIMIT ?`,
+      );
+      const res = await query
+        .bind(...(incremental ? [since] : []), board.revision, limit + 1)
         .all<StrokeRow>();
-
-      for (const row of res.results || []) {
-        const parsed = parseStrokeRow(row);
-        if (parsed) strokes.push(parsed);
+      const page = revisionPage(res.results, limit, board.revision);
+      revision = page.revision;
+      for (const row of page.rows) {
+        if (Number(row.deleted) === 1) deletedIds.push(row.id);
+        else {
+          const parsed = parseStrokeRow(row);
+          if (parsed) strokes.push(parsed);
+        }
       }
     }
 
@@ -303,7 +288,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       strokes,
       deletedIds,
       fullSync: !incremental,
-      revision: board.revision,
+      revision,
       epoch: board.epoch,
     };
     return noStoreJsonResponse(payload);
@@ -353,24 +338,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         return noStoreJsonResponse({ status: "error", message: "需要管理员权限才能清空画布" }, 401);
       }
 
-      const nextEpoch = currentBoard.epoch + 1;
-      const now = Date.now();
-      await env.DB.prepare("DELETE FROM sign_strokes").run();
-      await env.DB.prepare(
-        "UPDATE sign_board_meta SET revision = 0, epoch = ?, active_count = 0, updated_at = ? WHERE id = ?",
-      )
-        .bind(nextEpoch, now, DEFAULT_SIGN_BOARD_ID)
-        .run();
-
+      const [, updated] = await env.DB.batch<BoardMetaRow>([
+        env.DB.prepare("DELETE FROM sign_strokes"),
+        env.DB.prepare(
+          "UPDATE sign_board_meta SET revision = 0, epoch = epoch + 1, active_count = 0, updated_at = ? WHERE id = ? RETURNING *",
+        ).bind(Date.now(), DEFAULT_SIGN_BOARD_ID),
+      ]);
+      const row = updated?.results[0];
+      if (!row) throw new Error("展板不存在");
       const resp: SignBoardMutateResponse = {
         status: "ok",
-        board: {
-          ...currentBoard,
-          revision: 0,
-          epoch: nextEpoch,
-          active_count: 0,
-          updated_at: now,
-        },
+        board: toBoardSummary(row),
         message: "画布已清空",
       };
       return noStoreJsonResponse(resp);
@@ -389,7 +367,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return noStoreJsonResponse({ status: "error", message: validated.error }, 400);
     }
 
-    const nextRev = currentBoard.revision + 1;
+    // 同一 D1 batch 中读取当前版本并推进一次，防止并发提交共用同一个版本。
+    const epoch = body.epoch ?? currentBoard.epoch;
+    if (body.epoch !== undefined && (!Number.isSafeInteger(body.epoch) || Number(body.epoch) < 1)) {
+      return noStoreJsonResponse({ status: "error", message: "无效的 epoch" }, 400);
+    }
+    const guard = [DEFAULT_SIGN_BOARD_ID, epoch, Number(auth.valid)];
+    const condition = "id = ? AND epoch = ? AND (is_locked = 0 OR ? = 1)";
     const now = Date.now();
     const statements: D1PreparedStatement[] = [];
 
@@ -400,7 +384,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           env.DB.prepare(
             `INSERT INTO sign_strokes
               (id, brush, color, size, points_json, deleted, rev, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+             SELECT ?, ?, ?, ?, ?, 0, revision + 1, ?, ? FROM sign_board_meta WHERE ${condition}
              ON CONFLICT(id) DO UPDATE SET
                brush = excluded.brush,
                color = excluded.color,
@@ -415,45 +399,38 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             s.color,
             s.size,
             JSON.stringify(s.points),
-            nextRev,
             s.created_at,
             now,
+            ...guard,
           ),
         );
       } else {
         statements.push(
           env.DB.prepare(
-            "UPDATE sign_strokes SET deleted = 1, points_json = '[]', rev = ?, updated_at = ? WHERE id = ?",
-          ).bind(nextRev, now, op.id),
+            `UPDATE sign_strokes SET deleted = 1, points_json = '[]',
+             rev = (SELECT revision + 1 FROM sign_board_meta WHERE id = ?), updated_at = ?
+             WHERE id = ? AND EXISTS (SELECT 1 FROM sign_board_meta WHERE ${condition})`,
+          ).bind(DEFAULT_SIGN_BOARD_ID, now, op.id, ...guard),
         );
       }
     }
-
-    if (typeof env.DB.batch === "function") {
-      await env.DB.batch(statements);
-    } else {
-      for (const stmt of statements) {
-        await stmt.run();
-      }
-    }
-
-    const countRow = await env.DB.prepare(
-      "SELECT COUNT(*) AS cnt FROM sign_strokes WHERE deleted = 0",
-    ).first<{ cnt?: number }>();
-    const activeCount = Number(countRow?.cnt ?? currentBoard.active_count);
-
-    await env.DB.prepare(
-      "UPDATE sign_board_meta SET revision = ?, active_count = ?, updated_at = ? WHERE id = ?",
-    )
-      .bind(nextRev, activeCount, now, DEFAULT_SIGN_BOARD_ID)
-      .run();
-
+    statements.push(
+      env.DB.prepare(
+        `UPDATE sign_board_meta SET revision = revision + 1,
+       active_count = (SELECT COUNT(*) FROM sign_strokes WHERE deleted = 0), updated_at = ?
+       WHERE ${condition} RETURNING *`,
+      ).bind(now, ...guard),
+    );
+    const results = await env.DB.batch<BoardMetaRow>(statements);
+    const updated = results.at(-1)?.results[0];
+    if (!updated)
+      return noStoreJsonResponse({ status: "error", message: "展板已清空或锁定，请重新加载" }, 409);
     const resp: SignOpsResponse = {
       status: "ok",
-      revision: nextRev,
-      epoch: currentBoard.epoch,
+      revision: updated.revision,
+      epoch: updated.epoch,
       applied: validated.ops.length,
-      activeCount,
+      activeCount: updated.active_count,
     };
     return noStoreJsonResponse(resp);
   } catch (err) {

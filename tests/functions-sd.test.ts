@@ -1,4 +1,3 @@
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { SdActionResponse, SdStatusResponse } from "@shared/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../functions/_lib/env";
@@ -15,41 +14,10 @@ import {
   onRequestPost as postSdImage,
   retryDrive,
 } from "../functions/api/sd-image";
+import { createTestDatabase } from "./functions-d1";
 
 function createMockSdEnv(extraEnv: Partial<Env> = {}) {
-  const sqlite = new DatabaseSync(":memory:");
-  const db = {
-    prepare(sql: string) {
-      const stmt = sqlite.prepare(sql);
-      let values: SQLInputValue[] = [];
-      return {
-        bind(...params: SQLInputValue[]) {
-          values = params;
-          return this;
-        },
-        async first() {
-          return stmt.get(...values) ?? null;
-        },
-        async run() {
-          return { meta: stmt.run(...values) };
-        },
-        async all() {
-          return { results: stmt.all(...values) };
-        },
-      };
-    },
-    async batch(stmts: D1PreparedStatement[]) {
-      sqlite.exec("BEGIN");
-      try {
-        const results = await Promise.all(stmts.map((stmt) => stmt.run()));
-        sqlite.exec("COMMIT");
-        return results;
-      } catch (err) {
-        sqlite.exec("ROLLBACK");
-        throw err;
-      }
-    },
-  } as unknown as D1Database;
+  const { db, sqlite } = createTestDatabase();
   const env: Env = {
     DB: db,
     ADMIN_PASSWORD: "secret-admin-pass",

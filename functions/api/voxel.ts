@@ -28,6 +28,7 @@ import {
 } from "../_lib/db";
 import type { Env } from "../_lib/env";
 import { getErrorMessage, noContentOptions, noStoreJsonResponse, readJsonBody } from "../_lib/http";
+import { revisionPage } from "../_lib/revision-page";
 
 const MAX_OPS_PER_REQUEST = 100;
 const MAX_WORLD_COORD = 512;
@@ -263,36 +264,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const incremental = since >= 0 && epochMatches;
 
     let blocks: VoxelBlockDelta[] = [];
-    if (incremental) {
-      if (world.revision > since) {
-        const deltaRes = await env.DB.prepare(
-          `SELECT x, y, z, block_id, rev
-           FROM voxel_blocks
-           WHERE world_id = ? AND rev > ?
-           ORDER BY rev ASC
-           LIMIT ?`,
-        )
-          .bind(worldId, since, MAX_RETURNED_BLOCKS)
-          .all<BlockRow>();
-        blocks = (deltaRes.results || []).map((b) => ({
-          x: Number(b.x),
-          y: Number(b.y),
-          z: Number(b.z),
-          blockId: Number(b.block_id),
-          rev: Number(b.rev),
-        }));
-      }
-    } else {
-      const allRes = await env.DB.prepare(
-        `SELECT x, y, z, block_id, rev
-         FROM voxel_blocks
-         WHERE world_id = ?
-         ORDER BY rev ASC
-         LIMIT ?`,
+    let revision = world.revision;
+    if (!incremental || world.revision > since) {
+      const res = await env.DB.prepare(
+        `SELECT x, y, z, block_id, rev FROM voxel_blocks
+         WHERE world_id = ? AND rev > ? AND rev <= ? ORDER BY rev ASC LIMIT ?`,
       )
-        .bind(worldId, MAX_RETURNED_BLOCKS)
+        .bind(worldId, incremental ? since : -1, world.revision, MAX_RETURNED_BLOCKS + 1)
         .all<BlockRow>();
-      blocks = (allRes.results || []).map((b) => ({
+      const page = revisionPage(res.results, MAX_RETURNED_BLOCKS, world.revision);
+      revision = page.revision;
+      blocks = page.rows.map((b) => ({
         x: Number(b.x),
         y: Number(b.y),
         z: Number(b.z),
@@ -307,7 +289,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       world,
       blocks,
       fullSync: !incremental,
-      revision: world.revision,
+      revision,
       epoch: world.epoch,
     };
     return noStoreJsonResponse(payload);
@@ -411,26 +393,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         body.seed !== undefined && body.seed !== ""
           ? normalizeSeed(body.seed)
           : Number(existing.seed);
-      const nextEpoch = (Number(existing.epoch) || 1) + 1;
-      const now = Date.now();
-
-      await env.DB.prepare("DELETE FROM voxel_blocks WHERE world_id = ?").bind(worldId).run();
-      await env.DB.prepare(
-        `UPDATE voxel_worlds
-         SET seed = ?, revision = 0, epoch = ?, block_count = 0, updated_at = ?
-         WHERE id = ?`,
-      )
-        .bind(nextSeed, nextEpoch, now, worldId)
-        .run();
-
-      const world: VoxelWorldSummary = {
-        ...toWorldSummary(existing),
-        seed: nextSeed,
-        revision: 0,
-        epoch: nextEpoch,
-        block_count: 0,
-        updated_at: now,
-      };
+      const [, updated] = await env.DB.batch<WorldRow>([
+        env.DB.prepare("DELETE FROM voxel_blocks WHERE world_id = ?").bind(worldId),
+        env.DB.prepare(
+          `UPDATE voxel_worlds SET seed = ?, revision = 0, epoch = epoch + 1, block_count = 0, updated_at = ?
+           WHERE id = ? RETURNING *`,
+        ).bind(nextSeed, Date.now(), worldId),
+      ]);
+      const row = updated?.results[0];
+      if (!row) return noStoreJsonResponse({ status: "error", message: "世界不存在" }, 404);
+      const world = toWorldSummary(row);
       const resp: VoxelWorldMutateResponse = {
         status: "ok",
         world,
@@ -467,52 +439,39 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       );
     }
 
-    const nextRev = (Number(existing.revision) || 0) + 1;
+    // 同一个事务内分配版本、校验代次和写入整批，避免重置后回放旧编辑。
     const now = Date.now();
-
-    const statements: D1PreparedStatement[] = [];
-    for (const op of validOps.ops) {
-      statements.push(
-        env.DB.prepare(
-          `INSERT INTO voxel_blocks (world_id, x, y, z, block_id, rev, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(world_id, x, y, z) DO UPDATE SET
-             block_id = excluded.block_id,
-             rev = excluded.rev,
-             updated_at = excluded.updated_at`,
-        ).bind(worldId, op.x, op.y, op.z, op.blockId, nextRev, now),
+    if (body.epoch !== undefined && (!Number.isSafeInteger(body.epoch) || Number(body.epoch) < 1)) {
+      return noStoreJsonResponse({ status: "error", message: "无效的 epoch" }, 400);
+    }
+    const guard = [worldId, body.epoch ?? existing.epoch, Number(auth.valid)];
+    const condition = "id = ? AND epoch = ? AND (is_locked = 0 OR ? = 1)";
+    const [, result] = await env.DB.batch<WorldRow>([
+      env.DB.prepare(
+        `INSERT INTO voxel_blocks (world_id,x,y,z,block_id,rev,updated_at)
+         SELECT w.id, value->>'$.x', value->>'$.y', value->>'$.z', value->>'$.blockId', w.revision+1, ?
+         FROM (SELECT id,revision FROM voxel_worlds WHERE ${condition}) w, json_each(?)
+         WHERE 1
+         ON CONFLICT(world_id,x,y,z) DO UPDATE SET
+           block_id = excluded.block_id, rev = excluded.rev, updated_at = excluded.updated_at`,
+      ).bind(now, ...guard, JSON.stringify(validOps.ops)),
+      env.DB.prepare(
+        `UPDATE voxel_worlds SET revision = revision+1, block_count = (SELECT COUNT(*) FROM voxel_blocks WHERE world_id = ?),
+         updated_at = ? WHERE ${condition} RETURNING *`,
+      ).bind(worldId, now, ...guard),
+    ]);
+    const updated = result?.results[0];
+    if (!updated)
+      return noStoreJsonResponse(
+        { status: "error", message: "世界已重置、锁定或删除，请重新加载" },
+        409,
       );
-    }
-
-    if (typeof env.DB.batch === "function") {
-      await env.DB.batch(statements);
-    } else {
-      for (const stmt of statements) {
-        await stmt.run();
-      }
-    }
-
-    const countRow = await env.DB.prepare(
-      "SELECT COUNT(*) AS cnt FROM voxel_blocks WHERE world_id = ?",
-    )
-      .bind(worldId)
-      .first<{ cnt?: number }>();
-    const blockCount = Number(countRow?.cnt ?? existing.block_count ?? 0);
-
-    await env.DB.prepare(
-      `UPDATE voxel_worlds
-       SET revision = ?, block_count = ?, updated_at = ?
-       WHERE id = ?`,
-    )
-      .bind(nextRev, blockCount, now, worldId)
-      .run();
-
     const resp: VoxelOpsResponse = {
       status: "ok",
-      revision: nextRev,
-      epoch: Number(existing.epoch) || 1,
+      revision: updated.revision,
+      epoch: updated.epoch,
       applied: validOps.ops.length,
-      blockCount,
+      blockCount: updated.block_count,
     };
     return noStoreJsonResponse(resp);
   } catch (err) {

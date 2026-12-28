@@ -26,5 +26,5 @@
     "vite.config.ts",
     "vitest.config.ts"
   ],
-  "exclude": ["node_modules", "dist", "functions", "tests/functions-*.test.ts"]
+  "exclude": ["node_modules", "dist", "functions", "tests/functions-*.ts"]
 }
