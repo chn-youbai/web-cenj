@@ -2058,7 +2058,7 @@ export class HorizonScene {
     const height = THREE.MathUtils.lerp(driveHeight, stageHeight, menuShowcase);
 
     const pitch = Math.sin(vehicle.roadPitch);
-    const shake = vehicle.impactIntensity * 0.09 + (vehicle.nitroActive ? 0.009 : 0);
+    const impactShake = vehicle.impactIntensity * 0.09;
     const side = THREE.MathUtils.clamp(vehicle.driftAngle * 1.3, -1, 1) * (1 - menuShowcase);
     const offset = new THREE.Vector3(
       -fx * dist + rightX * side,
@@ -2089,7 +2089,7 @@ export class HorizonScene {
     }
     const origin = new THREE.Vector3(vehicle.x, vehicle.y, vehicle.z);
     this.camera.position.copy(origin).add(this.camPos);
-    this.camera.position.y += Math.sin(this.elapsed * 88) * shake * (1 - menuShowcase);
+    this.camera.position.y += Math.sin(this.elapsed * 88) * impactShake * (1 - menuShowcase);
     this.camera.lookAt(look.addVectors(origin, this.camLook));
 
     const drivingFov =

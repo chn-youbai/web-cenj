@@ -101,6 +101,48 @@ describe("Horizon Multi-Track Physics, Vehicle Models, GLB Assets & Save Compati
     expect(rev.gear).toBe(-1);
   });
 
+  it("does not pulse boost while holding throttle and nitro through depletion", () => {
+    const car = getCarSpec("apex_gtr");
+    const state = createInitialVehicleState();
+    const input = { throttle: 1, brake: 0, steer: 0, handbrake: false, nitro: true };
+    const step = () => stepVehiclePhysics(state, input, car, 1 / 60);
+    const transitions: boolean[] = [];
+    for (let i = 0; i < 300; i++) {
+      const wasActive = state.nitroActive;
+      step();
+      if (state.nitroActive !== wasActive) transitions.push(state.nitroActive);
+    }
+    expect(transitions).toEqual([true, false]);
+    expect(state.nitro).toBeGreaterThan(6);
+    input.nitro = false;
+    step();
+    input.nitro = true;
+    step();
+    expect(state.nitroActive).toBe(true);
+  });
+
+  it("rearms depleted nitro after lifting the throttle and clears boost on reset", () => {
+    const car = getCarSpec("apex_gtr");
+    const state = createInitialVehicleState();
+    const step = (throttle: number) =>
+      stepVehiclePhysics(
+        state,
+        { throttle, brake: 0, steer: 0, handbrake: false, nitro: true },
+        car,
+        1 / 60,
+      );
+    state.nitro = 1.5;
+    for (let i = 0; i < 20; i++) step(1);
+    expect(state.nitroActive).toBe(false);
+    step(0);
+    step(1);
+    expect(state.nitroActive).toBe(true);
+    const remaining = state.nitro;
+    resetVehicleToRoad(state);
+    expect(state.nitroActive).toBe(false);
+    expect(state.nitro).toBe(remaining);
+  });
+
   it("applies distinct ±3-5% vehicle personality traits while keeping ferrari_458 identical to baseline", () => {
     const baseSpec = getCarSpec("apex_gtr");
     const spec458 = resolveEffectiveCarSpec("apex_gtr", "ferrari_458");

@@ -44,6 +44,7 @@ export interface VehicleState {
   rpm: number; // 0.16..1.0
   nitro: number; // 0..100
   nitroActive: boolean;
+  nitroNeedsRelease: boolean;
   drifting: boolean;
   driftAngle: number;
   driftPoints: number;
@@ -109,6 +110,7 @@ export function createInitialVehicleState(
     rpm: 0.18,
     nitro: 100,
     nitroActive: false,
+    nitroNeedsRelease: false,
     drifting: false,
     driftAngle: 0,
     driftPoints: 0,
@@ -147,6 +149,8 @@ export function teleportVehicle(
   state.speedKmh = 0;
   state.gear = 1;
   state.rpm = 0.18;
+  state.nitroActive = false;
+  state.nitroNeedsRelease = false;
   state.drifting = false;
   state.driftAngle = 0;
   state.driftPoints = 0;
@@ -183,6 +187,8 @@ export function resetVehicleToRoad(
   state.speedKmh = 0;
   state.gear = 1;
   state.rpm = 0.18;
+  state.nitroActive = false;
+  state.nitroNeedsRelease = false;
   state.drifting = false;
   state.driftAngle = 0;
   state.driftPoints = 0;
@@ -257,10 +263,12 @@ export function stepVehiclePhysics(
   const response = input.handbrake ? 18 : targetSteer === 0 ? 14 : 9;
   state.steerVisual += (targetSteer - state.steerVisual) * (1 - Math.exp(-dt * response));
 
-  // 氮气消耗与漂移自动回充
-  const wantsNitro = input.nitro && input.throttle > 0.1 && state.nitro > 1.5;
-  state.nitroActive = wantsNitro;
-  if (wantsNitro) {
+  // 耗尽后继续回充，但同一次长按不能反复触发加速和视野变化。
+  const boostHeld = input.nitro && input.throttle > 0.1;
+  if (!boostHeld) state.nitroNeedsRelease = false;
+  else if (state.nitro <= 1.5) state.nitroNeedsRelease = true;
+  state.nitroActive = boostHeld && !state.nitroNeedsRelease;
+  if (state.nitroActive) {
     state.nitro = Math.max(0, state.nitro - dt * 25);
   } else {
     state.nitro = Math.min(100, state.nitro + dt * (state.drifting ? 16 : 6.2));
