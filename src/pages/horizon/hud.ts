@@ -343,7 +343,10 @@ export class HorizonCanvasHud {
   ): void {
     const r = compact ? 62 : 84;
     const cx = this.width - (compact ? 14 : 28) - r;
-    const cy = this.height - (state.isTouch ? 132 : compact ? 20 : 28) - r;
+    const meterH = compact ? 40 : 48;
+    const bottom = state.isTouch ? (this.height <= 545 ? 120 : 144) : compact ? 16 : 24;
+    const meterY = this.height - bottom - meterH;
+    const cy = meterY - (compact ? 44 : 60);
 
     ctx.save();
     const bgGrad = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, r * 1.04);
@@ -409,14 +412,37 @@ export class HorizonCanvasHud {
     ctx.textAlign = "center";
     ctx.fillText(gearText, boxX + boxSize / 2, subY + 0.5);
 
-    const nitroW = r * 1.05;
-    const nitroH = 4;
-    const nitroX = cx - nitroW / 2;
-    const nitroY = cy + r * 0.72;
-    ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
-    ctx.fillRect(nitroX, nitroY, nitroW, nitroH);
-    ctx.fillStyle = state.vehicle.nitroActive ? "#ffffff" : CYAN;
-    ctx.fillRect(nitroX, nitroY, nitroW * (state.vehicle.nitro / 100), nitroH);
+    const { nitro, nitroActive, nitroNeedsRelease } = state.vehicle;
+    const color = nitroNeedsRelease ? AMBER : CYAN;
+    const label = nitroNeedsRelease ? "氮气 · 松开重按" : nitroActive ? "氮气 · 加速中" : "氮气";
+    const meterW = compact ? 136 : 184;
+    const pad = compact ? 9 : 12;
+    const barW = meterW - pad * 2;
+    const barH = compact ? 8 : 10;
+    const barY = meterH - barH - (compact ? 7 : 9);
+    ctx.translate(cx - meterW / 2, meterY);
+    ctx.fillStyle = "rgba(7, 14, 26, 0.85)";
+    ctx.beginPath();
+    ctx.roundRect(0, 0, meterW, meterH, 9);
+    ctx.fill();
+
+    ctx.fillStyle = nitroNeedsRelease ? AMBER : "#ffffff";
+    ctx.font = `700 ${compact ? 11 : 13}px 'Microsoft YaHei UI', sans-serif`;
+    ctx.textAlign = "left";
+    ctx.fillText(label, pad, barY / 2 + 1);
+    ctx.fillStyle = color;
+    ctx.font = `800 ${compact ? 13 : 16}px 'IBM Plex Mono', monospace`;
+    ctx.textAlign = "right";
+    ctx.fillText(`${Math.round(nitro)}%`, meterW - pad, barY / 2 + 1);
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.2)";
+    ctx.fillRect(pad, barY, barW, barH);
+    ctx.fillStyle = color;
+    ctx.fillRect(pad, barY, barW * (nitro / 100), barH);
+    ctx.fillStyle = "#09101a";
+    for (let i = 1; i < 10; i++) {
+      ctx.fillRect(pad + Math.round((barW * i) / 10) - 1, barY, 2, barH);
+    }
 
     ctx.restore();
   }
