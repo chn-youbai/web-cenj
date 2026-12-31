@@ -175,8 +175,28 @@ export function normalizeBatches(rawBatches: unknown, people: readonly PersonIte
         const personId = String(it.personId ?? "").trim() || "p-unknown";
         const personName = String(it.personName ?? "").trim() || "未知";
         const selfFlag = isSelfPerson(personId, personName, people);
+        const id = String(it.id ?? "").trim() || `item-${Date.now()}-${i}-${j}`;
+        const sharedWith: NonNullable<OrderLineItem["sharedWith"]> = [];
+        const names = new Set([personName]);
+        const ids = new Set([personId]);
+        if (Array.isArray(it.sharedWith)) {
+          for (const share of it.sharedWith) {
+            const name = String(share?.personName ?? "").trim();
+            const pid = String(share?.personId ?? "").trim();
+            if (!name || !pid || names.has(name) || ids.has(pid)) continue;
+            names.add(name);
+            ids.add(pid);
+            sharedWith.push({
+              id: `${id}:share:${pid}`,
+              personId: pid,
+              personName: name,
+              isSettled: isSelfPerson(pid, name, people) || Boolean(share.isSettled),
+            });
+          }
+        }
         items.push({
-          id: String(it.id ?? "").trim() || `item-${Date.now()}-${i}-${j}`,
+          id,
+          ...(sharedWith.length ? { sharedWith } : {}),
           personId,
           personName,
           dishId: typeof it.dishId === "string" ? it.dishId : undefined,

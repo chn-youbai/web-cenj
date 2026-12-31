@@ -66,6 +66,7 @@ import {
   buildPersonUnpaidBillText,
   buildTotalUnpaidBillText,
   computeBatchSplit,
+  dishParticipants,
   inferDiscountFromActualPaid,
   toNumericPrice,
 } from "./settlement";
@@ -551,7 +552,9 @@ function bindEvents(): void {
     const toggleBtn = target.closest<HTMLElement>("[data-toggle-item-id]");
     if (toggleBtn?.dataset.toggleBatchId && toggleBtn.dataset.toggleItemId) {
       const batch = state.batches.find((b) => b.id === toggleBtn.dataset.toggleBatchId);
-      const item = batch?.items.find((it) => it.id === toggleBtn.dataset.toggleItemId);
+      const item = batch?.items
+        .flatMap(dishParticipants)
+        .find((it) => it.id === toggleBtn.dataset.toggleItemId);
       if (batch && item) {
         item.isSettled = !item.isSettled;
         batch.updatedAt = new Date().toISOString();

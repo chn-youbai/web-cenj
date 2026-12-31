@@ -15,8 +15,11 @@ import {
   buildCSVExportContent,
   calculatePersonLedgers,
   computeBatchSplit,
+  dishParticipants,
   formatYuan,
+  fromCents,
   parseCSVText,
+  splitDishCents,
   toNumericPrice,
 } from "./settlement";
 import {
@@ -124,6 +127,7 @@ export function addDishLineToActiveBatch(params: {
   // Merge with identical existing line in same batch if same person, dish, spec, price, remark
   const existing = batch.items.find(
     (it) =>
+      !it.sharedWith?.length &&
       it.personName === person.name &&
       it.dishName === params.dishName &&
       it.specName === specName &&
@@ -185,6 +189,7 @@ export function adjustPersonDishDelta(dishId: string, delta: number): void {
     const it = batch.items[i];
     if (
       it &&
+      !it.sharedWith?.length &&
       it.personName === person.name &&
       (it.dishId === dish.id || it.dishName === dish.name)
     ) {
@@ -300,20 +305,59 @@ export function openEditItemModal(itemId: string): void {
   const qtyInput = document.getElementById("edit-item-qty") as HTMLInputElement | null;
   const remarkInput = document.getElementById("edit-item-remark") as HTMLInputElement | null;
 
-  if (personSel) {
-    personSel.innerHTML = state.people
-      .map(
-        (p) =>
-          `<option value="${escapeHtml(p.id)}" ${p.name === item.personName ? "selected" : ""}>${escapeHtml(p.name)}${p.isSelf ? " (自己)" : ""}</option>`,
-      )
-      .join("");
+  const choices = document.getElementById("edit-share-people");
+  const preview = document.getElementById("edit-share-preview");
+  if (!personSel || !choices || !preview) return;
+  // 保留已从常用人员中删除的历史参与人。
+  const people = [...state.people];
+  for (const p of dishParticipants(item)) {
+    if (!people.some((person) => person.id === p.personId || person.name === p.personName)) {
+      people.push({ id: p.personId, name: p.personName });
+    }
   }
+  personSel.innerHTML = people
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}" ${p.name === item.personName ? "selected" : ""}>${escapeHtml(p.name)}${p.isSelf && p.name !== "自己" ? " (自己)" : ""}</option>`,
+    )
+    .join("");
+  choices.innerHTML = people
+    .map(
+      (p) =>
+        `<label><input type="checkbox" value="${escapeHtml(p.id)}" ${item.sharedWith?.some((other) => other.personName === p.name) ? "checked" : ""}>${escapeHtml(p.name)}</label>`,
+    )
+    .join("");
   if (dishInput) dishInput.value = item.dishName;
   if (specInput) specInput.value = item.specName;
   if (priceInput) priceInput.value = String(item.unitPrice);
   if (qtyInput) qtyInput.value = String(item.quantity);
   if (remarkInput) remarkInput.value = item.remark;
 
+  const refreshShares = () => {
+    const names = [people[personSel.selectedIndex]?.name];
+    for (const box of choices.querySelectorAll("input")) {
+      const primary = box.value === personSel.value;
+      if (box.parentElement) box.parentElement.hidden = primary;
+      if (primary) box.checked = false;
+      if (box.checked) names.push(box.parentElement?.textContent);
+    }
+    if (names.length === 1) {
+      preview.textContent =
+        people.length > 1 ? "勾选一起吃的人，整行菜价按人数均摊。" : "请先在管理中添加其他订餐人。";
+      return;
+    }
+    const cents = splitDishCents(
+      Math.max(0, toNumericPrice(priceInput?.value)),
+      Math.max(1, Math.round(toNumericPrice(qtyInput?.value))),
+      names.length,
+    );
+    preview.textContent = `菜价均摊（不含杂费和优惠） · ${names.map((name, i) => `${name} ${formatYuan(fromCents(cents[i] ?? 0))}`).join("、")}`;
+  };
+  personSel.onchange = refreshShares;
+  choices.onchange = refreshShares;
+  if (priceInput) priceInput.oninput = refreshShares;
+  if (qtyInput) qtyInput.oninput = refreshShares;
+  refreshShares();
   openModal("edit-item-modal");
 }
 
@@ -330,12 +374,28 @@ export function saveEditedLineItem(): void {
   const qtyInput = document.getElementById("edit-item-qty") as HTMLInputElement | null;
   const remarkInput = document.getElementById("edit-item-remark") as HTMLInputElement | null;
 
-  const chosenPerson = state.people.find((p) => p.id === personSel?.value);
-  if (chosenPerson) {
-    item.personId = chosenPerson.id;
-    item.personName = chosenPerson.name;
-    if (chosenPerson.isSelf) item.isSettled = true;
-  }
+  const previous = dishParticipants(item);
+  const participant = (personId: string) => {
+    const person = state.people.find((p) => p.id === personId);
+    const old = previous.find((p) => p.personId === personId || p.personName === person?.name);
+    const personName = person?.name ?? old?.personName ?? "";
+    return {
+      personId,
+      personName,
+      isSettled: isSelfPerson(personId, personName, state.people) || Boolean(old?.isSettled),
+    };
+  };
+  const primary = participant(personSel?.value ?? "");
+  if (!primary.personName) return;
+  const others = Array.from(
+    document.querySelectorAll<HTMLInputElement>("#edit-share-people input:checked"),
+  )
+    .filter((box) => box.value !== primary.personId)
+    .map((box) => ({ id: `${item.id}:share:${box.value}`, ...participant(box.value) }));
+  if (others.some((p) => !p.personName)) return;
+  Object.assign(item, primary);
+  if (others.length) item.sharedWith = others;
+  else item.sharedWith = undefined;
   const nextDish = dishInput?.value.trim();
   if (nextDish) item.dishName = nextDish;
   item.specName = specInput?.value.trim() ?? "";
@@ -422,10 +482,16 @@ export function copyFromHistoryBatch(sourceBatchId: string): void {
   newBatch.deliveryFee = src.deliveryFee;
   newBatch.discountAmount = src.discountAmount;
   newBatch.items = src.items.map((it, idx) => {
+    const id = `item-copy-${Date.now()}-${idx}`;
     const selfFlag = isSelfPerson(it.personId, it.personName, state.people);
     return {
       ...it,
-      id: `item-copy-${Date.now()}-${idx}`,
+      id,
+      sharedWith: it.sharedWith?.map((p) => ({
+        ...p,
+        id: `${id}:share:${p.personId}`,
+        isSettled: isSelfPerson(p.personId, p.personName, state.people),
+      })),
       isSettled: selfFlag,
       createdAt: new Date().toISOString(),
     };
@@ -451,7 +517,7 @@ export function settleAllForPerson(personName: string): void {
     `确定将【${personName}】的全部 ${group.unpaidCount} 笔未结账单（共 ${formatYuan(group.unpaidTotal)}）标记为已结清？`,
     () => {
       for (const batch of state.batches) {
-        for (const it of batch.items) {
+        for (const it of batch.items.flatMap(dishParticipants)) {
           if (it.personName === personName && !it.isSettled) {
             it.isSettled = true;
           }
@@ -516,7 +582,7 @@ export function confirmSettleRange(): void {
 
   for (const batch of state.batches) {
     if (batch.date < start || batch.date > end) continue;
-    for (const it of batch.items) {
+    for (const it of batch.items.flatMap(dishParticipants)) {
       if (it.personName === personName && !it.isSettled) {
         it.isSettled = true;
         count += 1;
@@ -777,7 +843,7 @@ export function savePersonFromModal(): void {
       target.isSelf = isSelf || undefined;
       if (oldName !== name || isSelf) {
         for (const batch of state.batches) {
-          for (const it of batch.items) {
+          for (const it of batch.items.flatMap(dishParticipants)) {
             if (it.personId === target.id || it.personName === oldName) {
               it.personName = name;
               if (isSelf) it.isSettled = true;

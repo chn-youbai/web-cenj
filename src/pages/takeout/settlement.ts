@@ -11,7 +11,7 @@ import {
   getWeekdayString,
 } from "./menu-data";
 import { isSelfPerson } from "./migrate";
-import type { OrderBatch, OrderLineItem, PersonItem } from "./types";
+import type { DishParticipant, OrderBatch, OrderLineItem, PersonItem } from "./types";
 
 export function toNumericPrice(price: unknown): number {
   const val = Number.parseFloat(String(price ?? 0));
@@ -95,6 +95,31 @@ export interface BatchSplitResult {
   linePayableMap: Map<string, number>;
 }
 
+/** 返回原对象，结清与更名必须写回对应的参与人。 */
+export function dishParticipants(item: OrderLineItem): DishParticipant[] {
+  return [item, ...(item.sharedWith ?? [])];
+}
+
+export function splitDishCents(price: number, qty: number, count: number): number[] {
+  return distributeCents(Array(count).fill(1), toCents(price) * qty);
+}
+
+/** 一道拼菜在个人账本中每人记一笔，整单和商家清单仍用原始菜品。 */
+function personalLines(item: OrderLineItem): OrderLineItem[] {
+  if (!item.sharedWith?.length) return [item];
+  const participants = dishParticipants(item);
+  const amounts = splitDishCents(item.unitPrice, item.quantity, participants.length);
+  const qty = item.quantity > 1 ? `×${item.quantity}` : "";
+  return participants.map((person, index) => ({
+    ...item,
+    ...person,
+    sharedWith: undefined,
+    dishName: `${item.dishName}${qty}（${participants.length}人均摊）`,
+    quantity: 1,
+    unitPrice: fromCents(amounts[index] ?? 0),
+  }));
+}
+
 /**
  * 计算单笔拼单批次（OrderBatch）的精细分摊：
  * - 打包费 + 配送费：按参与点餐人数 N 平摊
@@ -123,13 +148,15 @@ export function computeBatchSplit(
   >();
 
   let totalFoodCents = 0;
-  let totalQty = 0;
+  const totalQty = batch.items.reduce(
+    (sum, it) => sum + Math.max(1, Math.round(it.quantity || 1)),
+    0,
+  );
 
-  for (const item of batch.items) {
+  for (const item of batch.items.flatMap(personalLines)) {
     const qty = Math.max(1, Math.round(toNumericPrice(item.quantity) || 1));
     const lineFoodCents = Math.round(toCents(item.unitPrice) * qty);
     totalFoodCents += lineFoodCents;
-    totalQty += qty;
 
     let group = groupMap.get(item.personName);
     if (!group) {
@@ -855,14 +882,14 @@ export function buildMonthlyCalendarData(
       } else if (!p.allSettled && cell) {
         cell.hasUnpaid = true;
       }
-
-      for (const it of p.items) {
-        const qty = Math.max(1, Math.round(it.quantity || 1));
-        const prev = dishFreq.get(it.dishName) ?? { count: 0, cents: 0 };
-        prev.count += qty;
-        prev.cents += toCents(split.linePayableMap.get(it.id) ?? 0);
-        dishFreq.set(it.dishName, prev);
-      }
+    }
+    for (const it of batch.items) {
+      const qty = Math.max(1, Math.round(it.quantity || 1));
+      const prev = dishFreq.get(it.dishName) ?? { count: 0, cents: 0 };
+      prev.count += qty;
+      for (const person of dishParticipants(it))
+        prev.cents += toCents(split.linePayableMap.get(person.id) ?? 0);
+      dishFreq.set(it.dishName, prev);
     }
   }
 
@@ -959,7 +986,7 @@ export function buildCSVExportContent(
   for (const batch of sorted) {
     const split = computeBatchSplit(batch, people);
     const weekday = batch.weekday || getWeekdayString(batch.date);
-    for (const item of batch.items) {
+    for (const item of batch.items.flatMap(personalLines)) {
       const selfFlag = isSelfPerson(item.personId, item.personName, people);
       const settled = selfFlag ? true : Boolean(item.isSettled);
       const payable = split.linePayableMap.get(item.id) ?? 0;

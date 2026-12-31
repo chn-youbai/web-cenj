@@ -28,17 +28,22 @@ export interface PersonItem {
   isSelf?: boolean;
 }
 
-export interface OrderLineItem {
+export interface DishParticipant {
   id: string;
   personId: string;
   personName: string;
+  isSettled: boolean;
+}
+
+export interface OrderLineItem extends DishParticipant {
+  /** 额外拼菜人，主订餐人保留在原字段中 */
+  sharedWith?: DishParticipant[];
   dishId?: string;
   dishName: string;
   specName: string;
   unitPrice: number;
   quantity: number;
   remark: string;
-  isSettled: boolean;
   createdAt: string;
 }
 

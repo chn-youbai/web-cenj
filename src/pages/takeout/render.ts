@@ -5,6 +5,7 @@ import {
   calculateLedgerOverview,
   calculatePersonLedgers,
   computeBatchSplit,
+  dishParticipants,
   formatYuan,
   fromCents,
   getFrequentDishIds,
@@ -198,11 +199,12 @@ export function renderPersonPills(): void {
   const activeBatch = getActiveBatch();
   const countByPerson = new Map<string, number>();
   if (activeBatch) {
-    for (const it of activeBatch.items) {
-      countByPerson.set(
-        it.personName,
-        (countByPerson.get(it.personName) ?? 0) + Math.max(1, it.quantity || 1),
-      );
+    for (const item of activeBatch.items) {
+      for (const it of dishParticipants(item))
+        countByPerson.set(
+          it.personName,
+          (countByPerson.get(it.personName) ?? 0) + (item.sharedWith?.length ? 1 : item.quantity),
+        );
     }
   }
 
@@ -388,7 +390,7 @@ export function renderPlatformMenu(): void {
       const qty = Math.max(1, Math.round(it.quantity || 1));
       const dKey = it.dishId || it.dishName;
       batchQtyByDish.set(dKey, (batchQtyByDish.get(dKey) ?? 0) + qty);
-      if (currentPerson && it.personName === currentPerson.name) {
+      if (!it.sharedWith?.length && currentPerson && it.personName === currentPerson.name) {
         personQtyByDish.set(dKey, (personQtyByDish.get(dKey) ?? 0) + qty);
       }
       const cat =
@@ -627,8 +629,10 @@ export function renderActiveBill(): void {
               <div class="tk-bill-row-main" data-edit-item-id="${escapeHtml(item.id)}" title="点击编辑人/价/备注">
                 <div class="tk-bill-row-top">
                   <span class="tk-person-chip ${isSelf ? "is-self" : ""}">${escapeHtml(item.personName)}</span>
+                  <button type="button" class="tk-share-btn">${item.sharedWith?.length ? `${item.sharedWith.length + 1}人均摊` : "拼菜"}</button>
                   <span class="tk-bill-dish">${escapeHtml(item.dishName)}</span>
                 </div>
+                ${item.sharedWith?.length ? `<div class="tk-bill-sub">与${escapeHtml(item.sharedWith.map((p) => p.personName).join("、"))}均摊</div>` : ""}
                 ${subText ? `<div class="tk-bill-sub">${escapeHtml(subText)}</div>` : ""}
               </div>
               <div class="tk-bill-row-right">

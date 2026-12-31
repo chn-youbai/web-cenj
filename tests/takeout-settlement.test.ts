@@ -560,3 +560,66 @@ it("upgrades old default metadata once without replacing custom or intentionally
   upgraded.personHistory.metaLine = "";
   expect(normalizeExportTemplates(upgraded).personHistory.metaLine).toBe("");
 });
+
+describe("单道菜均摊", () => {
+  function sharedBatch() {
+    const batch = structuredClone(sampleBatches[0] as OrderBatch);
+    const dish = batch.items[0];
+    if (!dish) throw new Error("missing fixture");
+    batch.packagingFee = batch.deliveryFee = batch.discountAmount = 0;
+    batch.items = [dish];
+    dish.quantity = 1;
+    dish.unitPrice = 10;
+    dish.sharedWith = samplePeople.slice(1).map((p) => ({
+      id: `${dish.id}:share:${p.id}`,
+      personId: p.id,
+      personName: p.name,
+      isSettled: false,
+    }));
+    return { batch, dish };
+  }
+  it("按分分配尾差，商家和月度统计只计一道菜", () => {
+    const { batch, dish } = sharedBatch();
+    const split = computeBatchSplit(batch, samplePeople);
+    expect(split.totalQty).toBe(1);
+    expect(split.byPerson.map((p) => p.payable)).toEqual([3.34, 3.33, 3.33]);
+    expect(buildMerchantOrderText(batch)).toContain("¥10.00（共 1 份）");
+    expect(buildMerchantOrderText(batch)).not.toContain("均摊");
+    expect(buildGroupSplitText(batch, samplePeople)).toContain("3人均摊");
+    expect(buildMonthlyCalendarData([batch], samplePeople, "2026-12").topDishes).toEqual([
+      { dishName: dish.dishName, count: 1, totalSpend: 10 },
+    ]);
+    expect(buildPersonUnpaidBillText([batch], samplePeople, "嘉豪").text).toContain("3人均摊");
+  });
+  it("多人同吃两份，单点另算，杂费按人、优惠按菜价占比分配", () => {
+    const { batch, dish } = sharedBatch();
+    dish.sharedWith = dish.sharedWith?.slice(0, 1);
+    dish.quantity = 2;
+    batch.items.push({ ...dish, id: "solo", sharedWith: undefined, quantity: 1 });
+    batch.deliveryFee = 4;
+    batch.discountAmount = 3;
+    const split = computeBatchSplit(batch, samplePeople);
+    expect(split.totalQty).toBe(3);
+    expect(split.byPerson.map((p) => p.payable)).toEqual([20, 11]);
+    expect(split.actualTotal).toBe(31);
+  });
+  it("保存后保留各自结算状态，去除重复成员", () => {
+    const { batch, dish } = sharedBatch();
+    const first = dish.sharedWith?.[0];
+    if (!first) throw new Error("missing share");
+    first.isSettled = true;
+    dish.sharedWith?.push(first);
+    const saved = normalizeToPayloadV2({
+      schemaVersion: 2,
+      shops: [],
+      people: samplePeople,
+      batches: [batch],
+    });
+    expect(saved?.batches[0]?.items[0]?.sharedWith).toHaveLength(2);
+    const unpaid = calculatePersonLedgers(saved?.batches ?? [], samplePeople, true);
+    expect(unpaid.map((p) => [p.name, p.unpaidTotal])).toEqual([["明辉", 3.33]]);
+    expect(buildCSVExportContent(saved?.batches ?? [], samplePeople)).toContain(
+      '"明辉","鲜肉蒸饺（3人均摊）"',
+    );
+  });
+});

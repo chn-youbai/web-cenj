@@ -2527,3 +2527,45 @@
     max-height: 260px;
   }
 }
+
+.tk-share-btn,
+#edit-share-people label {
+  cursor: pointer;
+  color: var(--c-accent);
+  background: var(--c-accent-soft);
+  border: 0;
+  border-radius: var(--r-pill);
+  padding: 5px 9px;
+  font-size: 12px;
+}
+#edit-share-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#edit-share-people label:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  overflow-wrap: anywhere;
+}
+#edit-share-people input {
+  margin: 0;
+  accent-color: var(--c-accent);
+}
+#edit-share-preview {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#edit-item-modal,
+#edit-item-modal * {
+  box-sizing: border-box;
+}
+#edit-item-form .tk-field,
+#edit-item-form .tk-input {
+  min-width: 0;
+}
+#edit-item-form .tk-field-row {
+  grid-template-columns: 1.25fr 1fr 0.75fr;
+}
